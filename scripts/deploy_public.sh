@@ -94,12 +94,50 @@ while IFS= read -r contract; do
     "$SORASWAP_ROOT/deployments/${public_env}/${contract_key}.manifest.json"
 done < <(list_contracts)
 rm -f "$(contract_bundle_receipt_path_for_env "$public_env")"
-bundle_receipt_json="$(submit_contract_app_bundle "$config" deploy)"
-materialize_contract_bundle_records_for_env "$public_env" "$bundle_receipt_json" "$config"
-deploy_report_set_phase "$public_env" deploy completed "$(jq -cn \
-  --arg bundle_digest "$(jq -r '.bundle_digest' <<<"$bundle_receipt_json")" \
-  --arg total "$(jq -r '.contracts | length' <<<"$bundle_receipt_json")" \
-  '{bundle_digest: $bundle_digest, contract_count: ($total|tonumber)}')"
+deploy_strategy="${SORASWAP_CONTRACT_DEPLOY_STRATEGY:-auto}"
+if [[ "$deploy_strategy" == "auto" ]]; then
+  frame_cap="$(public_tx_gossip_frame_cap "$config")"
+  bundle_wire_estimate="$(contract_app_precompiled_bundle_wire_estimate "$(contract_app_manifest_path)")"
+  if [[ "$bundle_wire_estimate" =~ '^[0-9]+$' ]] && { [[ ! "$frame_cap" =~ '^[0-9]+$' ]] || (( frame_cap <= 0 )); }; then
+    deploy_strategy="single"
+    echo "using single-contract deploys: live tx_gossip frame cap is unavailable; estimated bundle payload is ${bundle_wire_estimate} bytes" >&2
+  elif [[ "$frame_cap" =~ '^[0-9]+$' && "$bundle_wire_estimate" =~ '^[0-9]+$' && "$bundle_wire_estimate" -gt "$frame_cap" ]]; then
+    deploy_strategy="single"
+    echo "using single-contract deploys: estimated bundle payload ${bundle_wire_estimate} bytes exceeds live tx_gossip frame cap ${frame_cap} bytes" >&2
+  elif [[ ! "$bundle_wire_estimate" =~ '^[0-9]+$' ]]; then
+    deploy_strategy="single"
+    echo "using single-contract deploys: unable to estimate bundle payload safely" >&2
+  else
+    deploy_strategy="bundle"
+  fi
+fi
+
+case "$deploy_strategy" in
+  bundle)
+    bundle_receipt_json="$(submit_contract_app_bundle "$config" deploy)"
+    materialize_contract_bundle_records_for_env "$public_env" "$bundle_receipt_json" "$config"
+    deploy_report_set_phase "$public_env" deploy completed "$(jq -cn \
+      --arg strategy "$deploy_strategy" \
+      --arg bundle_digest "$(jq -r '.bundle_digest' <<<"$bundle_receipt_json")" \
+      --arg total "$(jq -r '.contracts | length' <<<"$bundle_receipt_json")" \
+      '{strategy: $strategy, bundle_digest: $bundle_digest, contract_count: ($total|tonumber)}')"
+    ;;
+  single)
+    contract_count=0
+    while IFS= read -r contract; do
+      deploy_one "$config" "$contract" "$public_env"
+      contract_count=$(( contract_count + 1 ))
+    done < <(list_contracts)
+    deploy_report_set_phase "$public_env" deploy completed "$(jq -cn \
+      --arg strategy "$deploy_strategy" \
+      --argjson contract_count "$contract_count" \
+      '{strategy: $strategy, contract_count: $contract_count}')"
+    ;;
+  *)
+    echo "unsupported SORASWAP_CONTRACT_DEPLOY_STRATEGY=$deploy_strategy; expected auto|bundle|single" >&2
+    exit 1
+    ;;
+esac
 
 if [[ "${SORASWAP_INIT_CONTRACT_STATE:-1}" == "1" ]]; then
   deploy_report_set_phase "$public_env" bootstrap_contract_state running null

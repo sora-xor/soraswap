@@ -92,6 +92,13 @@ manifest = Path(sys.argv[1]).resolve()
 koto_compile = sys.argv[2]
 root = manifest.parent
 data = tomllib.loads(manifest.read_text())
+help_result = subprocess.run(
+    [koto_compile, "--help"],
+    check=False,
+    capture_output=True,
+    text=True,
+)
+supports_interface_out = "--interface-out" in (help_result.stdout + help_result.stderr)
 for contract in data.get("contracts", []):
     source = contract.get("source")
     artifact = contract.get("artifact")
@@ -101,21 +108,19 @@ for contract in data.get("contracts", []):
     artifact_path = root / artifact
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     stem = artifact_path.with_suffix("")
-    subprocess.run(
-        [
-            koto_compile,
-            str(source_path),
-            "--out",
-            str(artifact_path),
-            "--manifest-out",
-            str(stem) + ".manifest.json",
-            "--interface-out",
-            str(stem) + ".interface.json",
-            "--abi",
-            "1",
-        ],
-        check=True,
-    )
+    command = [
+        koto_compile,
+        str(source_path),
+        "--out",
+        str(artifact_path),
+        "--manifest-out",
+        str(stem) + ".manifest.json",
+        "--abi",
+        "1",
+    ]
+    if supports_interface_out:
+        command[6:6] = ["--interface-out", str(stem) + ".interface.json"]
+    subprocess.run(command, check=True)
 PY
 fi
 

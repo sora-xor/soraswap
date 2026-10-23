@@ -27,6 +27,7 @@ dlmm_pool_dataspace="$(deployed_contract_dataspace_for_env "$public_env" dlmm.dl
 dlmm_router_contract="$(deployed_contract_id_for_env "$public_env" dlmm.dlmm_router)"
 dlmm_router_dataspace="$(deployed_contract_dataspace_for_env "$public_env" dlmm.dlmm_router)"
 batch_epoch_auction_contract="$(deployed_contract_id_for_env "$public_env" batch_amm.epoch_auction)"
+launchpad_sale_factory_contract="$(deployed_contract_id_for_env "$public_env" launchpad.sale_factory)"
 risk_vault_contract="$(deployed_contract_id_for_env "$public_env" risk.risk_vault)"
 perps_engine_contract="$(deployed_contract_id_for_env "$public_env" perps.perps_engine)"
 options_manager_contract="$(deployed_contract_id_for_env "$public_env" options.manager)"

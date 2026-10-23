@@ -692,7 +692,7 @@ Manifest: `iroha.contracts.toml`
 
 - Interface: `artifacts/compiled/batch_amm/epoch_auction.interface.json`
 - Entrypoints: `12`
-- State keys: `32`
+- State keys: `37`
 
 ### main
 
@@ -942,8 +942,8 @@ Manifest: `iroha.contracts.toml`
 ## launchpad.sale_factory
 
 - Interface: `artifacts/compiled/launchpad/sale_factory.interface.json`
-- Entrypoints: `27`
-- State keys: `47`
+- Entrypoints: `29`
+- State keys: `49`
 
 ### main
 
@@ -1004,6 +1004,18 @@ Manifest: `iroha.contracts.toml`
 ```
 
 ### mirror_sale_accounting
+
+- Kind: `View`
+- Return: `(int, int, int, int)`
+- Sample payload:
+
+```json
+{
+  "sale": "name"
+}
+```
+
+### sale_token_state
 
 - Kind: `View`
 - Return: `(int, int, int, int)`
@@ -1083,6 +1095,29 @@ Manifest: `iroha.contracts.toml`
   "payment_asset": "xor#universal",
   "sale": "name",
   "sale_asset": "xor#universal",
+  "soft_cap": 0,
+  "treasury": "ed0120...",
+  "unit_price": 0
+}
+```
+
+### create_token_sale
+
+- Kind: `Public`
+- Return: `null`
+- Sample payload:
+
+```json
+{
+  "claim_end_slot": 0,
+  "claim_inventory": 0,
+  "claim_start_slot": 0,
+  "hard_cap": 0,
+  "initial_supply": 0,
+  "payment_asset": "xor#universal",
+  "sale": "name",
+  "sale_asset": "xor#universal",
+  "seed_inventory": 0,
   "soft_cap": 0,
   "treasury": "ed0120...",
   "unit_price": 0

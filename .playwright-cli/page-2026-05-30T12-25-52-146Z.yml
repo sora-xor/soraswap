@@ -1,0 +1,194 @@
+- generic [ref=e3]:
+  - complementary [ref=e4]:
+    - generic [ref=e5]:
+      - button "Sora Nexus direct venue SoraSwap" [ref=e6] [cursor=pointer]:
+        - generic [ref=e8]:
+          - generic [ref=e9]: Sora Nexus direct venue
+          - strong [ref=e10]: SoraSwap
+      - generic [ref=e11]:
+        - generic [ref=e12]: Active venue
+        - strong [ref=e13]: Launchpad
+        - paragraph [ref=e14]: taira.sora.org
+      - generic [ref=e15]:
+        - button "Connect" [ref=e16] [cursor=pointer]:
+          - generic:
+            - img
+          - img [ref=e17]
+          - text: Connect
+        - generic [ref=e20]:
+          - button "Refresh runtime" [ref=e21] [cursor=pointer]:
+            - img [ref=e22]
+          - button "Light mode" [ref=e27] [cursor=pointer]:
+            - img [ref=e28]
+    - generic [ref=e34]:
+      - generic [ref=e35]: Workspace
+      - navigation "Primary" [ref=e36]:
+        - button "Swap" [ref=e37] [cursor=pointer]:
+          - img [ref=e39]
+          - generic [ref=e42]: Swap
+        - button "Launchpad" [ref=e43] [cursor=pointer]:
+          - generic:
+            - img
+          - img [ref=e45]
+          - generic [ref=e50]: Launchpad
+        - button "DeFi" [ref=e51] [cursor=pointer]:
+          - img [ref=e53]
+          - generic [ref=e55]: DeFi
+        - button "Wallet" [ref=e56] [cursor=pointer]:
+          - img [ref=e58]
+          - generic [ref=e61]: Wallet
+        - button "Crosschain" [ref=e62] [cursor=pointer]:
+          - img [ref=e64]
+          - generic [ref=e71]: Crosschain
+        - button "More" [ref=e72] [cursor=pointer]:
+          - img [ref=e74]
+          - generic [ref=e77]: More
+    - generic [ref=e78]:
+      - generic [ref=e79]: Runtime
+      - generic "Runtime status" [ref=e80]:
+        - generic [ref=e81]:
+          - generic [ref=e82]: View
+          - strong [ref=e83]: Launchpad
+        - generic [ref=e84]:
+          - generic [ref=e85]: Endpoint
+          - strong [ref=e86]: taira.sora.org
+        - generic [ref=e87]:
+          - generic [ref=e88]: Contracts
+          - strong [ref=e89]: "25"
+        - generic [ref=e90]:
+          - generic [ref=e91]: Connect
+          - strong [ref=e92]: Live
+        - generic [ref=e93]:
+          - generic [ref=e94]: API
+          - strong [ref=e95]: "1.1"
+        - generic [ref=e96]:
+          - generic [ref=e97]: Registry
+          - strong [ref=e98]: testnet
+  - main [ref=e106]:
+    - main [ref=e109]:
+      - generic [ref=e111]:
+        - generic [ref=e112]:
+          - paragraph [ref=e113]: Launchpad
+          - heading "Create sale" [level=2] [ref=e182]
+          - paragraph [ref=e115]: Configure a sale with live asset metadata, normalize the on-chain quantities, and keep draft plus signature flow in one place.
+          - generic [ref=e116]:
+            - button "Browse sales" [ref=e117] [cursor=pointer]
+            - button "Create sale" [active] [ref=e118] [cursor=pointer]:
+              - generic:
+                - img
+              - text: Create sale
+        - generic [ref=e119]: Torii drafts, encrypted Connect sign requests, and detached contract-call submit are available. Single-key Ed25519 authorities can be derived from canonical I105 account ids; otherwise set a public key override in More.
+        - generic [ref=e183]:
+          - generic [ref=e184]:
+            - generic [ref=e185]:
+              - generic [ref=e186]:
+                - strong [ref=e187]: Connect a wallet or choose a watch account before preparing a launchpad action.
+                - generic [ref=e188]: Open the wallet drawer to connect a session or choose a watch account before preparing a sale action.
+              - button "Open wallet and account setup" [ref=e189] [cursor=pointer]
+            - generic [ref=e191]:
+              - paragraph [ref=e192]: Create
+              - heading "Configure sale" [level=3] [ref=e193]
+              - paragraph [ref=e194]: The fields stay human-readable while the normalized payload remains visible beside them.
+            - generic [ref=e195]:
+              - generic [ref=e196]:
+                - generic [ref=e197]: Sale id
+                - textbox "Sale id" [ref=e198]:
+                  - /placeholder: sora-index
+                  - text: sora-index
+              - generic [ref=e199]:
+                - checkbox "Create sale token" [checked] [ref=e200]
+                - generic [ref=e201]: Create sale token
+              - generic [ref=e202]:
+                - generic [ref=e203]: Token handle
+                - textbox "Token handle" [ref=e204]:
+                  - /placeholder: sindex
+                  - text: sindex
+              - generic [ref=e205]:
+                - generic [ref=e206]: Sale asset definition id
+                - textbox "Sale asset definition id" [ref=e207]: 68SUNjrE6JoE32Mbgyqe5BV5a5DB
+              - generic [ref=e208]:
+                - generic [ref=e209]: Payment asset id or alias
+                - textbox "Payment asset id or alias" [ref=e210]:
+                  - /placeholder: Loaded from live sale state
+                  - text: 6TEAJqbb8oEPmLncoNiMRbLEK6tw
+              - generic [ref=e211]:
+                - generic [ref=e212]: Treasury account
+                - textbox "Treasury account" [ref=e213]:
+                  - /placeholder: i105...
+              - generic [ref=e214]:
+                - generic [ref=e215]: Initial supply
+                - textbox "Initial supply" [ref=e216]: "120000"
+              - generic [ref=e217]:
+                - generic [ref=e218]: Claim inventory
+                - textbox "Claim inventory" [ref=e219]: "120000"
+              - generic [ref=e220]:
+                - generic [ref=e221]: Seed inventory
+                - textbox "Seed inventory" [ref=e222]: "0"
+              - generic [ref=e223]:
+                - generic [ref=e224]: Unit price
+                - textbox "Unit price" [ref=e225]: "1"
+              - generic [ref=e226]:
+                - generic [ref=e227]: Soft cap
+                - textbox "Soft cap" [ref=e228]: "0"
+              - generic [ref=e229]:
+                - generic [ref=e230]: Hard cap
+                - textbox "Hard cap" [ref=e231]: "120000"
+              - generic [ref=e232]:
+                - generic [ref=e233]: Claim start slot
+                - textbox "Claim start slot" [ref=e234]: "0"
+              - generic [ref=e235]:
+                - generic [ref=e236]: Claim end slot
+                - textbox "Claim end slot" [ref=e237]: "0"
+            - generic [ref=e238]:
+              - button "Preview payload" [ref=e239] [cursor=pointer]
+              - button "Connect wallet or watch account" [ref=e240] [cursor=pointer]:
+                - generic:
+                  - img
+                - text: Connect wallet or watch account
+            - generic [ref=e241]:
+              - generic [ref=e242]:
+                - generic [ref=e243]: State
+                - strong [ref=e244]: Account needed
+              - generic [ref=e245]:
+                - generic [ref=e246]: Next step
+                - strong [ref=e247]: Open the wallet drawer to connect a session or choose a watch account before preparing a sale action.
+              - generic [ref=e248]:
+                - generic [ref=e249]: Current slot
+                - strong [ref=e250]: "--"
+          - generic [ref=e251]:
+            - generic [ref=e252]:
+              - paragraph [ref=e253]: Review
+              - heading "Create sale" [level=3] [ref=e254]
+              - paragraph [ref=e255]: Human-readable sale state stays first, and the raw payload plus responses remain visible underneath it.
+            - generic [ref=e256]:
+              - generic [ref=e257]:
+                - generic [ref=e258]: Contract
+                - strong [ref=e259]: launchpad.sale_factory
+              - generic [ref=e260]:
+                - generic [ref=e261]: Authority
+                - strong [ref=e262]: "--"
+              - generic [ref=e263]:
+                - generic [ref=e264]: Connect
+                - strong [ref=e265]: needed
+              - generic [ref=e266]:
+                - generic [ref=e267]: Mode
+                - strong [ref=e268]: create
+        - generic [ref=e120]:
+          - generic [ref=e121]:
+            - paragraph [ref=e122]: Execution inspector
+            - heading "Launchpad inspector" [level=3] [ref=e123]
+            - paragraph [ref=e124]: Human sale state stays in the main surface, while the raw payload and Torii responses remain visible here.
+          - generic [ref=e125]:
+            - generic [ref=e126]:
+              - generic [ref=e127]: Contract
+              - strong [ref=e128]: launchpad.sale_factory
+            - generic [ref=e129]:
+              - generic [ref=e130]: Authority
+              - strong [ref=e131]: "--"
+            - generic [ref=e132]:
+              - generic [ref=e133]: Wallet session
+              - strong [ref=e134]: Needed
+            - generic [ref=e135]:
+              - generic [ref=e136]: Current slot
+              - strong [ref=e137]: "--"
+          - generic [ref=e138]: Preview or prepare a launchpad flow and the payload stream will appear here.

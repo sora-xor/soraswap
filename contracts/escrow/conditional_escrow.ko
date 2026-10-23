@@ -119,10 +119,7 @@ seiyaku ConditionalEscrow {
     return accept_impl(escrow_id, condition_code);
   }
 
-  kotoage fn native_by_call_settle() -> int permission(AssetOps) {
-    let ev = trigger_event();
-    let escrow_id = ev.get_name(name("escrow_id"));
-    let condition_code = ev.get_int(name("condition_code"));
+  kotoage fn native_by_call_settle(escrow_id: Name, condition_code: int) -> int permission(AssetOps) {
     return accept_impl(escrow_id, condition_code);
   }
 

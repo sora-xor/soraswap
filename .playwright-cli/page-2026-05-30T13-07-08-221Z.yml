@@ -1,0 +1,168 @@
+- generic [ref=e3]:
+  - complementary [ref=e4]:
+    - generic [ref=e5]:
+      - button "Sora Nexus direct venueSoraSwap" [ref=e6]:
+        - generic [ref=e7]:
+          - text: Sora Nexus direct venue
+          - strong [ref=e8]: SoraSwap
+      - generic [ref=e9]:
+        - text: Active venue
+        - strong [ref=e10]: Launchpad
+        - paragraph [ref=e11]: taira.sora.org
+      - generic [ref=e12]:
+        - button "Connect" [ref=e13]:
+          - img [ref=e15]
+          - img [ref=e28]
+          - text: Connect
+        - generic [ref=e31]:
+          - button "Refresh runtime" [ref=e32]:
+            - img [ref=e33]
+          - button "Light mode" [ref=e38]:
+            - img [ref=e39]
+    - generic [ref=e45]:
+      - text: Workspace
+      - navigation "Primary" [ref=e46]:
+        - button "Swap" [ref=e47]:
+          - img [ref=e49]
+          - img [ref=e64]
+          - text: Swap
+        - button "Launchpad" [ref=e67]:
+          - img [ref=e69]
+          - img [ref=e83]
+          - text: Launchpad
+        - button "DeFi" [ref=e88]:
+          - img [ref=e90]
+          - img [ref=e104]
+          - text: DeFi
+        - button "Wallet" [ref=e106]:
+          - img [ref=e108]
+          - img [ref=e122]
+          - text: Wallet
+        - button "Crosschain" [ref=e125]:
+          - img [ref=e127]
+          - img [ref=e142]
+          - text: Crosschain
+        - button "More" [ref=e149]:
+          - img [ref=e151]
+          - img [ref=e165]
+          - text: More
+    - generic [ref=e168]:
+      - text: Runtime
+      - generic "Runtime status" [ref=e169]:
+        - generic [ref=e170]:
+          - text: View
+          - strong [ref=e171]: Launchpad
+        - generic [ref=e172]:
+          - text: Endpoint
+          - strong [ref=e173]: taira.sora.org
+        - generic [ref=e174]:
+          - text: Contracts
+          - strong [ref=e175]: "0"
+        - generic [ref=e176]:
+          - text: Connect
+          - strong [ref=e177]: Offline
+        - generic [ref=e178]:
+          - text: API
+          - strong [ref=e179]: n/a
+        - generic [ref=e180]:
+          - text: Registry
+          - strong [ref=e181]: testnet
+        - generic [ref=e182]:
+          - text: Runtime
+          - strong [ref=e183]:
+            - status "Loading"
+            - text: Polling
+  - generic [ref=e184]:
+    - banner [ref=e185]:
+      - generic [ref=e186]:
+        - button "Sora Nexus direct venueSoraSwap" [ref=e187]:
+          - generic [ref=e188]:
+            - text: Sora Nexus direct venue
+            - strong [ref=e189]: SoraSwap
+        - generic [ref=e190]:
+          - button "Refresh runtime" [ref=e191]:
+            - img [ref=e192]
+          - button "Light mode" [ref=e197]:
+            - img [ref=e198]
+          - button "Connect" [ref=e204]:
+            - img [ref=e206]
+            - img [ref=e220]
+            - text: Connect
+      - generic "Runtime status" [ref=e223]:
+        - generic [ref=e224]:
+          - text: View
+          - strong [ref=e225]: Launchpad
+        - generic [ref=e226]:
+          - text: Endpoint
+          - strong [ref=e227]: taira.sora.org
+        - generic [ref=e228]:
+          - text: Contracts
+          - strong [ref=e229]: "0"
+        - generic [ref=e230]:
+          - text: Connect
+          - strong [ref=e231]: Offline
+        - generic [ref=e232]:
+          - text: API
+          - strong [ref=e233]: n/a
+        - generic [ref=e234]:
+          - text: Registry
+          - strong [ref=e235]: testnet
+        - generic [ref=e236]:
+          - text: Runtime
+          - strong [ref=e237]:
+            - status "Loading"
+            - text: Polling
+    - main [ref=e238]:
+      - main [ref=e241]:
+        - generic [ref=e243]:
+          - generic [ref=e244]:
+            - paragraph [ref=e245]: Launchpad
+            - heading "Live sales" [level=2] [ref=e246]
+            - paragraph [ref=e247]: The list now comes from live launchpad state instead of a static campaign catalog.
+            - generic [ref=e248]:
+              - button "Browse sales" [ref=e249]:
+                - img [ref=e251]
+                - text: Browse sales
+              - button "Create sale" [ref=e264]:
+                - img [ref=e266]
+                - text: Create sale
+          - generic [ref=e279]: Loading live "universal" contract registry from https://taira.sora.org.
+          - generic [ref=e280]:
+            - generic [ref=e281]:
+              - paragraph [ref=e282]: Execution inspector
+              - heading "Launchpad inspector" [level=3] [ref=e283]
+              - paragraph [ref=e284]: Human sale state stays in the main surface, while the raw payload and Torii responses remain visible here.
+            - generic [ref=e285]:
+              - generic [ref=e286]:
+                - text: Contract
+                - strong [ref=e287]: launchpad.sale_factory
+              - generic [ref=e288]:
+                - text: Authority
+                - strong [ref=e289]: "--"
+              - generic [ref=e290]:
+                - text: Wallet session
+                - strong [ref=e291]: Needed
+              - generic [ref=e292]:
+                - text: Current slot
+                - strong [ref=e293]: "--"
+            - generic [ref=e294]: Preview or prepare a launchpad flow and the payload stream will appear here.
+      - navigation "Primary" [ref=e295]:
+        - generic [ref=e296]:
+          - button "Wallet" [ref=e297]:
+            - img [ref=e298]
+            - text: Wallet
+          - button "DeFi" [ref=e301]:
+            - img [ref=e302]
+            - text: DeFi
+          - button "Launchpad" [ref=e304]:
+            - img [ref=e305]
+            - text: Launchpad
+          - button "Crosschain" [ref=e310]:
+            - img [ref=e311]
+            - text: Crosschain
+          - button "More" [ref=e318]:
+            - img [ref=e319]
+            - text: More
+        - button "Open swap" [ref=e323]:
+          - img [ref=e325]
+          - img [ref=e339]

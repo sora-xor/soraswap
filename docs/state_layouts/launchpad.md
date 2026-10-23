@@ -33,6 +33,8 @@ Per-sale maps:
 - `ClaimInventory`
 - `ClaimedSupply`
 - `RefundedPayment`
+- `SaleTokenCreated`
+- `SaleTokenInitialSupply`
 - `ClaimStartSlot`
 - `ClaimEndSlot`
 
@@ -86,6 +88,12 @@ View tuple fields returned by `mirror_sale_accounting()`:
 - `soraswap_launchpad_claimed_supply`
 - `soraswap_launchpad_refunded_payment`
 
+View tuple fields returned by `sale_token_state()`:
+- `soraswap_launchpad_token_created`
+- `soraswap_launchpad_token_initial_supply`
+- `soraswap_launchpad_claim_inventory`
+- `soraswap_launchpad_seed_inventory`
+
 View tuple fields returned by `factory_binding_state()`:
 - `soraswap_launchpad_factory_contract_bound`
 - `soraswap_launchpad_seed_executor_bound`
@@ -121,6 +129,7 @@ Notes:
 - `Raised` tracks total payment-side sale proceeds; `RefundedPayment` and `SeedPaymentUsed` partition the payment-side proceeds between refunds and committed DLMM seeding.
 - `ClaimInventory` tracks remaining sale-token inventory available for contributor claims, while `ClaimedSupply` records the amount already settled out to buyers.
 - `SeedInventory` tracks remaining sale-token inventory available for DLMM seeding, while `SeedSaleUsed` records the committed amount.
+- `SaleTokenCreated` and `SaleTokenInitialSupply` are written by `create_token_sale(...)` after the token registration and initial treasury mint are queued.
 - `SeedPositionId`, `SeedVault`, `SeedBinId`, `SeedPaymentAmount`, and `SeedSaleAmount` form the registered DLMM seed plan for a sale, while `SeedActivationValue` records the on-chain executor result for the canonical activation path.
 - `FactoryOwnerSet` is explicit and is written only by `init_factory()`. Admin flows no longer lazily capture the first caller as owner.
 - `claim_allocation(...)` uses `block_height()` internally for claim-window enforcement, and direct `contribute(...)` is a hard-rejecting trap; only `contribute_recorded(...)` creates allocations.

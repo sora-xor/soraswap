@@ -48,6 +48,8 @@ SORASWAP_CONTRACT_CALL_RETRY_COUNT="${SORASWAP_CONTRACT_CALL_RETRY_COUNT:-1}"
 SORASWAP_CONTRACT_VIEW_MAX_TIME_SECS="${SORASWAP_CONTRACT_VIEW_MAX_TIME_SECS:-30}"
 SORASWAP_TORII_READ_MAX_TIME_SECS="${SORASWAP_TORII_READ_MAX_TIME_SECS:-10}"
 SORASWAP_TORII_API_VERSION="${SORASWAP_TORII_API_VERSION:-1.0}"
+SORASWAP_TAIRA_DIRECT_HOSTS="${SORASWAP_TAIRA_DIRECT_HOSTS:-taira-validator-1.sora.org taira-validator-2.sora.org taira-validator-3.sora.org taira-validator-4.sora.org}"
+SORASWAP_TAIRA_EDGE_IP="${SORASWAP_TAIRA_EDGE_IP:-}"
 SORASWAP_ORACLE_SCHEME="${SORASWAP_ORACLE_SCHEME:-1}"
 typeset -gA SORASWAP_LOCAL_ORACLE_KEYPAIR_CACHE
 
@@ -233,6 +235,27 @@ soraswap_current_block_height() {
   echo "0"
 }
 
+soraswap_current_time_ms() {
+  python3 -c 'import time; print(int(time.time() * 1000))'
+}
+
+soraswap_current_contract_slot() {
+  local config="$1"
+
+  case "${SORASWAP_CONTRACT_SLOT_SOURCE:-block_height}" in
+    current_time_ms|time_ms)
+      soraswap_current_time_ms
+      ;;
+    block_height|height|"")
+      soraswap_current_block_height "$config"
+      ;;
+    *)
+      echo "unsupported SORASWAP_CONTRACT_SLOT_SOURCE=${SORASWAP_CONTRACT_SLOT_SOURCE}" >&2
+      return 1
+      ;;
+  esac
+}
+
 soraswap_submit_block_height_tick() {
   local config="$1"
   local label="${2:-block-height-wait}"
@@ -263,7 +286,7 @@ soraswap_wait_for_block_height_at_least() {
 
   last_tick_height=""
   while (( attempts > 0 )); do
-    height="$(soraswap_current_block_height "$config")"
+    height="$(soraswap_current_contract_slot "$config")"
     if [[ -n "$height" && "$height" != "null" && "$height" == <-> ]]; then
       if (( height >= target_height )); then
         return 0
@@ -286,13 +309,17 @@ soraswap_wait_for_block_height_at_least() {
 soraswap_next_oracle_slot() {
   local config="$1"
   local height attempts
+  local backdate_ms="${SORASWAP_ORACLE_SLOT_BACKDATE_MS:-1000}"
 
   typeset -g SORASWAP_LAST_ORACLE_SLOT="${SORASWAP_LAST_ORACLE_SLOT:-0}"
   attempts=0
   while true; do
-    height="$(soraswap_current_block_height "$config")"
+    height="$(soraswap_current_contract_slot "$config")"
     if [[ -z "$height" || "$height" == "null" || "$height" != <-> ]]; then
       height=0
+    fi
+    if [[ "${SORASWAP_CONTRACT_SLOT_SOURCE:-block_height}" == "current_time_ms" || "${SORASWAP_CONTRACT_SLOT_SOURCE:-block_height}" == "time_ms" ]]; then
+      height=$(( height - backdate_ms ))
     fi
     if (( height < 1 )); then
       if (( SORASWAP_LAST_ORACLE_SLOT < 1 )); then
@@ -380,6 +407,12 @@ soraswap_native_oracle_fields_json() {
     echo "native DeFi oracle attestation response did not include oracle payload/signature" >&2
     return 1
   }
+}
+
+soraswap_native_defi_attestation_cli_supported() {
+  local config="$1"
+
+  iroha_cli --config "$config" app soracles tx attest-defi --help >/dev/null 2>&1
 }
 
 soraswap_sign_oracle_payload_json() {
@@ -490,15 +523,22 @@ soraswap_use_native_oracle_fields_json() {
   local signed_json
 
   signed_json="$(soraswap_sign_oracle_payload_json "$config" "$payload_json")" || return 1
-  soraswap_submit_native_defi_attestation \
-    "$config" \
-    "$domain" \
-    "$subject_id" \
-    "$oracle_slot" \
-    "$status_flags" \
-    "$attestation_hash" \
-    "$signed_json" || return 1
-  soraswap_wait_native_oracle_attestation_json "$config" "$domain" "$subject_id" >/dev/null || return 1
+  if soraswap_native_defi_attestation_cli_supported "$config"; then
+    soraswap_submit_native_defi_attestation \
+      "$config" \
+      "$domain" \
+      "$subject_id" \
+      "$oracle_slot" \
+      "$status_flags" \
+      "$attestation_hash" \
+      "$signed_json" || return 1
+    soraswap_wait_native_oracle_attestation_json "$config" "$domain" "$subject_id" >/dev/null || return 1
+  elif [[ "${SORASWAP_REQUIRE_NATIVE_ORACLE_ATTESTATION:-0}" == "1" ]]; then
+    echo "native DeFi oracle attestation CLI is unavailable for $config" >&2
+    return 1
+  else
+    echo "native DeFi oracle attestation CLI is unavailable; using direct signed oracle payload" >&2
+  fi
   jq -ce '{oracle_payload, oracle_signature}' <<<"$signed_json"
 }
 
@@ -653,6 +693,31 @@ if last is None:
     sys.exit(1)
 
 print(last)
+'
+}
+
+extract_contract_deploy_json_object() {
+  /usr/bin/python3 -c '
+import json
+import sys
+
+text = sys.stdin.read()
+decoder = json.JSONDecoder()
+
+for idx, ch in enumerate(text):
+    if ch != "{":
+        continue
+    try:
+        value, _ = decoder.raw_decode(text[idx:])
+    except json.JSONDecodeError:
+        continue
+    if not isinstance(value, dict):
+        continue
+    if value.get("ok") is True and value.get("contract_address") and value.get("code_hash_hex"):
+        print(json.dumps(value))
+        sys.exit(0)
+
+sys.exit(1)
 '
 }
 
@@ -928,6 +993,46 @@ split_contract_deploy_cli() {
   "$bin" "$@"
 }
 
+ensure_ivm_contract_deploy_bin() {
+  local debug_bin="$SORASWAP_IROHA_ROOT/target/debug/ivm_contract_deploy"
+  local bin="$debug_bin"
+  local cargo_lock="$SORASWAP_IROHA_ROOT/target/debug/.cargo-lock"
+  local lock_holder=""
+  if [[ "${SORASWAP_SKIP_IROHA_CLI_BUILD:-0}" == "1" ]]; then
+    if [[ -x "$bin" ]]; then
+      echo "cli tool: reusing existing ivm_contract_deploy binary" >&2
+      SORASWAP_ACTIVE_IVM_CONTRACT_DEPLOY_BIN="$bin"
+      return 0
+    fi
+  fi
+  if [[ ! -x "$bin" ]] || path_is_newer_than "$bin" \
+    "$SORASWAP_IROHA_ROOT/Cargo.toml" \
+    "$SORASWAP_IROHA_ROOT/Cargo.lock" \
+    "$SORASWAP_IROHA_ROOT/crates/iroha_cli" \
+      "$SORASWAP_IROHA_ROOT/crates/iroha_data_model" \
+      "$SORASWAP_IROHA_ROOT/crates/iroha_crypto"; then
+    if [[ -x "$debug_bin" && -f "$cargo_lock" ]]; then
+      lock_holder="$(cargo_lock_holder_pid "$cargo_lock")"
+      if [[ -n "$lock_holder" ]]; then
+        SORASWAP_ACTIVE_IVM_CONTRACT_DEPLOY_BIN="$debug_bin"
+        echo "cli tool: sibling cargo job holds $cargo_lock; reusing existing ivm_contract_deploy binary $debug_bin" >&2
+        return 0
+      fi
+    fi
+    (
+      cd "$SORASWAP_IROHA_ROOT"
+      NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build -p iroha_cli --bin ivm_contract_deploy
+    )
+  fi
+  SORASWAP_ACTIVE_IVM_CONTRACT_DEPLOY_BIN="$bin"
+}
+
+ivm_contract_deploy_cli() {
+  ensure_ivm_contract_deploy_bin
+  local bin="${SORASWAP_ACTIVE_IVM_CONTRACT_DEPLOY_BIN:-$SORASWAP_IROHA_ROOT/target/debug/ivm_contract_deploy}"
+  "$bin" "$@"
+}
+
 ensure_gov_instruction_bin() {
   local debug_bin="$SORASWAP_IROHA_ROOT/target/debug/gov_instruction"
   local bin="$debug_bin"
@@ -1170,6 +1275,105 @@ ensure_koto_tools_bins() {
   ensure_koto_lint_bin
 }
 
+materialize_contract_app_artifact_manifest() {
+  local source_manifest="$1"
+  local out_manifest="$2"
+
+  python3 - "$source_manifest" "$out_manifest" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError as exc:
+    raise SystemExit(f"tomllib unavailable: {exc}")
+
+source = Path(sys.argv[1]).resolve()
+out = Path(sys.argv[2]).resolve()
+data = tomllib.loads(source.read_text())
+
+
+def toml_value(value):
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(
+            f"{key} = {toml_value(item)}" for key, item in value.items()
+        ) + " }"
+    raise SystemExit(f"unsupported TOML value for artifact manifest: {value!r}")
+
+
+lines = []
+for key in ("bundle_name", "default_dataspace"):
+    if key in data:
+        lines.append(f"{key} = {toml_value(data[key])}")
+lines.append("")
+
+for contract in data.get("contracts", []):
+    artifact = contract.get("artifact")
+    if not artifact:
+        raise SystemExit(f"contract {contract.get('name', '<unknown>')} has no artifact")
+    artifact_path = Path(artifact)
+    if not artifact_path.is_absolute():
+        artifact = str((source.parent / artifact_path).resolve())
+    else:
+        artifact = str(artifact_path)
+    lines.append("[[contracts]]")
+    for key in ("name", "alias"):
+        lines.append(f"{key} = {toml_value(contract[key])}")
+    lines.append(f"artifact = {toml_value(artifact)}")
+    for key in ("depends_on", "lease_expiry_ms"):
+        if key in contract:
+            lines.append(f"{key} = {toml_value(contract[key])}")
+    lines.append("")
+
+for section in ("init", "assertions"):
+    for item in data.get(section, []):
+        lines.append(f"[[{section}]]")
+        for key, value in item.items():
+            lines.append(f"{key} = {toml_value(value)}")
+        lines.append("")
+
+out.write_text("\n".join(lines), encoding="utf-8")
+PY
+}
+
+contract_app_precompiled_bundle_wire_estimate() {
+  local source_manifest="$1"
+
+  python3 - "$source_manifest" <<'PY'
+import sys
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError as exc:
+    raise SystemExit(f"tomllib unavailable: {exc}")
+
+source = Path(sys.argv[1]).resolve()
+data = tomllib.loads(source.read_text())
+total = 65536
+for contract in data.get("contracts", []):
+    artifact = contract.get("artifact")
+    if not artifact:
+        continue
+    path = Path(artifact)
+    if not path.is_absolute():
+        path = source.parent / path
+    size = path.stat().st_size
+    total += ((size + 2) // 3) * 4
+    total += len(contract.get("name", "")) + len(contract.get("alias", "")) + 256
+print(total)
+PY
+}
+
 iroha_cli() {
   ensure_iroha_cli_bin
   local iroha_bin="${SORASWAP_ACTIVE_IROHA_CLI_BIN:-$SORASWAP_IROHA_ROOT/target/debug/iroha}"
@@ -1384,6 +1588,9 @@ chain_id_override_for_config() {
         return 0
       fi
       config_chain="$(awk -F '"' '/^chain = / {print $2; exit}' "$config")"
+      if [[ "$config_chain" == "00000000-0000-0000-0000-000000000000" ]]; then
+        config_chain=""
+      fi
       printf '%s\n' "${config_chain:-$SORASWAP_TESTNET_CHAIN_ID_DEFAULT}"
       ;;
     production)
@@ -2144,22 +2351,22 @@ EOF
     echo "$env nested-call probe: base asset alias $probe_asset_alias is not query-visible; using configured fallback $probe_asset_id" >&2
   fi
   probe_amount=1
-  bytes_probe_response="$(submit_contract_deploy_file "$config" "$bytes_probe_to" "$bytes_probe_alias")"
+  bytes_probe_response="$(submit_contract_deploy_file_resilient "$config" "$bytes_probe_to" "$bytes_probe_alias")"
   confirm_contract_deploy_response "$config" "$bytes_probe_response" "nested_probe.bytes" "$bytes_probe_code_hash" >/dev/null
 
-  callee_response="$(submit_contract_deploy_file "$config" "$callee_to" "$callee_alias")"
+  callee_response="$(submit_contract_deploy_file_resilient "$config" "$callee_to" "$callee_alias")"
   confirm_contract_deploy_response "$config" "$callee_response" "nested_probe.callee" "$callee_code_hash" >/dev/null
 
-  caller_response="$(submit_contract_deploy_file "$config" "$caller_to" "$caller_alias")"
+  caller_response="$(submit_contract_deploy_file_resilient "$config" "$caller_to" "$caller_alias")"
   confirm_contract_deploy_response "$config" "$caller_response" "nested_probe.caller" "$caller_code_hash" >/dev/null
 
-  asset_callee_response="$(submit_contract_deploy_file "$config" "$asset_callee_to" "$asset_callee_alias")"
+  asset_callee_response="$(submit_contract_deploy_file_resilient "$config" "$asset_callee_to" "$asset_callee_alias")"
   confirm_contract_deploy_response "$config" "$asset_callee_response" "nested_probe.asset_callee" "$asset_callee_code_hash" >/dev/null
 
-  asset_middle_response="$(submit_contract_deploy_file "$config" "$asset_middle_to" "$asset_middle_alias")"
+  asset_middle_response="$(submit_contract_deploy_file_resilient "$config" "$asset_middle_to" "$asset_middle_alias")"
   confirm_contract_deploy_response "$config" "$asset_middle_response" "nested_probe.asset_middle" "$asset_middle_code_hash" >/dev/null
 
-  asset_caller_response="$(submit_contract_deploy_file "$config" "$asset_caller_to" "$asset_caller_alias")"
+  asset_caller_response="$(submit_contract_deploy_file_resilient "$config" "$asset_caller_to" "$asset_caller_alias")"
   confirm_contract_deploy_response "$config" "$asset_caller_response" "nested_probe.asset_caller" "$asset_caller_code_hash" >/dev/null
   bytes_probe_contract="$(jq -r '.contract_address' <<<"$bytes_probe_response")"
   callee_contract="$(jq -r '.contract_address' <<<"$callee_response")"
@@ -3081,6 +3288,38 @@ account_contract_deploy_nonce() {
   local account_id="$2"
   local response
 
+  if response="$(iroha_cli_json --config "$config" account meta get --id "$account_id" --key contract_deploy_nonce 2>/dev/null)"; then
+    ACCOUNT_JSON="$response" /usr/bin/python3 - <<'PY'
+import json
+import os
+
+def coerce(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    if isinstance(value, dict):
+        for key in ("value", "u64", "U64", "int", "Int", "raw"):
+            if key in value:
+                converted = coerce(value[key])
+                if converted is not None:
+                    return converted
+    return None
+
+try:
+    document = json.loads(os.environ["ACCOUNT_JSON"])
+except Exception:
+    document = os.environ["ACCOUNT_JSON"].strip()
+print(coerce(document) or 0)
+PY
+    return 0
+  fi
+
   if ! response="$(iroha_cli_json --config "$config" ledger account get --id "$account_id" 2>/dev/null)"; then
     echo 0
     return 0
@@ -3312,12 +3551,20 @@ claim_public_testnet_faucet() {
   done
 }
 
-warn_if_public_tx_gossip_cap_low() {
+public_tx_gossip_frame_cap() {
   local config="$1"
-  local torii_base frame_cap
+  local torii_base
 
   torii_base="$(torii_base_from_config "$config")"
-  frame_cap="$(curl -sS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status" 2>/dev/null | jq -r '.tx_gossip.caps.frame_cap_bytes // 0' 2>/dev/null || true)"
+  curl -sS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status" 2>/dev/null \
+    | jq -r '.tx_gossip.caps.frame_cap_bytes // empty' 2>/dev/null || true
+}
+
+warn_if_public_tx_gossip_cap_low() {
+  local config="$1"
+  local frame_cap
+
+  frame_cap="$(public_tx_gossip_frame_cap "$config")"
   if [[ -z "$frame_cap" || "$frame_cap" == "null" ]]; then
     return 0
   fi
@@ -3881,12 +4128,13 @@ submit_contract_deploy_file() {
   local config="$1"
   local code_file="$2"
   local contract_alias="$3"
-  local torii_base private_key code_b64 request response http_code body curl_args
+  local torii_base private_key code_b64 request response http_code body curl_args max_time_secs
 
   ensure_authority "$config"
   torii_base="$(torii_base_from_config "$config")"
   private_key="$(account_private_key_from_config "$config")"
   code_b64="$(base64 < "$code_file" | tr -d '\r\n')"
+  max_time_secs="${SORASWAP_CONTRACT_DEPLOY_MAX_TIME_SECS:-45}"
 
     request="$(jq -cn \
     --arg authority "$SORASWAP_AUTHORITY" \
@@ -3902,15 +4150,14 @@ submit_contract_deploy_file() {
 
   curl_args=(
     -sS
+    --connect-timeout 10
+    --max-time "$max_time_secs"
     -H 'Content-Type: application/json'
     -H 'Accept: application/json'
     -H "X-Iroha-API-Version: $SORASWAP_TORII_API_VERSION"
     -w $'\n%{http_code}'
     -X POST
   )
-  if [[ -n "${SORASWAP_CONTRACT_DEPLOY_MAX_TIME_SECS:-}" ]]; then
-    curl_args+=(--max-time "$SORASWAP_CONTRACT_DEPLOY_MAX_TIME_SECS")
-  fi
   curl_args+=(
     "$torii_base/v1/contracts/deploy"
     -d "$request"
@@ -3929,6 +4176,95 @@ submit_contract_deploy_file() {
   fi
 
   printf '%s\n' "$body"
+}
+
+submit_contract_deploy_file_signed() {
+  local config="$1"
+  local code_file="$2"
+  local contract_alias="$3"
+  local dataspace="${4:-universal}"
+  local torii_base chain_id chain_discriminant gas_asset_id gas_limit status_timeout_ms transaction_ttl_ms torii_request_timeout_ms max_direct_tx_bytes output json
+  local previous_contract_address resolved_alias_response
+  local -a deploy_args
+
+  ensure_authority "$config"
+  torii_base="$(torii_base_from_config "$config")"
+  chain_id="$(chain_id_override_for_config "$config")"
+  chain_discriminant="$(chain_discriminant_for_env_config "$(public_env_for_config "$config" 2>/dev/null || echo testnet)" "$config")"
+  gas_asset_id="$(fee_asset_definition_id_for_config "$config")"
+  gas_limit="${SORASWAP_LEDGER_GAS_LIMIT:-2000000}"
+  status_timeout_ms="${SORASWAP_CONTRACT_DEPLOY_STATUS_TIMEOUT_MS:-300000}"
+  transaction_ttl_ms="${SORASWAP_CONTRACT_DEPLOY_TRANSACTION_TTL_MS:-}"
+  torii_request_timeout_ms="${SORASWAP_CONTRACT_DEPLOY_TORII_REQUEST_TIMEOUT_MS:-300000}"
+  max_direct_tx_bytes="${SORASWAP_CONTRACT_DEPLOY_MAX_DIRECT_REGISTER_BYTES_TX_BYTES:-900000}"
+
+  previous_contract_address=""
+  if resolved_alias_response="$(contract_alias_resolve_json "$config" "$contract_alias" 2>/dev/null)"; then
+    previous_contract_address="$(jq -r '.contract_address // empty' <<<"$resolved_alias_response")"
+  fi
+
+  deploy_args=(
+    --torii-url "$torii_base" \
+    --chain-id "$chain_id" \
+    --authority "$SORASWAP_AUTHORITY" \
+    --private-key "$(account_private_key_from_config "$config")" \
+    --code-file "$code_file" \
+    --contract-alias "$contract_alias" \
+    --chain-discriminant "$chain_discriminant" \
+    --gas-asset-id "$gas_asset_id" \
+    --gas-limit "$gas_limit" \
+    --status-timeout-ms "$status_timeout_ms" \
+    --torii-request-timeout-ms "$torii_request_timeout_ms" \
+    --max-direct-register-bytes-tx-bytes "$max_direct_tx_bytes"
+  )
+  if [[ -n "$transaction_ttl_ms" ]]; then
+    deploy_args+=(--transaction-ttl-ms "$transaction_ttl_ms")
+  fi
+  if [[ -n "$previous_contract_address" ]]; then
+    deploy_args+=(--previous-contract-address "$previous_contract_address")
+  fi
+
+  if ! output="$(ivm_contract_deploy_cli "${deploy_args[@]}" 2>&1)"; then
+    echo "$output" >&2
+    return 1
+  fi
+  if ! json="$(extract_contract_deploy_json_object <<<"$output")"; then
+    echo "signed contract deploy output did not end in JSON: $output" >&2
+    return 1
+  fi
+
+  jq -c --arg dataspace "$dataspace" '. + {dataspace: (.dataspace // $dataspace)}' <<<"$json"
+}
+
+submit_contract_deploy_file_resilient() {
+  local config="$1"
+  local code_file="$2"
+  local contract_alias="$3"
+  local dataspace="${4:-universal}"
+  local deploy_method="${SORASWAP_CONTRACT_DEPLOY_METHOD:-auto}"
+  local normal_output
+
+  case "$deploy_method" in
+    auto|normal|split)
+      ;;
+    *)
+      echo "unsupported SORASWAP_CONTRACT_DEPLOY_METHOD=$deploy_method; expected auto|normal|split" >&2
+      return 1
+      ;;
+  esac
+
+  if [[ "$deploy_method" != "split" ]]; then
+    if normal_output="$(submit_contract_deploy_file "$config" "$code_file" "$contract_alias" 2>&1)"; then
+      printf '%s\n' "$normal_output"
+      return 0
+    fi
+    if [[ "$deploy_method" == "normal" ]]; then
+      echo "$normal_output" >&2
+      return 1
+    fi
+  fi
+
+  submit_contract_deploy_file_signed "$config" "$code_file" "$contract_alias" "$dataspace"
 }
 
 derive_contract_address_for_deploy() {
@@ -3966,7 +4302,6 @@ contract_liveness_probe_entrypoint_for_key() {
     launchpad.liquidity_executor) echo "executor_config" ;;
     launchpad.sale_factory) echo "factory_binding_details" ;;
     n3x.n3x_hub) echo "hub_config" ;;
-    options.factory) echo "factory_config" ;;
     options.manager) echo "manager_config" ;;
     options.outperformance_option) echo "series_state" ;;
     options.shout_option) echo "series_state" ;;
@@ -4393,6 +4728,7 @@ submit_contract_app_bundle() {
   local action="${2:-deploy}"
   local manifest_path="${3:-$(contract_app_manifest_path)}"
   local private_key timeout_secs timeout_ms tmp_config active_config
+  local deploy_manifest_path artifact_manifest_path
   local output exit_code stderr_file stderr_output combined_error
   local attempt max_attempts current_action
 
@@ -4405,6 +4741,14 @@ submit_contract_app_bundle() {
   fi
   active_config="$config"
   tmp_config=""
+  deploy_manifest_path="$manifest_path"
+  artifact_manifest_path=""
+
+  if [[ "${SORASWAP_CONTRACT_APP_USE_PRECOMPILED_ARTIFACTS:-1}" == "1" ]]; then
+    artifact_manifest_path="$(mktemp "${TMPDIR:-/tmp}/soraswap-contract-app-artifacts.XXXXXX")"
+    materialize_contract_app_artifact_manifest "$manifest_path" "$artifact_manifest_path"
+    deploy_manifest_path="$artifact_manifest_path"
+  fi
 
   if [[ "$timeout_ms" -gt 0 ]]; then
     tmp_config="$(mktemp "${TMPDIR:-/tmp}/soraswap-contract-app-config.XXXXXX")"
@@ -4420,7 +4764,7 @@ submit_contract_app_bundle() {
     stderr_file="$(mktemp "${TMPDIR:-/tmp}/soraswap-contract-app-stderr.XXXXXX")"
     set +e
     output="$(iroha_cli_with_gas_metadata "$active_config" --output-format json contract app "$current_action" \
-      --manifest "$manifest_path" \
+      --manifest "$deploy_manifest_path" \
       --authority "$SORASWAP_AUTHORITY" \
       --private-key "$private_key" 2>"$stderr_file")"
     exit_code=$?
@@ -4431,6 +4775,9 @@ submit_contract_app_bundle() {
     if (( exit_code == 0 )); then
       if [[ -n "$tmp_config" ]]; then
         rm -f "$tmp_config"
+      fi
+      if [[ -n "$artifact_manifest_path" ]]; then
+        rm -f "$artifact_manifest_path"
       fi
       if [[ -n "$stderr_output" ]]; then
         printf '%s\n' "$stderr_output" >&2
@@ -4453,6 +4800,9 @@ submit_contract_app_bundle() {
     if [[ -n "$tmp_config" ]]; then
       rm -f "$tmp_config"
     fi
+    if [[ -n "$artifact_manifest_path" ]]; then
+      rm -f "$artifact_manifest_path"
+    fi
     if [[ -n "$stderr_output" ]]; then
       printf '%s\n' "$stderr_output" >&2
     fi
@@ -4462,6 +4812,9 @@ submit_contract_app_bundle() {
 
   if [[ -n "$tmp_config" ]]; then
     rm -f "$tmp_config"
+  fi
+  if [[ -n "$artifact_manifest_path" ]]; then
+    rm -f "$artifact_manifest_path"
   fi
   return 1
 }
@@ -5290,9 +5643,12 @@ deploy_one() {
   local contract_key contract_alias manifest_out deploy_out code_file compiled_manifest dataspace
   local expected_code_hash expected_abi_hash instance_json record_json existing_instance
   local current_nonce deploy_nonce post_nonce predicted_address response_json normal_output normal_error
-  local recorded_nonce
+  local recorded_nonce min_deploy_nonce
   local split_output split_output_raw deploy_strategy detail_json confirm_output chain_discriminant
   local chain_fingerprint_json chain_fingerprint_json_compact response_json_compact instance_json_compact
+  local deploy_method
+  local split_gas_asset_id split_gas_limit previous_contract_address resolved_alias_response
+  local -a split_args
 
   contract_key="$(contract_id_for "$src")"
   contract_alias="$(contract_alias_for "$src")"
@@ -5335,10 +5691,23 @@ deploy_one() {
       deploy_nonce=$(( recorded_nonce + 1 ))
     fi
   fi
+  min_deploy_nonce="${SORASWAP_CONTRACT_DEPLOY_MIN_NONCE:-}"
+  if [[ "$min_deploy_nonce" =~ '^[0-9]+$' ]] && (( deploy_nonce < min_deploy_nonce )); then
+    deploy_nonce="$min_deploy_nonce"
+  fi
   predicted_address="$(derive_contract_address_for_deploy "$config" "$SORASWAP_AUTHORITY" "$deploy_nonce" "$dataspace" "$env" 2>/dev/null || true)"
   response_json=""
   normal_error=""
   deploy_strategy=""
+  deploy_method="${SORASWAP_CONTRACT_DEPLOY_METHOD:-auto}"
+  case "$deploy_method" in
+    auto|normal|split)
+      ;;
+    *)
+      echo "unsupported SORASWAP_CONTRACT_DEPLOY_METHOD=$deploy_method; expected auto|normal|split" >&2
+      return 1
+      ;;
+  esac
   detail_json="$(jq -cn \
     --arg contract_key "$contract_key" \
     --arg contract_alias "$contract_alias" \
@@ -5352,48 +5721,60 @@ deploy_one() {
     }')"
   deploy_report_set_contract "$env" "$contract_key" "running" "$detail_json"
 
-  if normal_output="$(submit_contract_deploy_file "$config" "$code_file" "$contract_alias" 2>&1)"; then
-    if [[ -z "$predicted_address" ]]; then
-      predicted_address="$(jq -r '.contract_address // empty' <<<"$normal_output")"
-    fi
-    if ! jq -e \
-      --arg dataspace "$dataspace" \
-      --arg code_hash_hex "$expected_code_hash" \
-      '
-        .ok == true
-        and .dataspace == $dataspace
-        and (.contract_address | type == "string" and length > 0)
-        and ((.code_hash_hex | ascii_downcase) == $code_hash_hex)
-      ' <<<"$normal_output" >/dev/null; then
-      deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
-        --arg contract_key "$contract_key" \
-        --arg response "$normal_output" \
-        '{contract_key: $contract_key, stage: "normal_deploy_validate", response: $response}')"
-      echo "unexpected deploy response for $contract_key: $normal_output" >&2
-      return 1
-    fi
-    response_json="$normal_output"
-    if confirm_output="$(confirm_contract_deploy_response "$config" "$response_json" "$contract_key" "$expected_code_hash" 2>&1)"; then
-      instance_json="$confirm_output"
-      deploy_strategy="normal"
+  if [[ "$deploy_method" != "split" ]]; then
+    if normal_output="$(submit_contract_deploy_file "$config" "$code_file" "$contract_alias" 2>&1)"; then
+      if [[ -z "$predicted_address" ]]; then
+        predicted_address="$(jq -r '.contract_address // empty' <<<"$normal_output")"
+      fi
+      if ! jq -e \
+        --arg dataspace "$dataspace" \
+        --arg code_hash_hex "$expected_code_hash" \
+        '
+          .ok == true
+          and .dataspace == $dataspace
+          and (.contract_address | type == "string" and length > 0)
+          and ((.code_hash_hex | ascii_downcase) == $code_hash_hex)
+        ' <<<"$normal_output" >/dev/null; then
+        deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
+          --arg contract_key "$contract_key" \
+          --arg response "$normal_output" \
+          '{contract_key: $contract_key, stage: "normal_deploy_validate", response: $response}')"
+        echo "unexpected deploy response for $contract_key: $normal_output" >&2
+        return 1
+      fi
+      response_json="$normal_output"
+      if confirm_output="$(confirm_contract_deploy_response "$config" "$response_json" "$contract_key" "$expected_code_hash" 2>&1)"; then
+        instance_json="$confirm_output"
+        deploy_strategy="normal"
+      else
+        deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
+          --arg contract_key "$contract_key" \
+          --arg contract_address "$predicted_address" \
+          --arg response "$response_json" \
+          --arg error "$confirm_output" \
+          '{
+            contract_key: $contract_key,
+            stage: "normal_deploy_confirm",
+            contract_address: $contract_address,
+            response: $response,
+            error: $error
+          }')"
+        echo "normal deploy completed for $contract_key but confirmation failed: $confirm_output" >&2
+        return 1
+      fi
     else
-      deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
-        --arg contract_key "$contract_key" \
-        --arg contract_address "$predicted_address" \
-        --arg response "$response_json" \
-        --arg error "$confirm_output" \
-        '{
-          contract_key: $contract_key,
-          stage: "normal_deploy_confirm",
-          contract_address: $contract_address,
-          response: $response,
-          error: $error
-        }')"
-      echo "normal deploy completed for $contract_key but confirmation failed: $confirm_output" >&2
-      return 1
+      normal_error="$normal_output"
+      if [[ "$deploy_method" == "normal" ]]; then
+        deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
+          --arg contract_key "$contract_key" \
+          --arg error "$normal_error" \
+          '{contract_key: $contract_key, stage: "normal_deploy", error: $error}')"
+        echo "$normal_error" >&2
+        return 1
+      fi
     fi
   else
-    normal_error="$normal_output"
+    normal_error="normal deploy skipped by SORASWAP_CONTRACT_DEPLOY_METHOD=split"
   fi
 
   if [[ -z "$instance_json" && -z "$response_json" ]]; then
@@ -5443,30 +5824,22 @@ deploy_one() {
   fi
 
   if [[ -z "$instance_json" ]]; then
-    split_output_raw="$(split_contract_deploy_cli \
-      --config "$config" \
-      --authority "$SORASWAP_AUTHORITY" \
-      --private-key "$(account_private_key_from_config "$config")" \
-      --code-file "$code_file" \
-      --contract-address "$predicted_address" \
-      --dataspace "$dataspace" \
-      --chain-discriminant "$chain_discriminant" \
-      --deploy-nonce "$deploy_nonce" 2>&1)" || {
+    split_output_raw="$(submit_contract_deploy_file_signed "$config" "$code_file" "$contract_alias" "$dataspace" 2>&1)" || {
         deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
           --arg contract_key "$contract_key" \
           --arg predicted_address "$predicted_address" \
           --arg error "$split_output_raw" \
-          '{contract_key: $contract_key, stage: "split_fallback", contract_address: $predicted_address, error: $error}')"
+          '{contract_key: $contract_key, stage: "signed_tx_fallback", contract_address: $predicted_address, error: $error}')"
         echo "$split_output_raw" >&2
         return 1
       }
-    if ! split_output="$(extract_last_json_object <<<"$split_output_raw")"; then
+    if ! split_output="$(extract_contract_deploy_json_object <<<"$split_output_raw")"; then
       deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
         --arg contract_key "$contract_key" \
         --arg contract_address "$predicted_address" \
         --arg output "$split_output_raw" \
-        '{contract_key: $contract_key, stage: "split_fallback_parse", contract_address: $contract_address, output: $output}')"
-      echo "split deploy output for $contract_key did not end in JSON: $split_output_raw" >&2
+        '{contract_key: $contract_key, stage: "signed_tx_fallback_parse", contract_address: $contract_address, output: $output}')"
+      echo "signed transaction deploy output for $contract_key did not end in JSON: $split_output_raw" >&2
       return 1
     fi
     if ! jq -e \
@@ -5481,22 +5854,22 @@ deploy_one() {
       deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
         --arg contract_key "$contract_key" \
         --arg response "$split_output" \
-        '{contract_key: $contract_key, stage: "split_fallback_validate", response: $response}')"
-      echo "unexpected split deploy response for $contract_key: $split_output" >&2
+        '{contract_key: $contract_key, stage: "signed_tx_fallback_validate", response: $response}')"
+      echo "unexpected signed transaction deploy response for $contract_key: $split_output" >&2
       return 1
     fi
     response_json="$split_output"
     if confirm_output="$(confirm_contract_deploy_response "$config" "$response_json" "$contract_key" "$expected_code_hash" 2>&1)"; then
       instance_json="$confirm_output"
-      deploy_strategy="split_fallback"
+      deploy_strategy="signed_tx_fallback"
     else
       deploy_report_set_contract "$env" "$contract_key" "failed" "$(jq -cn \
         --arg contract_key "$contract_key" \
         --arg contract_address "$predicted_address" \
         --arg response "$split_output" \
         --arg error "$confirm_output" \
-        '{contract_key: $contract_key, stage: "split_fallback_confirm", contract_address: $contract_address, response: $response, error: $error}')"
-      echo "split deploy completed for $contract_key but confirmation failed: $confirm_output" >&2
+        '{contract_key: $contract_key, stage: "signed_tx_fallback_confirm", contract_address: $contract_address, response: $response, error: $error}')"
+      echo "signed transaction deploy completed for $contract_key but confirmation failed: $confirm_output" >&2
       return 1
     fi
   fi
@@ -5699,6 +6072,30 @@ ensure_can_execute_trigger_permission() {
   fi
 }
 
+soraswap_iroha_trigger_json() {
+  local config="$1"
+  local output
+  shift
+
+  if output="$(iroha_cli_json --config "$config" ledger trigger "$@" 2>/dev/null)"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  iroha_cli_json --config "$config" trigger "$@" 2>/dev/null
+}
+
+soraswap_iroha_trigger_with_gas_metadata() {
+  local config="$1"
+  local output
+  shift
+
+  if output="$(iroha_cli_with_gas_metadata "$config" ledger trigger "$@" 2>/dev/null)"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  iroha_cli_with_gas_metadata "$config" trigger "$@"
+}
+
 soraswap_set_trigger_enabled() {
   local config="$1"
   local trigger_id="$2"
@@ -5718,7 +6115,7 @@ soraswap_set_trigger_enabled() {
       ;;
   esac
 
-  iroha_cli_with_gas_metadata "$config" trigger "$command" "$trigger_id"
+  soraswap_iroha_trigger_with_gas_metadata "$config" "$command" "$trigger_id"
 }
 
 soraswap_enable_trigger() {
@@ -5749,7 +6146,7 @@ soraswap_trigger_detail_summary_json() {
   local trigger_id="$2"
   local output summary
 
-  if output="$(iroha_cli_json --config "$config" trigger get --id "$trigger_id" 2>&1)" \
+  if output="$(soraswap_iroha_trigger_json "$config" get --id "$trigger_id" 2>&1)" \
     && summary="$(jq -c --arg id "$trigger_id" '{
         id: (.id // $id),
         repeats: (.repeats // null),
@@ -5773,17 +6170,15 @@ soraswap_trigger_detail_summary_json() {
 soraswap_collect_trigger_registration_evidence() {
   local config="$1"
   local expected_json="${2:-}"
-  local registered_json active_json details_json missing_json detail trigger_id
+  local registered_json active_json active_fallback_json details_json missing_json detail trigger_id
 
   if [[ -z "$expected_json" ]]; then
     expected_json="$(soraswap_expected_trigger_ids_json)"
   fi
   expected_json="$(jq -c 'if type == "array" then . else [] end' <<<"$expected_json" 2>/dev/null || echo '[]')"
 
-  registered_json="$(iroha_cli_json --config "$config" trigger list all 2>/dev/null || echo '[]')"
+  registered_json="$(soraswap_iroha_trigger_json "$config" list all 2>/dev/null || echo '[]')"
   registered_json="$(jq -c 'if type == "array" then . else [] end' <<<"$registered_json" 2>/dev/null || echo '[]')"
-  active_json="$(iroha_cli_json --config "$config" trigger list all --active 2>/dev/null || echo '[]')"
-  active_json="$(jq -c 'if type == "array" then . else [] end' <<<"$active_json" 2>/dev/null || echo '[]')"
 
   details_json='[]'
   while IFS= read -r trigger_id; do
@@ -5794,6 +6189,19 @@ soraswap_collect_trigger_registration_evidence() {
       --argjson detail "$detail" \
       '$details + [$detail]')"
   done < <(jq -r '.[]' <<<"$expected_json")
+
+  active_fallback_json="$(jq -cn \
+    --argjson details "$details_json" \
+    '[
+      $details[]
+      | select(.registered == true)
+      | select((.trigger.metadata as $metadata
+        | if ($metadata | has("__enabled")) then $metadata.__enabled else true end) as $enabled
+        | ($enabled != false and $enabled != 0 and $enabled != "false"))
+      | .id
+    ]')"
+  active_json="$(soraswap_iroha_trigger_json "$config" list all --active 2>/dev/null || printf '%s\n' "$active_fallback_json")"
+  active_json="$(jq -c 'if type == "array" then . else [] end' <<<"$active_json" 2>/dev/null || echo '[]')"
 
   missing_json="$(jq -cn \
     --argjson expected "$expected_json" \
@@ -5929,7 +6337,7 @@ soraswap_execute_trigger() {
   args_json="$(compact_json_or_fail "trigger args" "$args_json")" || return 1
   timeout_ms="${SORASWAP_TRIGGER_EXECUTE_TIMEOUT_MS:-$(( SORASWAP_TX_COMMITTED_WAIT_SECS * 1000 ))}"
   poll_interval_ms="${SORASWAP_TRIGGER_EXECUTE_POLL_INTERVAL_MS:-1000}"
-  if ! output="$(iroha_cli_with_gas_metadata "$config" trigger execute "$trigger_id" \
+  if ! output="$(soraswap_iroha_trigger_with_gas_metadata "$config" execute "$trigger_id" \
     --args-json "$args_json" \
     --timeout-ms "$timeout_ms" \
     --poll-interval-ms "$poll_interval_ms")"; then
@@ -5951,11 +6359,11 @@ soraswap_collect_trigger_completions() {
   local limit="${4:-10}"
   local output exit_code args
 
-  args=(trigger completed list --timeout-ms "$timeout_ms" --limit "$limit")
+  args=(completed list --timeout-ms "$timeout_ms" --limit "$limit")
   if [[ -n "$trigger_id" ]]; then
     args+=(--id "$trigger_id")
   fi
-  if output="$(iroha_cli_json --config "$config" "${args[@]}" 2>&1)"; then
+  if output="$(soraswap_iroha_trigger_json "$config" "${args[@]}" 2>&1)"; then
     printf '%s\n' "$output"
     return 0
   fi
@@ -5985,7 +6393,7 @@ soraswap_start_trigger_completion_capture() {
   local output_path="$5"
   local error_path="$6"
 
-  iroha_cli_json --config "$config" trigger completed watch \
+  soraswap_iroha_trigger_json "$config" completed watch \
     --id "$trigger_id" \
     --timeout-ms "$timeout_ms" \
     --limit "$limit" \
@@ -6065,16 +6473,174 @@ account_address_canonical_hex() {
     | tr -d '\r\n'
 }
 
+torii_url_host() {
+  local torii_base="$1"
+  local host_part
+
+  host_part="${torii_base#*://}"
+  host_part="${host_part%%/*}"
+  host_part="${host_part%%:*}"
+  printf '%s\n' "$host_part"
+}
+
+taira_edge_ip_for_config() {
+  local config="$1"
+  local torii_base host resolved
+
+  if [[ -n "$SORASWAP_TAIRA_EDGE_IP" ]]; then
+    printf '%s\n' "$SORASWAP_TAIRA_EDGE_IP"
+    return 0
+  fi
+
+  torii_base="$(torii_base_from_config "$config")"
+  host="$(torii_url_host "$torii_base")"
+  if [[ -z "$host" ]]; then
+    return 1
+  fi
+
+  resolved="$(dig +short "$host" 2>/dev/null | awk 'NF { print; exit }')"
+  if [[ -z "$resolved" ]]; then
+    return 1
+  fi
+  printf '%s\n' "$resolved"
+}
+
+sns_domain_registration_status() {
+  local torii_base="$1"
+  local selector_literal="$2"
+  local output_path="$3"
+  shift 3
+
+  curl -sS -o "$output_path" -w '%{http_code}' \
+    --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
+    -H 'Accept: application/json' \
+    -H "X-Iroha-API-Version: $SORASWAP_TORII_API_VERSION" \
+    "$@" \
+    "$torii_base/v1/sns/names/domain/$selector_literal" || true
+}
+
+post_sns_domain_registration() {
+  local torii_base="$1"
+  local payload_json="$2"
+  local output_path="$3"
+  shift 3
+
+  curl -sS -o "$output_path" -w '%{http_code}' \
+    --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
+    -H 'Accept: application/json' \
+    -H 'Content-Type: application/json' \
+    -H "X-Iroha-API-Version: $SORASWAP_TORII_API_VERSION" \
+    -X POST \
+    "$@" \
+    "$torii_base/v1/sns/names" \
+    -d "$payload_json" || true
+}
+
+build_sns_domain_registration_payload() {
+  local suffix_id="$1"
+  local selector_literal="$2"
+  local owner="$3"
+  local owner_hex="$4"
+  local payment_asset_id="$5"
+  local payment_gross="$6"
+
+  jq -cn \
+    --arg owner "$owner" \
+    --arg owner_hex "$owner_hex" \
+    --arg payer "$owner" \
+    --arg label "$selector_literal" \
+    --arg asset_id "$payment_asset_id" \
+    --argjson payment_gross "$payment_gross" \
+    --argjson suffix_id "$suffix_id" \
+    '{
+      selector: {
+        version: 1,
+        suffix_id: $suffix_id,
+        label: $label
+      },
+      owner: $owner,
+      controllers: [{
+        controller_type: {
+          kind: "Account"
+        },
+        account_address: $owner_hex,
+        resolver_template_id: null,
+        payload: {}
+      }],
+      term_years: 1,
+      payment: {
+        asset_id: $asset_id,
+        gross_amount: $payment_gross,
+        net_amount: $payment_gross,
+        settlement_tx: "soraswap-bootstrap",
+        payer: $payer,
+        signature: "soraswap-bootstrap"
+      },
+      governance: null,
+      metadata: {}
+    }'
+}
+
+ensure_taira_direct_domain_sns_lease() {
+  local config="$1"
+  local selector_literal="$2"
+  local payload_json="$3"
+  local edge_ip hosts_literal host output http_code
+  local -a direct_hosts
+
+  edge_ip="$(taira_edge_ip_for_config "$config")" || {
+    echo "failed to resolve Taira edge IP for direct SNS seeding" >&2
+    return 1
+  }
+
+  hosts_literal="$SORASWAP_TAIRA_DIRECT_HOSTS"
+  direct_hosts=(${=hosts_literal})
+  if (( ${#direct_hosts[@]} == 0 )); then
+    echo "SORASWAP_TAIRA_DIRECT_HOSTS is empty" >&2
+    return 1
+  fi
+
+  for host in "${direct_hosts[@]}"; do
+    output="$(mktemp)"
+    http_code="$(sns_domain_registration_status "https://$host" "$selector_literal" "$output" -k --resolve "${host}:443:${edge_ip}")"
+    if [[ "$http_code" != "200" ]]; then
+      rm -f "$output"
+      output="$(mktemp)"
+      http_code="$(post_sns_domain_registration "https://$host" "$payload_json" "$output" -k --resolve "${host}:443:${edge_ip}")"
+      if [[ "$http_code" != "201" && "$http_code" != "409" ]]; then
+        echo "sns direct register failed for ${selector_literal} on ${host}: HTTP ${http_code}: $(cat "$output")" >&2
+        rm -f "$output"
+        return 1
+      fi
+    fi
+    rm -f "$output"
+
+    output="$(mktemp)"
+    http_code="$(sns_domain_registration_status "https://$host" "$selector_literal" "$output" -k --resolve "${host}:443:${edge_ip}")"
+    if [[ "$http_code" != "200" ]]; then
+      echo "sns direct verify failed for ${selector_literal} on ${host}: HTTP ${http_code}: $(cat "$output")" >&2
+      rm -f "$output"
+      return 1
+    fi
+    rm -f "$output"
+  done
+}
+
 ensure_domain_sns_lease() {
   local config="$1"
   local domain_label="$2"
-  local selector_literal policy_json payment_asset_id payment_gross output owner_hex
+  local selector_literal policy_json payment_asset_id payment_gross output owner_hex payload_json
+  local torii_base registration_tmp registration_http_code
 
   selector_literal="${domain_label}.universal"
-  if iroha_cli_json --config "$config" app sns registration --selector "$selector_literal" \
-    >/dev/null 2>&1; then
+  torii_base="$(torii_base_from_config "$config")"
+  registration_tmp="$(mktemp)"
+  registration_http_code="$(sns_domain_registration_status "$torii_base" "$selector_literal" "$registration_tmp")"
+  if [[ "$registration_http_code" == "200" ]]; then
+    rm -f "$registration_tmp"
     return 0
   fi
+  rm -f "$registration_tmp"
 
   policy_json="$(iroha_cli_json --config "$config" app sns policy --suffix-id "$SORASWAP_SNS_DOMAIN_SUFFIX_ID")"
   payment_asset_id="$(jq -r '.policy.payment_asset_id // empty' <<<"$policy_json")"
@@ -6103,8 +6669,21 @@ import sys
 value = Decimal(sys.argv[1])
 print(value.to_integral_value(rounding=ROUND_CEILING))
 PY
-)"
+    )"
   fi
+
+  owner_hex="$(account_address_canonical_hex "$config" "$SORASWAP_AUTHORITY")"
+  if [[ -z "$owner_hex" ]]; then
+    echo "failed to derive canonical account address for SNS owner $SORASWAP_AUTHORITY" >&2
+    return 1
+  fi
+  payload_json="$(build_sns_domain_registration_payload \
+    "$SORASWAP_SNS_DOMAIN_SUFFIX_ID" \
+    "$selector_literal" \
+    "$SORASWAP_AUTHORITY" \
+    "$owner_hex" \
+    "$payment_asset_id" \
+    "$payment_gross")"
 
   if output="$(
     iroha_cli_with_gas_metadata "$config" app sns register \
@@ -6123,58 +6702,10 @@ PY
     return 0
   fi
   if [[ "$output" == *"ERR_UNEXPECTED_NETWORK_PREFIX"* ]]; then
-    local torii_base payload_json tmp http_code
+    local tmp http_code
 
-    torii_base="$(torii_base_from_config "$config")"
-    owner_hex="$(account_address_canonical_hex "$config" "$SORASWAP_AUTHORITY")"
-    if [[ -z "$owner_hex" ]]; then
-      echo "failed to derive canonical account address for SNS fallback owner $SORASWAP_AUTHORITY" >&2
-      return 1
-    fi
-    payload_json="$(jq -cn \
-      --arg owner "$SORASWAP_AUTHORITY" \
-      --arg owner_hex "$owner_hex" \
-      --arg payer "$SORASWAP_AUTHORITY" \
-      --arg label "$selector_literal" \
-      --arg asset_id "$payment_asset_id" \
-      --argjson payment_gross "$payment_gross" \
-      --argjson suffix_id "$SORASWAP_SNS_DOMAIN_SUFFIX_ID" \
-      '{
-        selector: {
-          version: 1,
-          suffix_id: $suffix_id,
-          label: $label
-        },
-        owner: $owner,
-        controllers: [{
-          controller_type: {
-            kind: "Account"
-          },
-          account_address: $owner_hex,
-          resolver_template_id: null,
-          payload: {}
-        }],
-        term_years: 1,
-        payment: {
-          asset_id: $asset_id,
-          gross_amount: $payment_gross,
-          net_amount: $payment_gross,
-          settlement_tx: "soraswap-bootstrap",
-          payer: $payer,
-          signature: "soraswap-bootstrap"
-        },
-        governance: null,
-        metadata: {}
-      }')"
     tmp="$(mktemp)"
-    http_code="$(curl -sS -o "$tmp" -w '%{http_code}' \
-      --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
-      -H 'Accept: application/json' \
-      -H 'Content-Type: application/json' \
-      -H "X-Iroha-API-Version: $SORASWAP_TORII_API_VERSION" \
-      -X POST \
-      "$torii_base/v1/sns/names" \
-      -d "$payload_json" || true)"
+    http_code="$(post_sns_domain_registration "$torii_base" "$payload_json" "$tmp")"
     if [[ "$http_code" == "201" ]]; then
       rm -f "$tmp"
       return 0

@@ -8,6 +8,7 @@ Contracts:
 - `main() -> int`
 - `init_factory()`
 - `init_sale(sale, sale_asset, payment_asset, treasury, unit_price, soft_cap, hard_cap, claim_start_slot, claim_end_slot)`
+- `create_token_sale(sale, sale_asset, payment_asset, treasury, initial_supply, claim_inventory, seed_inventory, unit_price, soft_cap, hard_cap, claim_start_slot, claim_end_slot)`
 - `bind_contract(contract_id)`
 - `bind_executor(executor_contract)`
 - `configure_trigger_lifecycle(cadence_slots, max_items_per_tick, enabled)`
@@ -26,6 +27,7 @@ Contracts:
 - `sale_config(sale) -> (AssetDefinitionId, AssetDefinitionId, AccountId, int, int, int, int, int)`
 - `mirror_sale(sale) -> (int, int, int, int, int, int, int, int, int, int, int, int, int)`
 - `mirror_sale_accounting(sale) -> (int, int, int, int)`
+- `sale_token_state(sale) -> (int, int, int, int)`
 - `factory_binding_state() -> (int, int)`
 - `factory_owner_state() -> (int, AccountId)`
 - `factory_binding_details() -> (AccountId, bytes, int, int)`
@@ -43,6 +45,7 @@ Contracts:
 
 Notes:
 - Sale config is init-only; post-init asset override entrypoints remain removed.
+- `create_token_sale(...)` registers the sale asset definition, mints `initial_supply` to the treasury, initializes the sale, and preloads claim plus seed inventory counters in one owner-gated call.
 - `init_factory()` must be called before any owner-gated setup. The factory owner is explicit instead of lazily captured on first admin use.
 - Direct `contribute(...)` is retained only as a hard-rejecting compatibility trap; recorded allocations through `contribute_recorded(...)` are the only purchase path.
 - Recorded-allocation flows are caller-bound through `authority()`.

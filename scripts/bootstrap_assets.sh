@@ -28,7 +28,23 @@ fi
 ensure_domain_sns_lease "$config" soraswap
 
 if ! iroha_cli_json --config "$config" ledger domain get --id "$domain_id" >/dev/null 2>&1; then
-  iroha_cli_with_gas_metadata "$config" ledger domain register --id "$domain_id"
+  domain_register_output=""
+  if ! domain_register_output="$(iroha_cli_with_gas_metadata "$config" ledger domain register --id "$domain_id" 2>&1)"; then
+    if [[ "$domain_register_output" == *"Repetition of \`Register\` for id \`$domain_id\`"* || "$domain_register_output" == *"Repeated instruction"* ]]; then
+      for _attempt in {1..10}; do
+        if iroha_cli_json --config "$config" ledger domain get --id "$domain_id" >/dev/null 2>&1; then
+          domain_register_output="domain already present after duplicate register rejection: $domain_id"
+          break
+        fi
+        sleep 1
+      done
+    fi
+    if ! iroha_cli_json --config "$config" ledger domain get --id "$domain_id" >/dev/null 2>&1; then
+      printf '%s\n' "$domain_register_output" >&2
+      exit 1
+    fi
+  fi
+  [[ -z "$domain_register_output" ]] || printf '%s\n' "$domain_register_output"
 fi
 
 ensure_account_registered "$config" "$treasury_account" "$domain_id"

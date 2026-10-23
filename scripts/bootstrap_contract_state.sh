@@ -231,7 +231,7 @@ usdc_id="$(asset_definition_id_for_alias "$config" usdc#soraswap.universal)"
 kusd_id="$(asset_definition_id_for_alias "$config" kusd#soraswap.universal)"
 n3x_id="$(asset_definition_id_for_alias "$config" n3x#soraswap.universal)"
 bridge_local_asset="${SORASWAP_BRIDGE_LOCAL_ASSET:-$usdt_id}"
-current_slot="$(soraswap_current_block_height "$config")"
+current_slot="$(soraswap_current_contract_slot "$config")"
 if [[ -z "$current_slot" || "$current_slot" == "null" || "$current_slot" != <-> ]]; then
   current_slot=0
 fi

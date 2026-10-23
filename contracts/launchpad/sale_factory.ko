@@ -38,6 +38,8 @@ seiyaku SaleFactory {
   state ClaimInventory: Map<Name, int>;
   state ClaimedSupply: Map<Name, int>;
   state RefundedPayment: Map<Name, int>;
+  state SaleTokenCreated: Map<Name, int>;
+  state SaleTokenInitialSupply: Map<Name, int>;
   state ClaimStartSlot: Map<Name, int>;
   state ClaimEndSlot: Map<Name, int>;
   state AllocationSale: Map<Name, Name>;
@@ -100,6 +102,58 @@ seiyaku SaleFactory {
   fn validate_vesting_config(claim_start_slot: int, claim_end_slot: int) {
     assert(claim_start_slot >= 0, "invalid claim start");
     assert(claim_end_slot >= claim_start_slot, "invalid claim end");
+  }
+
+  fn validate_token_inventory(initial_supply: int,
+                              claim_inventory: int,
+                              seed_inventory: int,
+                              unit_price: int,
+                              hard_cap: int) {
+    assert(initial_supply > 0, "invalid initial supply");
+    assert(claim_inventory >= 0, "invalid claim inventory");
+    assert(seed_inventory >= 0, "invalid seed inventory");
+    assert(claim_inventory + seed_inventory <= initial_supply, "inventory exceeds supply");
+    assert(claim_inventory >= hard_cap / unit_price, "claim inventory below hard cap");
+  }
+
+  fn store_sale_config(sale: Name,
+                       sale_asset: AssetDefinitionId,
+                       payment_asset: AssetDefinitionId,
+                       treasury: AccountId,
+                       unit_price: int,
+                       soft_cap: int,
+                       hard_cap: int,
+                       claim_start_slot: int,
+                       claim_end_slot: int) {
+    SaleOwner[sale] = authority();
+    if NextSaleIndex <= 0 {
+      NextSaleIndex = 1;
+    }
+    let sale_index = NextSaleIndex;
+    NextSaleIndex = sale_index + 1;
+    SaleByIndex[sale_index] = sale;
+    SaleAsset[sale] = sale_asset;
+    PaymentAsset[sale] = payment_asset;
+    Treasury[sale] = treasury;
+    UnitPrice[sale] = unit_price;
+    SoftCap[sale] = soft_cap;
+    HardCap[sale] = hard_cap;
+    ClaimStartSlot[sale] = claim_start_slot;
+    ClaimEndSlot[sale] = claim_end_slot;
+    Raised[sale] = 0;
+    Sold[sale] = 0;
+    Closed[sale] = 0;
+    Successful[sale] = 0;
+    Seeded[sale] = 0;
+    SeedInventory[sale] = 0;
+    ClaimInventory[sale] = 0;
+    ClaimedSupply[sale] = 0;
+    RefundedPayment[sale] = 0;
+    SeedPaymentUsed[sale] = 0;
+    SeedSaleUsed[sale] = 0;
+    SeedActivationValue[sale] = 0;
+    SaleTokenCreated[sale] = 0;
+    SaleTokenInitialSupply[sale] = 0;
   }
 
   fn available_payment_for_seed(sale: Name) -> int {
@@ -252,6 +306,16 @@ seiyaku SaleFactory {
     );
   }
 
+  view fn sale_token_state(sale: Name) -> (int, int, int, int) {
+    assert_sale_exists(sale);
+    return (
+      SaleTokenCreated.get_or(sale, 0),
+      SaleTokenInitialSupply.get_or(sale, 0),
+      ClaimInventory.get_or(sale, 0),
+      SeedInventory.get_or(sale, 0)
+    );
+  }
+
   view fn factory_binding_state() -> (int, int) {
     return (
       FactoryContractBound,
@@ -309,33 +373,53 @@ seiyaku SaleFactory {
     assert(!SaleAsset.contains(sale), "sale exists");
     validate_sale_config(unit_price, soft_cap, hard_cap);
     validate_vesting_config(claim_start_slot, claim_end_slot);
-    SaleOwner[sale] = authority();
-    if NextSaleIndex <= 0 {
-      NextSaleIndex = 1;
-    }
-    let sale_index = NextSaleIndex;
-    NextSaleIndex = sale_index + 1;
-    SaleByIndex[sale_index] = sale;
-    SaleAsset[sale] = sale_asset;
-    PaymentAsset[sale] = payment_asset;
-    Treasury[sale] = treasury;
-    UnitPrice[sale] = unit_price;
-    SoftCap[sale] = soft_cap;
-    HardCap[sale] = hard_cap;
-    ClaimStartSlot[sale] = claim_start_slot;
-    ClaimEndSlot[sale] = claim_end_slot;
-    Raised[sale] = 0;
-    Sold[sale] = 0;
-    Closed[sale] = 0;
-    Successful[sale] = 0;
-    Seeded[sale] = 0;
-    SeedInventory[sale] = 0;
-    ClaimInventory[sale] = 0;
-    ClaimedSupply[sale] = 0;
-    RefundedPayment[sale] = 0;
-    SeedPaymentUsed[sale] = 0;
-    SeedSaleUsed[sale] = 0;
-    SeedActivationValue[sale] = 0;
+    store_sale_config(
+      sale,
+      sale_asset,
+      payment_asset,
+      treasury,
+      unit_price,
+      soft_cap,
+      hard_cap,
+      claim_start_slot,
+      claim_end_slot
+    );
+  }
+
+  kotoage fn create_token_sale(sale: Name,
+                               sale_asset: AssetDefinitionId,
+                               payment_asset: AssetDefinitionId,
+                               treasury: AccountId,
+                               initial_supply: int,
+                               claim_inventory: int,
+                               seed_inventory: int,
+                               unit_price: int,
+                               soft_cap: int,
+                               hard_cap: int,
+                               claim_start_slot: int,
+                               claim_end_slot: int) permission(AssetOps) {
+    ensure_factory_admin();
+    assert(!SaleAsset.contains(sale), "sale exists");
+    validate_sale_config(unit_price, soft_cap, hard_cap);
+    validate_vesting_config(claim_start_slot, claim_end_slot);
+    validate_token_inventory(initial_supply, claim_inventory, seed_inventory, unit_price, hard_cap);
+    register_asset(sale_asset, "SALE", 0, 1);
+    mint_asset(treasury, sale_asset, initial_supply);
+    store_sale_config(
+      sale,
+      sale_asset,
+      payment_asset,
+      treasury,
+      unit_price,
+      soft_cap,
+      hard_cap,
+      claim_start_slot,
+      claim_end_slot
+    );
+    ClaimInventory[sale] = claim_inventory;
+    SeedInventory[sale] = seed_inventory;
+    SaleTokenCreated[sale] = 1;
+    SaleTokenInitialSupply[sale] = initial_supply;
   }
 
   kotoage fn bind_contract(contract_id: AccountId) {

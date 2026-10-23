@@ -2177,6 +2177,14 @@ if [[ "$smoke_scope" != "foundation" ]] && (( launchpad_seed_bin_id == expected_
   expected_active_share_supply=$(( expected_active_share_supply + launchpad_seed_minted_shares ))
   expected_active_liquidity=$(( expected_pool_reserve_base + expected_pool_reserve_quote ))
 fi
+farm_expected_accrued=0
+farm_expected_stake=0
+farm_expected_claim=0
+farm_expected_reward_budget_total=0
+farm_expected_total_staked=0
+farm_expected_reward_distributed_total=0
+farm_reward_rate_live="${farm_reward_rate_live:-0}"
+if [[ "$smoke_scope" != "foundation" ]]; then
 farm_reward_budget_after_fund=$(( farm_baseline_reward_budget + farm_reward_fund_amount ))
 farm_total_staked_after_stake=$(( farm_baseline_total_staked + farm_stake_amount ))
 farm_position_reward_debt_after_stake="$farm_baseline_global_reward_index"
@@ -2216,6 +2224,7 @@ if (( farm_expected_accrued < 0 )); then
   farm_expected_accrued=0
 fi
 farm_expected_reward_budget_total=$(( farm_reward_budget_after_claim - farm_unstake_emitted ))
+fi
 perps_expected_funding_sync=$(( perps_funding_bps * (perps_funding_mark_price_bps - perps_funding_index_price_bps) / 10000 ))
 if (( perps_expected_funding_sync <= 0 )); then
   echo "invalid perps smoke parameters: funding settlement rounded to zero" >&2
@@ -2925,7 +2934,7 @@ dlmm_remove_position_tx_hash="$(call_contract_and_wait "$config" "$dlmm_pool_con
     }'
 )")"
 
-intent_current_slot="$(soraswap_current_block_height "$config")"
+intent_current_slot="$(soraswap_current_contract_slot "$config")"
 if [[ -z "$intent_current_slot" || "$intent_current_slot" == "null" || "$intent_current_slot" != <-> ]]; then
   intent_current_slot=0
 fi
@@ -3000,7 +3009,7 @@ vault_deposit_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_contr
     }'
 )")"
 if [[ -z "$vault_claim_slot" ]]; then
-  vault_current_slot="$(soraswap_current_block_height "$config")"
+  vault_current_slot="$(soraswap_current_contract_slot "$config")"
   if [[ -z "$vault_current_slot" || "$vault_current_slot" == "null" || "$vault_current_slot" != <-> ]]; then
     vault_current_slot=0
   fi
@@ -3263,7 +3272,7 @@ dlmm_hook_quote_view_json="$(submit_contract_view "$config" "$dlmm_hooks_manager
 )")"
 trigger_registration_evidence_json="$(soraswap_collect_trigger_registration_evidence "$config")"
 soraswap_assert_expected_triggers_registered "$trigger_registration_evidence_json"
-current_smoke_slot="$(soraswap_current_block_height "$config")"
+current_smoke_slot="$(soraswap_current_contract_slot "$config")"
 if [[ -z "$current_smoke_slot" || "$current_smoke_slot" == "null" || "$current_smoke_slot" != <-> ]]; then
   current_smoke_slot=0
 fi
