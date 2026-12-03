@@ -1,0 +1,86 @@
+seiyaku NativeTransferPermissionRegression {
+    permission Entry;
+    state int CompletedPulls;
+
+    fixture owner {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Entry");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10);
+    }
+
+    hajimari() {
+        CompletedPulls = 0;
+    }
+
+    view fn execution_account() authorize(anyone) -> AccountId {
+        return context::seiyaku_subject();
+    }
+
+    kotoage fn pull() authorize(Entry) {
+        ledger::asset::transfer(
+            source: context::authority(),
+            destination: context::seiyaku_subject(),
+            asset_definition: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+            amount: 1,
+        );
+        CompletedPulls = CompletedPulls + 1;
+    }
+
+    kotoage fn push_scoped_global() authorize(Entry) {
+        ledger::asset::transfer(
+            source: context::seiyaku_subject(),
+            destination: context::authority(),
+            asset_definition: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+            amount: 1,
+            dataspace: DataSpaceId::parse("0"),
+        );
+    }
+
+    #[test(fixture = "owner")]
+    fn exact_transfer_json_grant_enables_pull_and_revoke_removes_it() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {});
+        let subject = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "execution_account",
+            arguments: {},
+        );
+        let transfer_permission = Json::parse(
+            "{\"name\":\"CanTransferAsset\",\"payload\":{\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}}",
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "pull",
+            arguments: {},
+            expected: test::Rejection::RuntimePermissionDenied,
+        );
+        ledger::permission::grant(account: subject, permission: transfer_permission);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "pull", arguments: {});
+        test::assert(CompletedPulls == 1);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "push_scoped_global",
+            arguments: {},
+            expected: test::Rejection::RuntimePermissionDenied,
+        );
+        test::assert(
+            ledger::asset::balance(
+                account: test::actor_account("owner"),
+                asset_definition: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+            ) == 9,
+        );
+        ledger::permission::revoke(account: subject, permission: transfer_permission);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "pull",
+            arguments: {},
+            expected: test::Rejection::RuntimePermissionDenied,
+        );
+        test::assert(CompletedPulls == 1);
+    }
+}

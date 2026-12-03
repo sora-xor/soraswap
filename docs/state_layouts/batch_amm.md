@@ -26,6 +26,7 @@ Epoch auction singleton state:
 - `EpochClearingBaseById`
 - `EpochBidBaseAtClearingById`
 - `EpochAskBaseAtClearingById`
+- `EpochFirstOrderIndexById` records the first global order index in each epoch. Clearing and settlement scan at most 64 orders from that index.
 - `NextOrderIndex`
 
 Order maps:

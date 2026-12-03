@@ -1,10 +1,7 @@
 # Conditional Escrow State Layout
 
 Singleton state:
-- `EscrowInitialized`
-- `EscrowOwner`
 - `EscrowContractId`
-- `EscrowContractBound`
 
 Escrow maps:
 - `EscrowMaker`

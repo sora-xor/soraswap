@@ -1,12 +1,12 @@
 import { CoverManagerModel } from "../cover/manager";
-import { OptionsStackModel } from "../options/stack";
-import { OraclePayload, PerpsEngineModel } from "../perps/engine";
-import { RiskVaultModel } from "../shared/riskVault";
+import { OptionsFactoryModel } from "../options/factory";
+import { MarketOraclePublication, PerpsEngineModel } from "../perps/engine";
 
 type AuctionSide = "bid" | "ask";
 type AuctionOrderStatus = "active" | "cancelled" | "settled";
 
 type AuctionOrder = {
+  epoch: number;
   id: string;
   owner: string;
   side: AuctionSide;
@@ -40,6 +40,7 @@ class EpochAuctionModel {
     clearing: { tick: 0, matchedBase: 0, bidBase: 0, askBase: 0, scannedTicks: 0 } as Clearing
   };
   private readonly orders = new Map<string, AuctionOrder>();
+  private readonly closedEpochs = new Map<number, Clearing>();
   private orderCount = 0;
 
   configureEpoch(
@@ -52,13 +53,16 @@ class EpochAuctionModel {
     maxOrders: number
   ): void {
     if (id <= this.epoch.id) throw new Error("stale epoch");
+    if (this.epoch.status === "active") throw new Error("epoch active");
     if (startSlot < 0) throw new Error("invalid start slot");
     if (endSlot <= startSlot) throw new Error("invalid end slot");
     if (lowerTick <= 0) throw new Error("invalid lower tick");
     if (upperTick < lowerTick) throw new Error("invalid upper tick");
     if (tickStep <= 0) throw new Error("invalid tick step");
     if (maxOrders <= 0) throw new Error("invalid max orders");
-    if (maxOrders > 256) throw new Error("max orders too high");
+    if ((upperTick - lowerTick) % tickStep !== 0) throw new Error("misaligned tick grid");
+    if ((upperTick - lowerTick) / tickStep >= 64) throw new Error("too many ticks");
+    if (maxOrders > 64) throw new Error("max orders too high");
     this.epoch = {
       id,
       status: "active",
@@ -78,12 +82,15 @@ class EpochAuctionModel {
     if (input.side !== "bid" && input.side !== "ask") throw new Error("invalid side");
     if (input.amount <= 0) throw new Error("invalid amount");
     if (input.limitTick <= 0) throw new Error("invalid limit tick");
+    if (input.limitTick < this.epoch.lowerTick || input.limitTick > this.epoch.upperTick
+      || (input.limitTick - this.epoch.lowerTick) % this.epoch.tickStep !== 0) throw new Error("limit outside tick grid");
     if (this.orders.has(input.id)) throw new Error("order exists");
     if (this.orderCount >= this.epoch.maxOrders) throw new Error("epoch order cap");
     if (input.slot < this.epoch.startSlot) throw new Error("epoch not started");
     if (input.slot >= this.epoch.endSlot) throw new Error("epoch closed");
 
     this.orders.set(input.id, {
+      epoch: this.epoch.id,
       id: input.id,
       owner: input.owner,
       side: input.side,
@@ -102,7 +109,7 @@ class EpochAuctionModel {
     const order = this.mustOrder(orderId);
     if (order.owner !== owner) throw new Error("order owner mismatch");
     if (order.status !== "active") throw new Error("order not active");
-    if (this.epoch.status !== "active") throw new Error("epoch not active");
+    if (order.epoch !== this.epoch.id || this.epoch.status !== "active") throw new Error("epoch not active");
     order.status = "cancelled";
     if (order.side === "bid") {
       order.quoteRefund = order.amount;
@@ -117,36 +124,44 @@ class EpochAuctionModel {
       return false;
     }
     this.epoch.clearing = this.computeClearing();
+    this.closedEpochs.set(this.epoch.id, this.epoch.clearing);
     this.epoch.status = "closed";
     return true;
   }
 
   settle(orderId: string, owner: string): AuctionOrder {
     const order = this.mustOrder(orderId);
-    if (this.epoch.status !== "closed") throw new Error("epoch not closed");
+    const clearing = this.closedEpochs.get(order.epoch);
+    if (!clearing) throw new Error("epoch not closed");
     if (order.owner !== owner) throw new Error("order owner mismatch");
     if (order.status !== "active") throw new Error("order settled");
 
-    const clearing = this.epoch.clearing;
     if (clearing.tick <= 0 || clearing.matchedBase <= 0 || !this.crosses(order, clearing.tick)) {
       if (order.side === "bid") {
         order.quoteRefund = order.amount;
       } else {
         order.baseRefund = order.amount;
       }
-    } else if (order.side === "bid") {
-      const capacity = this.baseCapacityForBid(order.amount, clearing.tick);
-      order.baseOut = clearing.bidBase <= clearing.matchedBase
-        ? capacity
-        : Math.floor((capacity * clearing.matchedBase) / clearing.bidBase);
-      order.quoteRefund = order.amount - this.quoteForBase(order.baseOut, clearing.tick);
     } else {
-      const filledBase = clearing.askBase <= clearing.matchedBase
-        ? order.amount
-        : Math.floor((order.amount * clearing.matchedBase) / clearing.askBase);
-      order.baseOut = filledBase;
-      order.quoteOut = this.quoteForBase(filledBase, clearing.tick);
-      order.baseRefund = order.amount - filledBase;
+      const capacity = (entry: AuctionOrder) => entry.side === "bid"
+        ? this.baseCapacityForBid(entry.amount, clearing.tick) : entry.amount;
+      let prior = 0;
+      for (const entry of this.orders.values()) {
+        if (entry.id === order.id) break;
+        if (entry.epoch === order.epoch && entry.side === order.side && entry.status !== "cancelled"
+          && this.crosses(entry, clearing.tick)) prior += capacity(entry);
+      }
+      const total = order.side === "bid" ? clearing.bidBase : clearing.askBase;
+      const before = Math.floor(prior * clearing.matchedBase / total);
+      const after = Math.floor((prior + capacity(order)) * clearing.matchedBase / total);
+      order.baseOut = after - before;
+      const quote = this.quoteForBase(after, clearing.tick) - this.quoteForBase(before, clearing.tick);
+      if (order.side === "bid") {
+        order.quoteRefund = order.amount - quote;
+      } else {
+        order.quoteOut = quote;
+        order.baseRefund = order.amount - order.baseOut;
+      }
     }
 
     order.status = "settled";
@@ -162,25 +177,33 @@ class EpochAuctionModel {
   }
 
   private computeClearing(): Clearing {
-    let tick = this.epoch.lowerTick;
+    let first = this.epoch.lowerTick;
+    let last = first;
+    let bestVolume = -1;
+    let bestImbalance = Infinity;
     let scannedTicks = 0;
-    let best = { tick: 0, matchedBase: 0, bidBase: 0, askBase: 0, scannedTicks: 0 };
-    while (tick <= this.epoch.upperTick && scannedTicks < 128) {
+    for (let tick = this.epoch.lowerTick; tick <= this.epoch.upperTick; tick += this.epoch.tickStep) {
       const totals = this.totalsAtTick(tick);
-      if (totals.matchedBase > best.matchedBase) {
-        best = { tick, ...totals, scannedTicks: scannedTicks + 1 };
+      const imbalance = Math.abs(totals.bidBase - totals.askBase);
+      if (totals.matchedBase > bestVolume || (totals.matchedBase === bestVolume && imbalance < bestImbalance)) {
+        first = last = tick;
+        bestVolume = totals.matchedBase;
+        bestImbalance = imbalance;
+      } else if (totals.matchedBase === bestVolume && imbalance === bestImbalance) {
+        last = tick;
       }
-      tick += this.epoch.tickStep;
-      scannedTicks += 1;
+      scannedTicks++;
     }
-    return { ...best, scannedTicks };
+    if (bestVolume === 0) return { tick: 0, bidBase: 0, askBase: 0, matchedBase: 0, scannedTicks };
+    const tick = first + Math.floor((last - first) / this.epoch.tickStep / 2) * this.epoch.tickStep;
+    return { tick, ...this.totalsAtTick(tick), scannedTicks };
   }
 
   private totalsAtTick(tick: number): { bidBase: number; askBase: number; matchedBase: number } {
     let bidBase = 0;
     let askBase = 0;
     for (const order of this.orders.values()) {
-      if (order.status !== "active") continue;
+      if (order.epoch !== this.epoch.id || order.status !== "active") continue;
       if (!this.crosses(order, tick)) continue;
       if (order.side === "bid") {
         bidBase += this.baseCapacityForBid(order.amount, tick);
@@ -461,7 +484,7 @@ describe("Trigger-native suite simulations", () => {
     auction.submit({ id: "bid-a", owner: "alice", side: "bid", amount: 1_000, limitTick: 1_000_000, slot: 2 });
     auction.submit({ id: "bid-b", owner: "bob", side: "bid", amount: 1_000, limitTick: 1_000_000, slot: 2 });
     auction.submit({ id: "ask-a", owner: "carol", side: "ask", amount: 1_500, limitTick: 1_000_000, slot: 2 });
-    auction.submit({ id: "ask-too-high", owner: "dave", side: "ask", amount: 500, limitTick: 1_200_000, slot: 2 });
+    auction.submit({ id: "ask-too-high", owner: "dave", side: "ask", amount: 500, limitTick: 1_100_000, slot: 2 });
     auction.submit({ id: "cancel-me", owner: "erin", side: "bid", amount: 2_000, limitTick: 1_100_000, slot: 2 });
     auction.cancel("cancel-me", "erin");
 
@@ -478,12 +501,28 @@ describe("Trigger-native suite simulations", () => {
     expect(() => auction.cancel("ask-a", "carol")).toThrow("order not active");
   });
 
+  test("rounded auction fills conserve both assets when orders settle in reverse after rollover", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 1_500_000, 1_500_000, 1, 4);
+    for (const id of ["a", "b", "c"]) {
+      auction.submit({ id, owner: id, side: "bid", amount: 2, limitTick: 1_500_000, slot: 1 });
+    }
+    auction.submit({ id: "ask", owner: "seller", side: "ask", amount: 2, limitTick: 1_500_000, slot: 1 });
+    auction.close(2);
+    auction.configureEpoch(2, 2, 4, 1_500_000, 1_500_000, 1, 4);
+    const ask = auction.settle("ask", "seller");
+    const bids = ["c", "b", "a"].map(id => auction.settle(id, id));
+    expect(bids.map(bid => bid.baseOut)).toEqual([1, 1, 0]);
+    expect(bids.reduce((sum, bid) => sum + bid.amount - bid.quoteRefund, 0)).toBe(ask.quoteOut);
+    expect(ask.quoteOut).toBe(3);
+  });
+
   test("epoch auction rejects invalid config, duplicate orders, wrong owners, slot abuse, and order-cap abuse", () => {
     const auction = new EpochAuctionModel();
     expect(() => auction.configureEpoch(1, 5, 5, 1, 2, 1, 1)).toThrow("invalid end slot");
     expect(() => auction.configureEpoch(1, 0, 5, 0, 2, 1, 1)).toThrow("invalid lower tick");
     expect(() => auction.configureEpoch(1, 0, 5, 1, 2, 0, 1)).toThrow("invalid tick step");
-    expect(() => auction.configureEpoch(1, 0, 5, 1, 2, 1, 257)).toThrow("max orders too high");
+    expect(() => auction.configureEpoch(1, 0, 5, 1, 2, 1, 65)).toThrow("max orders too high");
 
     auction.configureEpoch(1, 5, 8, 900_000, 1_100_000, 100_000, 1);
     expect(() => auction.configureEpoch(1, 5, 8, 900_000, 1_100_000, 100_000, 1)).toThrow("stale epoch");
@@ -500,12 +539,13 @@ describe("Trigger-native suite simulations", () => {
 
   test("epoch auction price scan is bounded and no-cross settlement fully refunds both sides", () => {
     const auction = new EpochAuctionModel();
-    auction.configureEpoch(1, 0, 10, 1, 1_000, 1, 4);
-    auction.submit({ id: "late-bid", owner: "alice", side: "bid", amount: 200, limitTick: 200, slot: 1 });
-    auction.submit({ id: "late-ask", owner: "bob", side: "ask", amount: 1, limitTick: 200, slot: 1 });
+    expect(() => auction.configureEpoch(1, 0, 10, 1, 65, 1, 4)).toThrow("too many ticks");
+    auction.configureEpoch(1, 0, 10, 1, 64, 1, 4);
+    auction.submit({ id: "late-bid", owner: "alice", side: "bid", amount: 200, limitTick: 1, slot: 1 });
+    auction.submit({ id: "late-ask", owner: "bob", side: "ask", amount: 1, limitTick: 64, slot: 1 });
     auction.close(10);
 
-    expect(auction.clearing()).toMatchObject({ tick: 0, matchedBase: 0, scannedTicks: 128 });
+    expect(auction.clearing()).toMatchObject({ tick: 0, matchedBase: 0, scannedTicks: 64 });
     expect(auction.settle("late-bid", "alice")).toMatchObject({ baseOut: 0, quoteRefund: 200 });
     expect(auction.settle("late-ask", "bob")).toMatchObject({ quoteOut: 0, baseRefund: 1 });
   });
@@ -629,28 +669,47 @@ describe("Trigger-native suite simulations", () => {
   });
 
   test("options and cover trigger lifecycle models keep finalized state immutable under replay and stale observations", () => {
-    const optionVault = new RiskVaultModel();
-    const options = new OptionsStackModel(optionVault);
-    options.configureAutomation(8, 0, false);
-    const shoutTemplate = options.registerTemplate("shout", 10_000, 10_000, 300);
-    const outperformanceTemplate = options.registerTemplate("outperformance", 10_000, 10_000, 300);
-    const shoutSeries = options.createSeries(shoutTemplate, 40, 10_000, 300);
-    const outperformanceSeries = options.createSeries(outperformanceTemplate, 40, 10_000, 300);
-    const shoutPosition = options.buyShout("alice", shoutSeries, 1_000, 30, 500);
-    const outperformancePosition = options.buyOutperformance("bob", outperformanceSeries, 1_000, 30, 500);
+    const options = new OptionsFactoryModel({ oracleStaleSlots: 4 });
+    options.syncAutomation(8, false);
+    options.exitWithdrawalOnly();
+    options.syncSeries(1, {
+      kind: "shout",
+      maxNotional: 10_000,
+      premiumBps: 300,
+      collateralMultiplierBps: 10_000,
+      expirySlot: 40,
+      strikeBps: 10_000
+    }, 1);
+    options.syncSeries(2, {
+      kind: "outperformance",
+      maxNotional: 10_000,
+      premiumBps: 300,
+      collateralMultiplierBps: 10_000,
+      expirySlot: 40,
+      strikeBps: 10_000
+    }, 1);
+    const shoutPosition = options.buyShout("alice", 1, 1_000, 10);
+    const outperformancePosition = options.buyOutperformance("bob", 2, 1_000, 10);
 
-    expect(options.exerciseShout(shoutPosition, 11_000)).toBe(100);
-    expect(() => options.exerciseShout(shoutPosition, 11_000)).toThrow("position not active");
-    options.settleOutperformance(outperformancePosition, 12_000, 10_000);
-    expect(options.exerciseOutperformance(outperformancePosition)).toBe(200);
-    expect(() => options.exerciseOutperformance(outperformancePosition)).toThrow("outperformance settlement missing");
+    options.publishShoutMark(shoutPosition, 11_000, 20, 200, 20);
+    expect(options.exerciseShoutPosition("alice", shoutPosition, 20)).toBe(100);
+    expect(() => options.exerciseShoutPosition("alice", shoutPosition, 20)).toThrow("position inactive");
+    options.settleOutperformanceSeries(2, {
+      finalMark: 12_000,
+      finalQuoteMark: 10_000,
+      baseReturnBps: 12_000,
+      quoteReturnBps: 10_000,
+      oracleSlot: 40,
+      attestationHash: 400
+    }, 40);
+    expect(options.exerciseOutperformancePosition("bob", outperformancePosition)).toBe(200);
+    expect(() => options.exerciseOutperformancePosition("bob", outperformancePosition)).toThrow("position inactive");
 
-    const coverVault = new RiskVaultModel();
-    const cover = new CoverManagerModel(coverVault, 2);
-    cover.configureAutomation(10, 0, false);
-    cover.fundClaims(10_000);
-    const policyId = cover.registerPolicy({
-      owner: "carol",
+    const cover = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4 });
+    cover.syncAutomation(10, false);
+    cover.exitWithdrawalOnly();
+    cover.fundReserve(10_000);
+    const policyId = cover.registerPolicy("carol", {
       lowerBound: 9_500,
       upperBound: 10_500,
       payoutAmount: 1_000,
@@ -658,29 +717,32 @@ describe("Trigger-native suite simulations", () => {
       requiredObservations: 2,
       coveredNotional: 1_500,
       premiumPaid: 50
-    });
-    cover.expirePolicy(policyId);
+    }, 0);
+    cover.expirePolicy(policyId, 2);
     expect(cover.policy(policyId).status).toBe("expired");
-    expect(() => cover.recordObservation(policyId, 12_000, { oracleSlot: 2, currentSlot: 3, statusFlags: 0 })).toThrow("policy expired");
-    expect(() => cover.routeClaim(policyId)).toThrow("policy not claimable");
+    expect(() => cover.recordObservation(policyId, 12_000, 2, 0, 200, 3)).toThrow("policy not active");
+    expect(() => cover.routeClaim("carol", policyId)).toThrow("policy not claimable");
   });
 
   test("perps native lifecycle uses cached valid oracle state, caps trigger scans, and pays no keeper reward", () => {
-    const vault = new RiskVaultModel();
-    const engine = new PerpsEngineModel(vault);
-    vault.deposit(1, 100_000);
+    const engine = new PerpsEngineModel();
+    engine.syncAutomation(10, false);
+    engine.exitWithdrawalOnly();
+    engine.fundCollateralPool(100_000);
     const marketId = engine.registerMarket({
+      asset: "xor#universal",
       maxLeverageBps: 100_000,
       maintenanceMarginBps: 1_000,
       liquidationFeeBps: 900,
       openInterestCap: 50_000,
       fundingBps: 100,
+      fundingIntervalSlots: 4,
       oracleStaleSlots: 4,
       backlogLimit: 10,
       utilisationClampBps: 10_000,
       liquidationStressLimit: 4
     });
-    const oracle = (overrides: Partial<OraclePayload> = {}): OraclePayload => ({
+    const oracle = (overrides: Partial<MarketOraclePublication> = {}): MarketOraclePublication => ({
       markPriceBps: 10_000,
       indexPriceBps: 10_000,
       confidenceBps: 50,
@@ -691,16 +753,29 @@ describe("Trigger-native suite simulations", () => {
       ...overrides
     });
 
-    const positionId = engine.openPosition("alice", marketId, 10_000, 1_500, oracle());
-    engine.syncFunding(marketId, oracle({ markPriceBps: 8_000, indexPriceBps: 8_000, oracleSlot: 20, currentSlot: 20, attestationHash: 200 }));
+    engine.publishMarketOracle(marketId, oracle());
+    const positionId = engine.openPosition("alice", marketId, 10_000, 1_500, 100_000, 10);
+    engine.publishMarketOracle(marketId, oracle({
+      markPriceBps: 8_000,
+      indexPriceBps: 8_000,
+      oracleSlot: 20,
+      currentSlot: 20,
+      attestationHash: 200
+    }));
     expect(engine.runNativeLifecyclePass(marketId, 1, 20)).toEqual({ scanned: 1, queued: 1, recovered: 0, liquidated: 0 });
     expect(engine.runNativeLifecyclePass(marketId, 1, 21)).toEqual({ scanned: 1, queued: 0, recovered: 0, liquidated: 1 });
     expect(engine.position(positionId)).toMatchObject({ status: "liquidated", lastKeeperReward: 0 });
     expect(() => engine.runNativeLifecyclePass(marketId, 5, 21)).toThrow("native scan size exceeds cap");
 
-    const stalePosition = engine.openPosition("bob", marketId, 2_000, 500, oracle({ oracleSlot: 30, currentSlot: 30, attestationHash: 300 }));
+    engine.publishMarketOracle(marketId, oracle({ oracleSlot: 30, currentSlot: 30, attestationHash: 300 }));
+    const stalePosition = engine.openPosition("bob", marketId, 2_000, 500, 100_000, 30);
     expect(engine.runNativeLifecyclePass(marketId, 1, 40)).toEqual({ scanned: 0, queued: 0, recovered: 0, liquidated: 0 });
     expect(engine.position(stalePosition).status).toBe("open");
-    expect(() => engine.syncFunding(marketId, oracle({ statusFlags: 1, oracleSlot: 41, currentSlot: 41, attestationHash: 301 }))).toThrow("oracle degraded");
+    expect(() => engine.publishMarketOracle(marketId, oracle({
+      statusFlags: 1,
+      oracleSlot: 41,
+      currentSlot: 41,
+      attestationHash: 301
+    }))).toThrow("oracle degraded");
   });
 });

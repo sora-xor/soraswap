@@ -1,0 +1,84 @@
+module BridgeGovernanceRegressions {
+    koto_test { target: "../../contracts/bridge/sccp_bridge.ko" }
+
+    fixture bridge_actors {
+        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+    }
+
+    fn seed_bridge(AccountId owner) {
+        let asset_key = Name::parse("asset");
+        BridgeInitialized = 1;
+        BridgeOwner = owner;
+        BridgeProofAuthority = owner;
+        RegistryEnabled = 1;
+        ListingFeeAsset = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        TreasuryAccount = owner;
+        ListingFeeAmount = 0;
+        RegisteredAsset[asset_key] = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        AssetRegistrant[asset_key] = owner;
+        AssetHomeDomain[asset_key] = 0;
+        AssetDecimals[asset_key] = 18;
+        AssetVaultAccount[asset_key] = owner;
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn governed_route_cannot_rewrite_governance_message() {
+        let owner = test::actor_account("owner");
+        let route = Name::parse("route");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        seed_bridge(owner: owner);
+
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("msgone"),
+                route: Name::parse("route"),
+                asset_key: Name::parse("asset"),
+                remote_domain: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("msgone"),
+                route: Name::parse("route"),
+                asset_key: Name::parse("asset"),
+                remote_domain: 1,
+            },
+        );
+
+        test::assert(RouteGoverned.get(route).unwrap_or(0) == 1);
+        test::assert(
+            RouteGovernanceMessage.get(route).unwrap_or(Name::parse("missing"))
+                == Name::parse("msgone"),
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("msgtwo"),
+                route: Name::parse("route"),
+                asset_key: Name::parse("asset"),
+                remote_domain: 1,
+            },
+            expected: SccpBridgeError::RouteGovernanceMismatch,
+        );
+    }
+}

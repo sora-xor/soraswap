@@ -1,6 +1,6 @@
 # Intents State Layout
 
-State is keyed by `intent_id`.
+The singleton custody and fee accounts are set at initialization and returned by `router_config()`. Per-intent state is keyed by `intent_id`.
 
 Fields:
 - owner, input/output asset, input amount, minimum output, solver fee, deadline slot, nonce
@@ -9,3 +9,5 @@ Fields:
 The fill slot is recorded from contract `block_height()` when a solver fills the intent.
 
 Status values: `1=open`, `2=filled`, `3=cancelled`.
+
+`intent_state` returns the actual solver fee as its tenth field. The fee rounds down to the input asset’s registered precision, and the solver receives the remaining escrowed input. Fills must deliver a representable quantity of the output asset.

@@ -7,11 +7,13 @@ source "$REPO_ROOT/scripts/common.sh"
 
 public_env="${SORASWAP_PUBLIC_ENV:-testnet}"
 RUN_SMOKE="${SORASWAP_RUN_CONTRACT_CONSOLE_LIVE_SMOKE:-0}"
+soraswap_require_binary_integer_setting "SORASWAP_RUN_CONTRACT_CONSOLE_LIVE_SMOKE" "$RUN_SMOKE" || exit 1
 
 if [[ "$RUN_SMOKE" != "1" ]]; then
   echo "skipping live contract console SCCP smoke for $public_env; set SORASWAP_RUN_CONTRACT_CONSOLE_LIVE_SMOKE=1 to enable"
   exit 0
 fi
+soraswap_validate_torii_read_max_time || exit 1
 
 case "$public_env" in
   testnet)
@@ -42,17 +44,19 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 capabilities_status="$(
-  curl -sS \
+  curl -sS -H "Accept: application/json" \
+    --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
     -o "$TMP_DIR/capabilities.json" \
     -w '%{http_code}' \
     "$BASE_URL/v1/sccp/capabilities"
 )"
 
-manifests_status="$(
-  curl -sS \
-    -o "$TMP_DIR/manifests.json" \
+registry_status="$(
+  curl -sS -H "Accept: application/json" \
+    --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
+    -o "$TMP_DIR/registry.json" \
     -w '%{http_code}' \
-    "$BASE_URL/v1/sccp/manifests"
+    "$BASE_URL/v1/sccp/registry"
 )"
 
 if [[ "$capabilities_status" != "200" ]]; then
@@ -61,17 +65,36 @@ if [[ "$capabilities_status" != "200" ]]; then
   exit 1
 fi
 
-if [[ "$manifests_status" != "200" ]]; then
-  echo "live SCCP manifests probe failed with HTTP $manifests_status"
-  cat "$TMP_DIR/manifests.json"
+if [[ "$registry_status" != "200" ]]; then
+  echo "live SCCP registry probe failed with HTTP $registry_status"
+  cat "$TMP_DIR/registry.json"
   exit 1
 fi
 
-jq -e '.counterparties | arrays' "$TMP_DIR/capabilities.json" >/dev/null
-jq -e '.manifests | arrays' "$TMP_DIR/manifests.json" >/dev/null
+jq -e '
+  (.chain_id | type == "string" and length > 0)
+  and (.network_id | type == "array" and length == 32 and all(.[]; type == "number" and . == floor and . >= 0 and . <= 255))
+  and (.committed_height | type == "number" and . >= 1)
+  and (.light_client_profiles | type == "array")
+' "$TMP_DIR/capabilities.json" >/dev/null
+if [[ "$public_env" == "testnet" ]]; then
+  python3 - "$TMP_DIR/capabilities.json" "$SORASWAP_TESTNET_CHAIN_ID_DEFAULT" "$SORASWAP_TESTNET_NETWORK_ID_DEFAULT" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
 
-counterparty_count="$(jq '.counterparties | length' "$TMP_DIR/capabilities.json")"
-manifest_count="$(jq '.manifests | length' "$TMP_DIR/manifests.json")"
+capabilities = json.loads(Path(sys.argv[1]).read_text())
+expected_bytes = bytes.fromhex(sys.argv[3].removeprefix("hash:").split("#")[0])
+if capabilities["chain_id"] != sys.argv[2] or bytes(capabilities["network_id"]) != expected_bytes:
+    raise SystemExit("live SCCP capabilities belong to another Taira chain or NetworkId")
+PYTHON
+fi
+jq -e 'type == "array" and all(.[];
+  (.network.network | IN("ethereum_mainnet", "bsc_mainnet", "ton_mainnet"))
+  and (.route_id | type == "string")
+  and (.revisions | type == "object"))' "$TMP_DIR/registry.json" >/dev/null
 
+route_count="$(jq 'length' "$TMP_DIR/registry.json")"
+revision_count="$(jq '[.[] | .revisions | length] | add // 0' "$TMP_DIR/registry.json")"
 echo "live SCCP smoke ok ($public_env): $BASE_URL"
-echo "counterparties=$counterparty_count manifests=$manifest_count"
+echo "governed_routes=$route_count retained_route_revisions=$revision_count"

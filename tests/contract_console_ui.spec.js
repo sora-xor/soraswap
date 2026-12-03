@@ -1,14 +1,14 @@
 const { test, expect } = require("@playwright/test");
 
-const LOCAL_BRIDGE_ADDRESS = "tairac1localbridge000000000000000000000000000000000000";
-const TESTNET_BRIDGE_ADDRESS = "tairac1testnetbridge000000000000000000000000000000000";
-const PRODUCTION_BRIDGE_ADDRESS = "prodc1bridge0000000000000000000000000000000000000000";
+const LOCAL_BRIDGE_ADDRESS = "irohac1localbridge000000000000000000000000000000000000";
+const TESTNET_BRIDGE_ADDRESS = "irohac1testnetbridge000000000000000000000000000000000";
+const PRODUCTION_BRIDGE_ADDRESS = "irohac1qyqqqqqqqqqqqq8y2pcrtkxvkrn5nt74kjjkjcst6kc56qcqa2dqp";
 const CALL_TX_HASH = "c0".repeat(32);
-const PROOF_TX_HASH = "d1".repeat(32);
-const MESSAGE_TX_HASH = "e2".repeat(32);
 const LOOKUP_MESSAGE_ID = "ab".repeat(32);
 const RECENT_REQUESTS_KEY = "soraswap.contractConsole.recentRequests.v1";
 const TRANSACTION_STATUSES_KEY = "soraswap.contractConsole.transactionStatuses.v1";
+const BRIDGE_BOOKMARKS_KEY = "soraswap.contractConsole.bridgeBookmarks.v1";
+const PROOF_LOOKUPS_KEY = "soraswap.contractConsole.proofLookups.v1";
 
 function bridgeEntrypoints() {
   return [
@@ -24,7 +24,7 @@ function bridgeEntrypoints() {
       kind: "View",
       permission: "",
       params: [
-        { name: "asset_key", type_name: "String" },
+        { name: "asset_key", type_name: "Name" },
       ],
       return_type: "MirrorAsset",
     },
@@ -33,76 +33,94 @@ function bridgeEntrypoints() {
       kind: "View",
       permission: "",
       params: [
-        { name: "route", type_name: "String" },
+        { name: "route", type_name: "Name" },
       ],
       return_type: "MirrorRoute",
     },
     {
-      name: "register_asset",
-      kind: "Call",
-      permission: "Operator",
+      name: "register_bridge_asset",
+      kind: "Kotoage",
+      permission: "AssetOps",
       params: [
-        { name: "asset_key", type_name: "String" },
-        { name: "registrant", type_name: "AccountId" },
-        { name: "asset", type_name: "String" },
-        { name: "home_domain", type_name: "u32" },
-        { name: "decimals", type_name: "u32" },
+        { name: "asset_key", type_name: "Name" },
+        { name: "asset", type_name: "AssetDefinitionId" },
+        { name: "home_domain", type_name: "int" },
+        { name: "decimals", type_name: "int" },
       ],
       return_type: "Unit",
     },
     {
-      name: "activate_route",
-      kind: "Call",
-      permission: "Operator",
+      name: "bind_asset_vault",
+      kind: "Kotoage",
+      permission: "Entry",
       params: [
-        { name: "route", type_name: "String" },
-        { name: "asset_key", type_name: "String" },
-        { name: "remote_domain", type_name: "u32" },
-        { name: "local_asset", type_name: "String" },
+        { name: "asset_key", type_name: "Name" },
         { name: "vault_account", type_name: "AccountId" },
       ],
       return_type: "Unit",
     },
     {
-      name: "pause_route",
-      kind: "Call",
-      permission: "Operator",
+      name: "activate_route",
+      kind: "Kotoage",
+      permission: "Entry",
       params: [
-        { name: "route", type_name: "String" },
+        { name: "route", type_name: "Name" },
+        { name: "asset_key", type_name: "Name" },
+        { name: "remote_domain", type_name: "int" },
+      ],
+      return_type: "Unit",
+    },
+    {
+      name: "activate_route_governed",
+      kind: "Kotoage",
+      permission: "Entry",
+      params: [
+        { name: "message_id", type_name: "Name" },
+        { name: "route", type_name: "Name" },
+        { name: "asset_key", type_name: "Name" },
+        { name: "remote_domain", type_name: "int" },
+      ],
+      return_type: "Unit",
+    },
+    {
+      name: "pause_route",
+      kind: "Kotoage",
+      permission: "Entry",
+      params: [
+        { name: "route", type_name: "Name" },
       ],
       return_type: "Unit",
     },
     {
       name: "resume_route",
-      kind: "Call",
-      permission: "Operator",
+      kind: "Kotoage",
+      permission: "Entry",
       params: [
-        { name: "route", type_name: "String" },
+        { name: "route", type_name: "Name" },
       ],
       return_type: "Unit",
     },
     {
       name: "lock_to_remote",
-      kind: "Call",
-      permission: "Operator",
+      kind: "Kotoage",
+      permission: "AssetOps",
       params: [
-        { name: "route", type_name: "String" },
-        { name: "transfer", type_name: "String" },
-        { name: "sender", type_name: "AccountId" },
-        { name: "recipient", type_name: "String" },
-        { name: "amount", type_name: "u64" },
+        { name: "route", type_name: "Name" },
+        { name: "transfer", type_name: "Name" },
+        { name: "recipient", type_name: "Name" },
+        { name: "amount", type_name: "quantity" },
       ],
-      return_type: "Unit",
+      return_type: "int",
     },
     {
       name: "finalize_inbound",
-      kind: "Call",
-      permission: "Operator",
+      kind: "Kotoage",
+      permission: "AssetOps",
       params: [
-        { name: "route", type_name: "String" },
-        { name: "message_id", type_name: "String" },
-        { name: "recipient", type_name: "String" },
-        { name: "amount", type_name: "u64" },
+        { name: "route", type_name: "Name" },
+        { name: "message_id", type_name: "Name" },
+        { name: "recipient", type_name: "AccountId" },
+        { name: "amount", type_name: "quantity" },
       ],
       return_type: "Unit",
     },
@@ -113,7 +131,8 @@ function makeBridgeContract(address, manifestPath) {
   return {
     contract_key: "bridge.sccp_bridge",
     contract_address: address,
-    dataspace: "universal",
+    dataspace_alias: "universal",
+    dataspace_id: "0",
     deploy_nonce: 7,
     verification: "verified",
     contract_source: "contracts/bridge/sccp_bridge.ko",
@@ -124,7 +143,8 @@ function makeBridgeContract(address, manifestPath) {
 
 function createCatalog() {
   return {
-    repo_root: "/Users/takemiyamakoto/dev/soraswap",
+    repo_name: "soraswap",
+    repo_root: "soraswap",
     environments: [
       {
         name: "local",
@@ -144,8 +164,9 @@ function createCatalog() {
           makeBridgeContract(LOCAL_BRIDGE_ADDRESS, "artifacts/local/bridge.sccp_bridge.manifest.json"),
           {
             contract_key: "n3x",
-            contract_address: "tairac1localn3x000000000000000000000000000000000000000",
-            dataspace: "universal",
+            contract_address: "irohac1localn3x000000000000000000000000000000000000000",
+            dataspace_alias: "universal",
+            dataspace_id: "0",
             deploy_nonce: 3,
             verification: "verified",
             contract_source: "contracts/n3x/n3x.ko",
@@ -173,7 +194,7 @@ function createCatalog() {
         },
         signer: {
           configured: true,
-          source: "cli:/tmp/taira.client.toml",
+          source: "cli:taira.client.toml",
           call_enabled: true,
           authority: "i105testnetbridgeoperator@universal",
           warnings: [],
@@ -191,7 +212,7 @@ function createCatalog() {
         },
         signer: {
           configured: true,
-          source: "cli:/tmp/production.client.toml",
+          source: "cli:production.client.toml",
           call_enabled: true,
           authority: "i105productionbridgeoperator@universal",
           warnings: [],
@@ -207,12 +228,13 @@ function createCatalog() {
 function createAdversarialCatalog() {
   const catalog = createCatalog();
   const longToken = "x".repeat(420);
-  catalog.repo_root = `/Users/takemiyamakoto/dev/soraswap/${longToken}`;
+  catalog.repo_name = `soraswap-${longToken}`;
+  catalog.repo_root = `soraswap-${longToken}`;
   const local = catalog.environments[0];
   local.name = `local-${longToken}`;
   local.torii_url = `https://${longToken}.example.invalid/${longToken}`;
   local.chain_fingerprint.chain = `chain-${longToken}`;
-  local.signer.source = `cli:/tmp/${longToken}.client.toml`;
+  local.signer.source = `cli:${longToken}.client.toml`;
   local.signer.authority = `i105${longToken}@universal`;
   local.signer.warnings = [`warning-${longToken}`];
   local.mutation_policy = {
@@ -221,7 +243,7 @@ function createAdversarialCatalog() {
   };
   local.contracts[0] = {
     ...local.contracts[0],
-    contract_address: `tairac1${longToken}`,
+    contract_address: `irohac1${longToken}`,
     contract_source: `contracts/bridge/${longToken}/sccp_bridge.ko`,
     manifest_path: `artifacts/local/${longToken}/bridge.sccp_bridge.manifest.json`,
   };
@@ -229,120 +251,32 @@ function createAdversarialCatalog() {
 }
 
 function capabilitiesByEnvironment() {
+  const capabilities = {
+    ok: true,
+    upstream_status: 200,
+    response_json: {
+      committed_height: 42,
+      light_client_profiles: [],
+    },
+  };
   return {
-    local: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        counterparties: [
-          {
-            domain: 1000,
-            chain: "eth-sepolia",
-            counterparty_account_codec_key: "evm_hex",
-            message_backend: "sccp",
-            registry_backend: "sccp",
-          },
-          {
-            domain: 2000,
-            chain: "ton-testnet",
-            counterparty_account_codec_key: "ton_raw",
-            message_backend: "sccp",
-            registry_backend: "sccp",
-          },
-        ],
-      },
-    },
-    testnet: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        counterparties: [
-          {
-            domain: 3000,
-            chain: "solana-devnet",
-            counterparty_account_codec_key: "solana_base58",
-            message_backend: "sccp",
-            registry_backend: "sccp",
-          },
-        ],
-      },
-    },
-    production: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        counterparties: [
-          {
-            domain: 4000,
-            chain: "ethereum-mainnet",
-            counterparty_account_codec_key: "evm_hex",
-            message_backend: "sccp",
-            registry_backend: "sccp",
-          },
-        ],
-      },
-    },
+    local: structuredClone(capabilities),
+    testnet: structuredClone(capabilities),
+    production: structuredClone(capabilities),
   };
 }
 
-function manifestsByEnvironment() {
+function registriesByEnvironment() {
+  function registry(networks) {
+    return {ok: true, upstream_status: 200, response_json: networks.map((network) => ({
+      network: { network, profile: null }, route_id: network,
+      revisions: { "1": { activation: { activation: "bidirectional", detail: null } } },
+    }))};
+  }
   return {
-    local: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        manifests: [
-          {
-            counterparty_domain: 1000,
-            verifier_target: "0xVerifierETH",
-            finality_model: "safe_block_depth",
-            submission_template: {
-              encoding: "abi_json",
-            },
-          },
-          {
-            counterparty_domain: 2000,
-            verifier_target: "ton:verifier",
-            finality_model: "light_client",
-            submission_template: {
-              encoding: "boc_json",
-            },
-          },
-        ],
-      },
-    },
-    testnet: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        manifests: [
-          {
-            counterparty_domain: 3000,
-            verifier_target: "solana-program:bridge",
-            finality_model: "slot_depth",
-            submission_template: {
-              encoding: "json",
-            },
-          },
-        ],
-      },
-    },
-    production: {
-      ok: true,
-      upstream_status: 200,
-      response_json: {
-        manifests: [
-          {
-            counterparty_domain: 4000,
-            verifier_target: "0xVerifierMainnet",
-            finality_model: "finalized_block_depth",
-            submission_template: {
-              encoding: "abi_json",
-            },
-          },
-        ],
-      },
-    },
+    local: registry(["ethereum_mainnet", "ton_mainnet"]),
+    testnet: registry(["ethereum_mainnet"]),
+    production: registry(["ethereum_mainnet"]),
   };
 }
 
@@ -391,89 +325,10 @@ function historyByEnvironment() {
 }
 
 function proofBundle(messageId) {
-  return {
-    ok: true,
-    upstream_status: 200,
-    response_json: {
-      version: 1,
-      commitment_root: "01".repeat(32),
-      commitment: {
-        version: 1,
-        kind: "Transfer",
-        target_domain: 1000,
-        message_id: messageId,
-        payload_hash: "02".repeat(32),
-        parliament_certificate_hash: null,
-      },
-      merkle_proof: {
-        steps: [
-          {
-            direction: "left",
-            hash: "03".repeat(32),
-          },
-        ],
-      },
-      payload: {
-        Transfer: {
-          version: 1,
-          source_domain: 0,
-          dest_domain: 1000,
-          nonce: 42,
-          asset_home_domain: 0,
-          asset_id_codec: 1,
-          asset_id: "xor#universal",
-          amount: 25,
-          sender_codec: 1,
-          sender: "nexus:soraswap",
-          recipient_codec: 2,
-          recipient: "0x1111111111111111111111111111111111111111",
-          route_id_codec: 1,
-          route_id: "eth_lane",
-        },
-      },
-      finality_proof: "0xdeadbeef",
-    },
-  };
-}
-
-function proofArtifact() {
-  return {
-    ok: true,
-    upstream_status: 200,
-    response_json: {
-      counterparty_domain: 1000,
-      bundle: {
-        payload: {
-          chain: "eth-sepolia",
-        },
-      },
-      submission_package: {
-        verifier_target: "0xVerifierETH",
-        expected_finality: "safe",
-      },
-    },
-  };
-}
-
-function proofJob() {
-  return {
-    ok: true,
-    upstream_status: 200,
-    response_json: {
-      counterparty_domain: 1000,
-      chain: "eth-sepolia",
-      payload_kind: "Transfer",
-      submission_package: {
-        verifier_target: "0xVerifierETH",
-        finality_checkpoint: "12345",
-      },
-      submission_template: {
-        encoding: "abi_json",
-        verifier_target: "0xVerifierETH",
-        fields: ["commitment_root", "merkle_proof", "finality_proof"],
-      },
-    },
-  };
+  return {ok: true, upstream_status: 200, response_json: {
+    message_id: Array.from(Buffer.from(messageId, "hex")), payload: "AQ==", deadline_ms: 42000,
+    leaf_index: 0, path: [], block: {height: 1}, certificate: {height: 1},
+  }};
 }
 
 function createApiState(overrides = {}) {
@@ -496,7 +351,7 @@ async function fulfillJson(route, body, status = 200) {
 async function installApiMocks(page, apiState, overrides = {}) {
   const catalog = overrides.catalog || createCatalog();
   const capabilityMap = overrides.capabilityMap || capabilitiesByEnvironment();
-  const manifestMap = overrides.manifestMap || manifestsByEnvironment();
+  const registryMap = overrides.registryMap || registriesByEnvironment();
   const historyMap = overrides.historyMap || historyByEnvironment();
 
   await page.route("**/api/**", async (route) => {
@@ -515,35 +370,61 @@ async function installApiMocks(page, apiState, overrides = {}) {
       return;
     }
 
+    if (path.startsWith("/api/assets/definitions/")) {
+      const selector = decodeURIComponent(path.slice("/api/assets/definitions/".length));
+      const assetResponse = typeof overrides.assetDefinitionResponseFactory === "function"
+        ? overrides.assetDefinitionResponseFactory({ selector, environment })
+        : {
+          ok: true,
+          upstream_status: 200,
+          response_json: {
+            id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+            alias: selector,
+            spec: { scale: 9 },
+            alias_binding: {
+              alias: selector,
+              status: "permanent",
+              bound_at_ms: 1,
+            },
+          },
+        };
+      await fulfillJson(route, assetResponse, assetResponse.ok === true ? 200 : 502);
+      return;
+    }
+
     if (path === "/api/sccp/capabilities") {
       await fulfillJson(route, capabilityMap[environment] || capabilityMap.local);
       return;
     }
 
-    if (path === "/api/sccp/manifests") {
-      await fulfillJson(route, manifestMap[environment] || manifestMap.local);
+    if (path === "/api/sccp/registry") {
+      await fulfillJson(route, registryMap[environment] || registryMap.local);
       return;
     }
 
-    if (/^\/api\/sccp\/proofs\/message\/[0-9a-f]+$/.test(path)) {
-      const messageId = path.split("/").pop();
+    if (/^\/api\/sccp\/messages\/[0-9a-f]{64}\/proof$/.test(path)) {
+      const messageId = path.split("/").at(-2);
       await fulfillJson(route, proofBundle(messageId));
       return;
     }
 
-    if (/^\/api\/sccp\/artifacts\/message\/[0-9a-f]+$/.test(path)) {
-      await fulfillJson(route, proofArtifact());
-      return;
-    }
-
-    if (/^\/api\/sccp\/jobs\/message\/[0-9a-f]+$/.test(path)) {
-      await fulfillJson(route, proofJob());
+    if (/^\/api\/sccp\/messages\/[0-9a-f]{64}$/.test(path)) {
+      const messageId = path.split("/").pop();
+      await fulfillJson(route, {
+        ok: true,
+        upstream_status: 200,
+        response_json: {
+          direction: overrides.messageDirection || "outbound",
+          detail: { message_id: Array.from(Buffer.from(messageId, "hex")) },
+        },
+      });
       return;
     }
 
     if (path === "/api/pipeline/transactions/status") {
       const hash = url.searchParams.get("hash");
-      apiState.statusLookups.push({ environment, hash });
+      const scope = url.searchParams.get("scope");
+      apiState.statusLookups.push({ environment, hash, scope });
       if (typeof overrides.statusResponseFactory === "function") {
         await fulfillJson(route, overrides.statusResponseFactory({
           environment,
@@ -556,10 +437,14 @@ async function installApiMocks(page, apiState, overrides = {}) {
         ok: true,
         upstream_status: 200,
         status_kind: "Committed",
+        status_scope: scope,
+        status_resolved_from: "state",
+        status_block_height: 91,
         response_json: {
-          status: {
-            kind: "Committed",
-          },
+          hash,
+          status: { kind: "Committed", block_height: 91 },
+          scope,
+          resolved_from: "state",
         },
       });
       return;
@@ -568,7 +453,9 @@ async function installApiMocks(page, apiState, overrides = {}) {
     if (path === "/api/bridge/inspect" && request.method() === "POST") {
       const body = JSON.parse(request.postData() || "{}");
       apiState.bridgeInspects.push(body);
-      await fulfillJson(route, {
+      const bridgeInspectResponse = typeof overrides.bridgeInspectResponseFactory === "function"
+        ? overrides.bridgeInspectResponseFactory({ body, attempt: apiState.bridgeInspects.length })
+        : {
         ok: true,
         contract: {
           contract_address: {
@@ -586,7 +473,7 @@ async function installApiMocks(page, apiState, overrides = {}) {
         views: [
           {
             entrypoint: "mirror_route",
-            response_json: [body.route || "eth_lane", 1000],
+            response_json: [body.route || "eth_lane", 1],
           },
           {
             entrypoint: "route_config",
@@ -596,7 +483,8 @@ async function installApiMocks(page, apiState, overrides = {}) {
             },
           },
         ],
-      });
+      };
+      await fulfillJson(route, bridgeInspectResponse, bridgeInspectResponse.ok === true ? 200 : 502);
       return;
     }
 
@@ -611,45 +499,7 @@ async function installApiMocks(page, apiState, overrides = {}) {
         upstream_status: 200,
         submitted: true,
         tx_hash_hex: CALL_TX_HASH,
-        status_kind: "Pending",
-        response_json: {
-          accepted: true,
-        },
-      });
-      return;
-    }
-
-    if (path === "/api/bridge/proofs/submit" && request.method() === "POST") {
-      const body = JSON.parse(request.postData() || "{}");
-      apiState.requests.push({
-        path,
-        body,
-      });
-      await fulfillJson(route, {
-        ok: true,
-        upstream_status: 200,
-        submitted: true,
-        tx_hash_hex: PROOF_TX_HASH,
-        status_kind: "Pending",
-        response_json: {
-          accepted: true,
-        },
-      });
-      return;
-    }
-
-    if (path === "/api/bridge/messages" && request.method() === "POST") {
-      const body = JSON.parse(request.postData() || "{}");
-      apiState.requests.push({
-        path,
-        body,
-      });
-      await fulfillJson(route, {
-        ok: true,
-        upstream_status: 200,
-        submitted: true,
-        tx_hash_hex: MESSAGE_TX_HASH,
-        status_kind: "Pending",
+        status_kind: "Queued",
         response_json: {
           accepted: true,
         },
@@ -717,23 +567,24 @@ test("loads catalog, SCCP discovery, and environment-specific history state", as
   await expect(page.locator("#environment-select option")).toHaveCount(3);
   await expect(page.locator("#environment-summary")).toContainText("Torii: http://127.0.0.1:8080 (deployment)");
   await expect(page.locator("#environment-summary")).toContainText("Signer: configured (auto:tmp/iroha-localnet/client.toml)");
+  await expect(page.locator("#contract-dataspace-display")).toHaveText("universal (0)");
   await expect(page.locator("#bridge-summary")).toContainText(`Bridge: ${LOCAL_BRIDGE_ADDRESS}`);
-  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP discovery for local: 2 counterparties, 2 manifests.");
-  await expect(page.locator("#sccp-counterparty-list")).toContainText("eth-sepolia");
+  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP V1 discovery for local: 2 governed routes, 2 retained route revisions.");
+  await expect(page.locator("#sccp-counterparty-list")).toContainText("ethereum_mainnet");
   await expect(page.locator("#sccp-counterparty-list")).toContainText("Codec: evm_hex");
 
   await page.locator("#environment-select").selectOption("testnet");
 
   await expect(page.locator("#environment-summary")).toContainText("Torii: https://taira.sora.org (deployment)");
-  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP discovery for testnet: 1 counterparties, 1 manifests.");
+  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP V1 discovery for testnet: 1 governed routes, 1 retained route revisions.");
   await expect(page.locator("#transaction-summary")).toContainText("Remote history unavailable: tx_history_auth_unavailable");
   await expect(page.locator("#bridge-summary")).toContainText(`Bridge: ${TESTNET_BRIDGE_ADDRESS}`);
 
   await page.locator("#environment-select").selectOption("production");
 
   await expect(page.locator("#environment-summary")).toContainText("Torii: https://production.example.invalid (deployment)");
-  await expect(page.locator("#environment-summary")).toContainText("Signer: configured (cli:/tmp/production.client.toml)");
-  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP discovery for production: 1 counterparties, 1 manifests.");
+  await expect(page.locator("#environment-summary")).toContainText("Signer: configured (cli:production.client.toml)");
+  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP V1 discovery for production: 1 governed routes, 1 retained route revisions.");
   await expect(page.locator("#bridge-summary")).toContainText(`Bridge: ${PRODUCTION_BRIDGE_ADDRESS}`);
 });
 
@@ -752,13 +603,19 @@ test("confirms only generic signed calls and warns on ambiguous ABI defaults", a
   await expect(page.locator("#signed-confirmation-dialog")).toBeHidden();
   await expect(page.locator("#request-status")).toContainText("Request succeeded");
 
-  await page.locator("#entrypoint-select").selectOption("register_asset");
+  await page.locator("#entrypoint-select").selectOption("register_bridge_asset");
+  await page.locator("#template-payload").click();
+  expect(JSON.parse(await page.locator("#payload-input").inputValue())).toEqual({
+    asset_key: "",
+    asset: "",
+    home_domain: "0",
+    decimals: "0",
+  });
   await page.locator("#payload-input").fill(prettyJsonForTest({
     asset_key: "",
-    registrant: null,
-    asset: "",
-    home_domain: 0,
-    decimals: 0,
+    asset: null,
+    home_domain: "0",
+    decimals: "0",
   }));
   await page.locator("#run-request").click();
 
@@ -777,52 +634,41 @@ test("confirms only generic signed calls and warns on ambiguous ABI defaults", a
   expect(apiState.requests[0].path).toBe("/api/call");
   expect(apiState.requests[0].body.payload).toMatchObject({
     asset_key: "",
-    registrant: null,
-    asset: "",
-    home_domain: 0,
-    decimals: 0,
+    asset: null,
+    home_domain: "0",
+    decimals: "0",
   });
 });
 
-test("rejects malformed generic and bridge advanced payloads before confirmation", async ({ page }) => {
+test("rejects malformed generic payloads before confirmation", async ({ page }) => {
   const apiState = await bootConsole(page);
 
-  await page.locator("#entrypoint-select").selectOption("register_asset");
+  await page.locator("#entrypoint-select").selectOption("register_bridge_asset");
   await page.locator("#payload-input").fill("{ not valid json");
   await page.locator("#run-request").click();
   await expect(page.locator("#request-status")).toContainText("Payload JSON must be valid JSON");
   await expect(page.locator("#signed-confirmation-dialog")).toBeHidden();
   expect(apiState.requests).toHaveLength(0);
 
-  await page.locator("#proof-submit-input").fill("{}");
-  await page.locator("#submit-bridge-proof").click();
-  await expect(page.locator("#submission-summary")).toContainText("must include exactly one");
-  await expect(page.locator("#signed-confirmation-dialog")).toBeHidden();
-  expect(apiState.requests).toHaveLength(0);
-
-  await page.locator("#bridge-message-submit-input").fill(prettyJsonForTest({
-    message_bundle: {},
-    settlement: "not-an-object",
-  }));
-  await page.locator("#submit-bridge-message").click();
-  await expect(page.locator("#submission-summary")).toContainText("settlement must be an object");
-  await expect(page.locator("#signed-confirmation-dialog")).toBeHidden();
-  expect(apiState.requests).toHaveLength(0);
 });
 
 test("sanitizes sensitive fields in signed confirmation payloads", async ({ page }) => {
   const apiState = await bootConsole(page);
 
-  await page.locator("#entrypoint-select").selectOption("register_asset");
+  await page.locator("#entrypoint-select").selectOption("register_bridge_asset");
   await page.locator("#payload-input").fill(prettyJsonForTest({
     asset_key: "xor",
-    registrant: "i105localbridgeoperator@universal",
     asset: "xor#universal",
-    home_domain: 1,
-    decimals: 18,
+    home_domain: "1",
+    decimals: "18",
     private_key: "generic-secret-value",
+    "private-key": "dash-secret-value",
     nested: {
       secret: "nested-secret-value",
+      "private key": "space-secret-value",
+      apiKey: "api-key-secret-value",
+      authorization: "bearer-secret-value",
+      password: "password-secret-value",
       visible: "safe-visible-value",
     },
   }));
@@ -830,21 +676,15 @@ test("sanitizes sensitive fields in signed confirmation payloads", async ({ page
   await expect(page.locator("#signed-confirmation-dialog")).toBeVisible();
   await expect(page.locator("#confirmation-payload")).toContainText("safe-visible-value");
   await expect(page.locator("#confirmation-payload")).not.toContainText("generic-secret-value");
+  await expect(page.locator("#confirmation-payload")).not.toContainText("dash-secret-value");
+  await expect(page.locator("#confirmation-payload")).not.toContainText("space-secret-value");
   await expect(page.locator("#confirmation-payload")).not.toContainText("nested-secret-value");
+  await expect(page.locator("#confirmation-payload")).not.toContainText("api-key-secret-value");
+  await expect(page.locator("#confirmation-payload")).not.toContainText("bearer-secret-value");
+  await expect(page.locator("#confirmation-payload")).not.toContainText("password-secret-value");
   await page.locator("#signed-confirmation-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
   expect(apiState.requests).toHaveLength(0);
 
-  await page.locator("#proof-submit-input").fill(prettyJsonForTest({
-    authority: "i105localbridgeoperator@universal",
-    private_key: "bridge-secret-value",
-    message_bundle: proofBundle(LOOKUP_MESSAGE_ID).response_json,
-  }));
-  await page.locator("#submit-bridge-proof").click();
-  await expect(page.locator("#signed-confirmation-dialog")).toBeVisible();
-  await expect(page.locator("#confirmation-payload")).toContainText(LOOKUP_MESSAGE_ID);
-  await expect(page.locator("#confirmation-payload")).not.toContainText("bridge-secret-value");
-  await page.locator("#signed-confirmation-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  expect(apiState.requests).toHaveLength(0);
 });
 
 test("validates codec-specific recipients and builds bridge requests from labeled fields", async ({ page }) => {
@@ -852,14 +692,14 @@ test("validates codec-specific recipients and builds bridge requests from labele
 
   await page.locator("#bridge-action-select").selectOption("lock_to_remote");
   await page.locator("#bridge-route-input").fill("eth_lane");
-  await page.locator("#bridge-remote-domain-input").fill("1000");
+  await page.locator("#bridge-remote-domain-input").fill("1");
   await page.locator("#build-bridge-request").click();
 
   await expect(page.locator("#bridge-validation-summary")).toContainText("Transfer Id is required for lock_to_remote.");
-  await expect(page.locator("#bridge-validation-summary")).toContainText("Amount must be greater than zero for lock_to_remote.");
+  await expect(page.locator("#bridge-validation-summary")).toContainText("Amount must be a canonical positive quantity string for lock_to_remote.");
 
   await page.locator("#bridge-transfer-input").fill("xor_eth_0001");
-  await page.locator("#bridge-amount-input").fill("25");
+  await page.locator("#bridge-amount-input").fill("0.25");
   await page.locator("#bridge-recipient-input").fill("not-an-evm-address");
   await page.locator("#build-bridge-request").click();
 
@@ -871,9 +711,68 @@ test("validates codec-specific recipients and builds bridge requests from labele
   await expect(page.locator("#bridge-summary")).toContainText("Built lock_to_remote from the bridge action form");
   await expect(page.locator("#contract-select")).toHaveValue("bridge.sccp_bridge");
   await expect(page.locator("#entrypoint-select")).toHaveValue("lock_to_remote");
-  await expect(page.locator("#payload-input")).toHaveValue(/"route": "eth_lane"/);
-  await expect(page.locator("#payload-input")).toHaveValue(/"transfer": "xor_eth_0001"/);
-  await expect(page.locator("#payload-input")).toHaveValue(/"amount": 25/);
+  expect(JSON.parse(await page.locator("#payload-input").inputValue())).toEqual({
+    route: "eth_lane",
+    transfer: "xor_eth_0001",
+    recipient: "0x1111111111111111111111111111111111111111",
+    amount: "0.25",
+  });
+
+  await page.locator("#bridge-action-select").selectOption("register_bridge_asset");
+  await page.locator("#bridge-asset-key-input").fill("xor");
+  await page.locator("#bridge-asset-definition-input").fill("xor#universal");
+  await page.locator("#bridge-home-domain-input").fill("0");
+  await expect(page.locator("#bridge-decimals-input")).toHaveAttribute("readonly", "");
+  await expect(page.locator("#bridge-decimals-input")).toHaveValue("9");
+  await page.locator("#build-bridge-request").click();
+  expect(JSON.parse(await page.locator("#payload-input").inputValue())).toEqual({
+    asset_key: "xor",
+    asset: "xor#universal",
+    home_domain: "0",
+    decimals: "9",
+  });
+
+  await page.locator("#bridge-action-select").selectOption("bind_asset_vault");
+  await page.locator("#build-bridge-request").click();
+  expect(JSON.parse(await page.locator("#payload-input").inputValue())).toEqual({
+    asset_key: "xor",
+    vault_account: "i105localbridgeoperator@universal",
+  });
+
+  await page.locator("#bridge-action-select").selectOption("activate_route");
+  await page.locator("#build-bridge-request").click();
+  expect(JSON.parse(await page.locator("#payload-input").inputValue())).toEqual({
+    route: "eth_lane",
+    asset_key: "xor",
+    remote_domain: "1",
+  });
+});
+
+test("retains a same-identity bridge snapshot when a routed refresh is incomplete", async ({ page }) => {
+  await bootConsole(page, {
+    bridgeInspectResponseFactory: ({ body, attempt }) => attempt === 1
+      ? {
+        ok: true,
+        contract: { contract_address: LOCAL_BRIDGE_ADDRESS },
+        requested_keys: {
+          asset_key: body.asset_key || null,
+          route: body.route || null,
+          transfer: body.transfer || null,
+          message_id: body.message_id || null,
+        },
+        views: [{ entrypoint: "mirror_route", response_json: [body.route || "eth_lane", 1] }],
+      }
+      : { ok: false, error: "incomplete routed read" },
+  });
+
+  await page.locator("#bridge-route-input").fill("eth_lane");
+  await page.locator("#refresh-bridge-snapshot").click();
+  await expect(page.locator("#bridge-summary")).toContainText("Bridge snapshot loaded");
+  const completeSnapshot = await page.locator("#bridge-snapshot-preview").textContent();
+
+  await page.locator("#refresh-bridge-snapshot").click();
+  await expect(page.locator("#bridge-summary")).toContainText("retaining the last complete result");
+  await expect(page.locator("#bridge-snapshot-preview")).toHaveText(completeSnapshot);
 });
 
 test("persists bridge bookmarks and signed transaction tracking across reloads", async ({ page }) => {
@@ -901,6 +800,10 @@ test("persists bridge bookmarks and signed transaction tracking across reloads",
 
   await expect(page.locator("#transaction-history-list")).toContainText(`tx_hash_hex: ${CALL_TX_HASH}`);
   await expect(page.locator("#transaction-history-list")).toContainText("Committed");
+  await expect(page.locator("#transaction-history-list")).toContainText("Committed block: 91");
+  await expect(page.locator("#transaction-history-list")).toContainText("Resolved from: state");
+  await expect.poll(() => apiState.statusLookups.length).toBeGreaterThan(0);
+  expect(apiState.statusLookups.every((lookup) => lookup.scope === "global")).toBe(true);
   await expect.poll(() => apiState.bridgeInspects.length).toBeGreaterThan(0);
   await expect(page.locator("#bridge-snapshot-preview")).toContainText('"route": "eth_lane"');
 
@@ -912,7 +815,47 @@ test("persists bridge bookmarks and signed transaction tracking across reloads",
   await expect(page.locator("#transaction-history-list")).toContainText("Committed");
 });
 
-test("renders proof lookups and submission helpers from mocked SCCP responses", async ({ page }) => {
+test("clears browser-local operator state in one action", async ({ page }) => {
+  await bootConsole(page);
+
+  await page.locator("#bridge-route-input").fill("eth_lane");
+  await page.locator("#bridge-message-id-input").fill(LOOKUP_MESSAGE_ID);
+  await page.locator("#bridge-transfer-input").fill("xor_eth_clear_0001");
+  await page.locator("#bridge-asset-key-input").fill("xor");
+  await page.locator("#bookmark-current-bridge").click();
+
+  await page.locator("#proof-lookup-message-id-input").fill(LOOKUP_MESSAGE_ID);
+  await page.locator("#lookup-sccp-all").click();
+  await expect(page.locator("#proof-lookup-summary")).toContainText(`Loaded SCCP lookup for ${LOOKUP_MESSAGE_ID}`);
+
+  await page.locator("#bridge-action-select").selectOption("pause_route");
+  await page.locator("#build-bridge-request").click();
+  await page.locator("#run-request").click();
+  await confirmSignedCall(page);
+  await expect(page.locator("#transaction-history-list")).toContainText(`tx_hash_hex: ${CALL_TX_HASH}`);
+  await expect(page.locator("#bookmark-route-select")).toContainText("eth_lane");
+  await expect(page.locator("#recent-proof-lookup-select")).toContainText(LOOKUP_MESSAGE_ID);
+
+  await page.locator("#clear-operator-state").click();
+
+  await expect(page.locator("#request-status")).toContainText("Cleared browser-local operator state.");
+  await expect(page.locator("#transaction-history-list")).toContainText("No signed actions have been recorded in this browser yet.");
+  await expect(page.locator("#bookmark-route-select")).not.toContainText("eth_lane");
+  await expect(page.locator("#recent-proof-lookup-select")).not.toContainText(LOOKUP_MESSAGE_ID);
+  await expect(page.locator("#proof-lookup-summary")).toContainText("Enter a 64-character lowercase nonzero message id");
+
+  await expect.poll(() => readLocalStorageJson(page, RECENT_REQUESTS_KEY)).toEqual([]);
+  await expect.poll(() => readLocalStorageJson(page, TRANSACTION_STATUSES_KEY)).toEqual({});
+  await expect.poll(() => readLocalStorageJson(page, BRIDGE_BOOKMARKS_KEY)).toEqual({
+    assetKeys: [],
+    routes: [],
+    transfers: [],
+    messageIds: [],
+  });
+  await expect.poll(() => readLocalStorageJson(page, PROOF_LOOKUPS_KEY)).toEqual([]);
+});
+
+test("renders canonical bundle and message status from mocked SCCP responses", async ({ page }) => {
   await bootConsole(page);
 
   await page.locator("#bridge-route-input").fill("eth_lane");
@@ -920,63 +863,25 @@ test("renders proof lookups and submission helpers from mocked SCCP responses", 
   await page.locator("#proof-lookup-message-id-input").fill(LOOKUP_MESSAGE_ID);
   await page.locator("#lookup-sccp-all").click();
 
-  await expect(page.locator("#proof-lookup-summary")).toContainText(`Loaded proof surfaces for ${LOOKUP_MESSAGE_ID}`);
+  await expect(page.locator("#proof-lookup-summary")).toContainText(`Loaded SCCP lookup for ${LOOKUP_MESSAGE_ID}`);
   await expect(page.locator("#sccp-bundle-preview")).toContainText('"message_id":');
-  await expect(page.locator("#sccp-artifact-preview")).toContainText("0xVerifierETH");
-  await expect(page.locator("#sccp-job-preview")).toContainText('"payload_kind": "Transfer"');
-  await expect(page.locator("#proof-submission-package-preview")).toContainText('"finality_checkpoint": "12345"');
+  await expect(page.locator("#sccp-message-status-preview")).toContainText('"direction": "outbound"');
+  await expect(page.locator("#sccp-message-status-preview")).toContainText('"detail":');
   await expect(page.locator("#recent-proof-lookup-select")).toContainText(LOOKUP_MESSAGE_ID);
 
-  await page.locator("#load-looked-up-bundle").click();
-  await expect(page.locator("#proof-submit-input")).toHaveValue(new RegExp(LOOKUP_MESSAGE_ID));
-  await expect(page.locator("#bridge-message-submit-input")).toHaveValue(new RegExp(LOOKUP_MESSAGE_ID));
-
-  await page.locator("#insert-settlement-helper").click();
-  await expect(page.locator("#bridge-message-submit-input")).toHaveValue(/"entrypoint": "finalize_inbound"/);
-  await expect(page.locator("#bridge-message-submit-input")).toHaveValue(new RegExp(LOCAL_BRIDGE_ADDRESS));
 });
 
-test("submits proof and bridge message payloads and persists request metadata", async ({ page }) => {
-  const apiState = await bootConsole(page);
-
-  await page.locator("#bridge-route-input").fill("eth_lane");
-  await page.locator("#bridge-message-id-input").fill(LOOKUP_MESSAGE_ID);
+test("looks up inbound messages without requesting an outbound proof", async ({ page }) => {
+  const proofRequests = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/proof?")) proofRequests.push(request.url());
+  });
+  await bootConsole(page, { messageDirection: "inbound" });
   await page.locator("#proof-lookup-message-id-input").fill(LOOKUP_MESSAGE_ID);
   await page.locator("#lookup-sccp-all").click();
-  await page.locator("#load-looked-up-bundle").click();
-
-  await page.locator("#submit-bridge-proof").click();
-  await expect(page.locator("#signed-confirmation-dialog")).toBeVisible();
-  await page.locator("#signed-confirmation-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.locator("#submission-summary")).toContainText("cancelled before submission");
-  expect(apiState.requests).toHaveLength(0);
-
-  await page.locator("#submit-bridge-proof").click();
-  await confirmSignedCall(page);
-  await expect(page.locator("#transaction-history-list")).toContainText(PROOF_TX_HASH);
-
-  await page.locator("#insert-settlement-helper").click();
-  await page.locator("#submit-bridge-message").click();
-  await confirmSignedCall(page);
-  await expect(page.locator("#transaction-history-list")).toContainText(MESSAGE_TX_HASH);
-  await expect.poll(() => apiState.requests.length).toBe(2);
-
-  expect(apiState.requests.map((entry) => entry.path)).toEqual([
-    "/api/bridge/proofs/submit",
-    "/api/bridge/messages",
-  ]);
-  expect(apiState.requests[1].body.settlement.route).toBe("eth_lane");
-  expect(apiState.requests[1].body.message_bundle.commitment.message_id).toBe(LOOKUP_MESSAGE_ID);
-
-  await expect(page.locator("#bookmark-route-select")).toContainText("eth_lane");
-  await expect(page.locator("#bookmark-message-id-select")).toContainText(LOOKUP_MESSAGE_ID);
-
-  const recentRequests = await readLocalStorageJson(page, RECENT_REQUESTS_KEY);
-  expect(recentRequests[0].requestPath).toBe("/api/bridge/messages");
-  expect(recentRequests[0].requestMetadata.bridgeIds.routes[0]).toBe("eth_lane");
-  expect(recentRequests[0].requestMetadata.bridgeIds.messageIds[0]).toBe(LOOKUP_MESSAGE_ID);
-  expect(recentRequests[0].requestMetadata.topLevelKeys).toContain("message_bundle");
-  expect(recentRequests[0].requestMetadata.topLevelKeys).toContain("settlement");
+  await expect(page.locator("#sccp-message-status-preview")).toContainText('"direction": "inbound"');
+  expect(proofRequests).toEqual([]);
+  await expect(page.locator("#sccp-bundle-preview")).toHaveText("{}");
 });
 
 test("marks tracked transactions as timed out when no terminal status arrives", async ({ page }) => {
@@ -988,12 +893,17 @@ test("marks tracked transactions as timed out when no terminal status arrives", 
   });
 
   const apiState = await bootConsole(page, {
-    statusResponseFactory: () => ({
+    statusResponseFactory: ({ hash }) => ({
       ok: true,
       upstream_status: 200,
-      status_kind: "Pending",
+      status_kind: "Queued",
+      status_scope: "global",
+      status_resolved_from: "queue",
       response_json: {
-        status: "Pending",
+        hash,
+        status: { kind: "Queued" },
+        scope: "global",
+        resolved_from: "queue",
       },
     }),
   });
@@ -1009,6 +919,7 @@ test("marks tracked transactions as timed out when no terminal status arrives", 
   await expect(page.locator("#transaction-history-list")).toContainText("Tracking timed out before a terminal transaction status was returned.");
   await expect(page.locator("#transaction-summary")).toContainText("Timed out: 1");
   await expect.poll(() => apiState.statusLookups.length).toBeGreaterThan(0);
+  expect(apiState.statusLookups.every((lookup) => lookup.scope === "global")).toBe(true);
 
   const trackedStatuses = await readLocalStorageJson(page, TRANSACTION_STATUSES_KEY);
   expect(trackedStatuses[CALL_TX_HASH].statusKind).toBe("TimedOut");

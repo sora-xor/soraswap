@@ -3,325 +3,427 @@
 // xor#universal.
 
 seiyaku N3xHub {
-  state int HubInitialized;
-  state AccountId HubOwner;
-  state AssetDefinitionId UsdtAsset;
-  state AssetDefinitionId UsdcAsset;
-  state AssetDefinitionId KusdAsset;
-  state AssetDefinitionId N3xAsset;
-  state AccountId VaultAccount;
-  state int BasketUsdt;
-  state int BasketUsdc;
-  state int BasketKusd;
-  state int TotalN3x;
-  state int MintFeeBps;
-  state int RedeemFeeBps;
-  state int MintFeesAccrued;
-  state int RedeemFeesAccrued;
-  state int FeeReserveUsdt;
-  state int FeeReserveUsdc;
-  state int FeeReserveKusd;
-  state int TargetUsdtBps;
-  state int TargetUsdcBps;
-  state int TargetKusdBps;
+    permission AssetOps;
 
-  fn validate_fee_bps(fee_bps: int) {
-    assert(fee_bps >= 0, "invalid fee");
-    assert(fee_bps < 10_000, "invalid fee");
-  }
-
-  fn validate_targets(usdt_bps: int, usdc_bps: int, kusd_bps: int) {
-    assert(usdt_bps >= 0, "invalid usdt target");
-    assert(usdc_bps >= 0, "invalid usdc target");
-    assert(kusd_bps >= 0, "invalid kusd target");
-    assert(usdt_bps + usdc_bps + kusd_bps == 10_000, "invalid target sum");
-  }
-
-  fn fee_amount(amount: int, fee_bps: int) -> int {
-    return (amount * fee_bps) / 10_000;
-  }
-
-  fn assert_initialized_impl() {
-    assert(HubInitialized == 1, "hub not initialized");
-  }
-
-  fn assert_owner() {
-    assert(HubOwner == authority(), "hub owner mismatch");
-  }
-
-  fn init_owner() -> AccountId {
-    return authority();
-  }
-
-  fn quote_mint_impl(usdt_in: int, usdc_in: int, kusd_in: int) -> int {
-    assert(usdt_in >= 0, "negative usdt_in");
-    assert(usdc_in >= 0, "negative usdc_in");
-    assert(kusd_in >= 0, "negative kusd_in");
-    let gross = usdt_in + usdc_in + kusd_in;
-    let usdt_fee = fee_amount(usdt_in, MintFeeBps);
-    let usdc_fee = fee_amount(usdc_in, MintFeeBps);
-    let kusd_fee = fee_amount(kusd_in, MintFeeBps);
-    return gross - usdt_fee - usdc_fee - kusd_fee;
-  }
-
-  fn quote_redeem_impl(n3x_amount: int) -> int {
-    assert_initialized_impl();
-    let total = TotalN3x;
-    assert(total > 0, "empty hub");
-    assert(n3x_amount > 0, "invalid n3x_amount");
-    assert(n3x_amount <= total, "insufficient supply");
-    let gross_usdt = (BasketUsdt * n3x_amount) / total;
-    let gross_usdc = (BasketUsdc * n3x_amount) / total;
-    let gross_kusd = (BasketKusd * n3x_amount) / total;
-    let usdt_out = gross_usdt - fee_amount(gross_usdt, RedeemFeeBps);
-    let usdc_out = gross_usdc - fee_amount(gross_usdc, RedeemFeeBps);
-    let kusd_out = gross_kusd - fee_amount(gross_kusd, RedeemFeeBps);
-    return usdt_out + usdc_out + kusd_out;
-  }
-
-  kotoage fn main() -> int {
-    if HubInitialized == 1 {
-      return TotalN3x;
-    }
-    return 0;
-  }
-
-  kotoage fn init_hub(usdt_asset: AssetDefinitionId,
-                      usdc_asset: AssetDefinitionId,
-                      kusd_asset: AssetDefinitionId,
-                      n3x_asset: AssetDefinitionId,
-                      vault_account: AccountId,
-                      target_usdt_bps: int,
-                      target_usdc_bps: int,
-                      target_kusd_bps: int,
-                      mint_fee_bps: int,
-                      redeem_fee_bps: int) {
-    assert(HubInitialized == 0, "hub initialized");
-    validate_targets(target_usdt_bps, target_usdc_bps, target_kusd_bps);
-    validate_fee_bps(mint_fee_bps);
-    validate_fee_bps(redeem_fee_bps);
-
-    HubOwner = init_owner();
-    UsdtAsset = usdt_asset;
-    UsdcAsset = usdc_asset;
-    KusdAsset = kusd_asset;
-    N3xAsset = n3x_asset;
-    VaultAccount = vault_account;
-    BasketUsdt = 0;
-    BasketUsdc = 0;
-    BasketKusd = 0;
-    TotalN3x = 0;
-    MintFeeBps = mint_fee_bps;
-    RedeemFeeBps = redeem_fee_bps;
-    MintFeesAccrued = 0;
-    RedeemFeesAccrued = 0;
-    FeeReserveUsdt = 0;
-    FeeReserveUsdc = 0;
-    FeeReserveKusd = 0;
-    TargetUsdtBps = target_usdt_bps;
-    TargetUsdcBps = target_usdc_bps;
-    TargetKusdBps = target_kusd_bps;
-    HubInitialized = 1;
-  }
-
-  view fn quote_mint(usdt_in: int, usdc_in: int, kusd_in: int) -> int {
-    return quote_mint_impl(usdt_in, usdc_in, kusd_in);
-  }
-
-  view fn quote_redeem(n3x_amount: int) -> int {
-    return quote_redeem_impl(n3x_amount);
-  }
-
-  view fn assert_initialized() -> int {
-    assert_initialized_impl();
-    return TotalN3x;
-  }
-
-  view fn hub_config() -> (AssetDefinitionId, AssetDefinitionId, AssetDefinitionId, AssetDefinitionId, AccountId, int, int, int, int, int) {
-    assert_initialized_impl();
-    return (
-      UsdtAsset,
-      UsdcAsset,
-      KusdAsset,
-      N3xAsset,
-      VaultAccount,
-      MintFeeBps,
-      RedeemFeeBps,
-      TargetUsdtBps,
-      TargetUsdcBps,
-      TargetKusdBps
-    );
-  }
-
-  kotoage fn bind_vault_account(vault_account: AccountId) {
-    assert_initialized_impl();
-    assert_owner();
-    VaultAccount = vault_account;
-  }
-
-  kotoage fn repair_zero_supply_state(vault_account: AccountId) {
-    assert_initialized_impl();
-    assert_owner();
-    assert(TotalN3x == 0, "hub still has live supply");
-    VaultAccount = vault_account;
-    BasketUsdt = 0;
-    BasketUsdc = 0;
-    BasketKusd = 0;
-    MintFeesAccrued = 0;
-    RedeemFeesAccrued = 0;
-    FeeReserveUsdt = 0;
-    FeeReserveUsdc = 0;
-    FeeReserveKusd = 0;
-  }
-
-  view fn mirror_state() -> (int, int, int, int, int, int, int, int, int, int, int, int) {
-    assert_initialized_impl();
-    return (
-      HubInitialized,
-      BasketUsdt,
-      BasketUsdc,
-      BasketKusd,
-      TotalN3x,
-      MintFeeBps,
-      RedeemFeeBps,
-      MintFeesAccrued,
-      RedeemFeesAccrued,
-      TargetUsdtBps,
-      TargetUsdcBps,
-      TargetKusdBps
-    );
-  }
-
-  view fn fee_reserve_state() -> (int, int, int, int, int) {
-    assert_initialized_impl();
-    return (
-      FeeReserveUsdt,
-      FeeReserveUsdc,
-      FeeReserveKusd,
-      MintFeesAccrued,
-      RedeemFeesAccrued
-    );
-  }
-
-  kotoage fn deposit_and_mint(usdt_in: int,
-                              usdc_in: int,
-                              kusd_in: int) -> int permission(AssetOps) {
-    assert_initialized_impl();
-    let user = authority();
-    let gross = usdt_in + usdc_in + kusd_in;
-    let minted = quote_mint_impl(usdt_in, usdc_in, kusd_in);
-    let usdt_fee = fee_amount(usdt_in, MintFeeBps);
-    let usdc_fee = fee_amount(usdc_in, MintFeeBps);
-    let kusd_fee = fee_amount(kusd_in, MintFeeBps);
-    let fee = usdt_fee + usdc_fee + kusd_fee;
-    let net_usdt = usdt_in - usdt_fee;
-    let net_usdc = usdc_in - usdc_fee;
-    let net_kusd = kusd_in - kusd_fee;
-    assert(minted > 0, "zero mint");
-
-    if usdt_in > 0 {
-      if user != VaultAccount {
-        transfer_asset(user, VaultAccount, UsdtAsset, usdt_in);
-      }
-    }
-    if usdc_in > 0 {
-      if user != VaultAccount {
-        transfer_asset(user, VaultAccount, UsdcAsset, usdc_in);
-      }
-    }
-    if kusd_in > 0 {
-      if user != VaultAccount {
-        transfer_asset(user, VaultAccount, KusdAsset, kusd_in);
-      }
-    }
-    mint_asset(user, N3xAsset, minted);
-
-    BasketUsdt = BasketUsdt + net_usdt;
-    BasketUsdc = BasketUsdc + net_usdc;
-    BasketKusd = BasketKusd + net_kusd;
-    FeeReserveUsdt = FeeReserveUsdt + usdt_fee;
-    FeeReserveUsdc = FeeReserveUsdc + usdc_fee;
-    FeeReserveKusd = FeeReserveKusd + kusd_fee;
-    TotalN3x = TotalN3x + minted;
-    MintFeesAccrued = MintFeesAccrued + fee;
-    return minted;
-  }
-
-  kotoage fn burn_and_redeem(n3x_amount: int) -> int permission(AssetOps) {
-    assert_initialized_impl();
-    let user = authority();
-    let total = TotalN3x;
-    assert(total > 0, "empty hub");
-    assert(n3x_amount > 0, "invalid n3x_amount");
-    assert(n3x_amount <= total, "insufficient supply");
-
-    let gross_usdt = (BasketUsdt * n3x_amount) / total;
-    let gross_usdc = (BasketUsdc * n3x_amount) / total;
-    let gross_kusd = (BasketKusd * n3x_amount) / total;
-    let usdt_fee = fee_amount(gross_usdt, RedeemFeeBps);
-    let usdc_fee = fee_amount(gross_usdc, RedeemFeeBps);
-    let kusd_fee = fee_amount(gross_kusd, RedeemFeeBps);
-    let usdt_out = gross_usdt - usdt_fee;
-    let usdc_out = gross_usdc - usdc_fee;
-    let kusd_out = gross_kusd - kusd_fee;
-    let redeemed = usdt_out + usdc_out + kusd_out;
-    assert(redeemed > 0, "zero redemption");
-
-    burn_asset(user, N3xAsset, n3x_amount);
-    if usdt_out > 0 {
-      if VaultAccount != user {
-        transfer_asset(VaultAccount, user, UsdtAsset, usdt_out);
-      }
-    }
-    if usdc_out > 0 {
-      if VaultAccount != user {
-        transfer_asset(VaultAccount, user, UsdcAsset, usdc_out);
-      }
-    }
-    if kusd_out > 0 {
-      if VaultAccount != user {
-        transfer_asset(VaultAccount, user, KusdAsset, kusd_out);
-      }
+    error enum N3xHubError {
+        AssetDefinitionMissing = 1,
+        InvalidAssetPrecision = 2,
+        EmptyHub = 1141175724,
+        HubInitialized = 2935749696,
+        HubNotInitialized = 621750500,
+        HubOwnerMismatch = 1277682305,
+        InsufficientSupply = 161969588,
+        InvalidFee = 2782992421,
+        InvalidKusdTarget = 3388377488,
+        InvalidN3xAmount = 293191821,
+        InvalidTargetSum = 3148869386,
+        InvalidUsdcTarget = 1027685671,
+        InvalidUsdtTarget = 765996556,
+        NegativeKusdIn = 2227533790,
+        NegativeUsdcIn = 377637138,
+        NegativeUsdtIn = 1700176276,
+        NoFees = 1414078325,
+        ZeroMint = 2904226724,
+        ZeroRedemption = 151701980,
     }
 
-    BasketUsdt = BasketUsdt - gross_usdt;
-    BasketUsdc = BasketUsdc - gross_usdc;
-    BasketKusd = BasketKusd - gross_kusd;
-    FeeReserveUsdt = FeeReserveUsdt + usdt_fee;
-    FeeReserveUsdc = FeeReserveUsdc + usdc_fee;
-    FeeReserveKusd = FeeReserveKusd + kusd_fee;
-    RedeemFeesAccrued = RedeemFeesAccrued + usdt_fee + usdc_fee + kusd_fee;
-    TotalN3x = total - n3x_amount;
-    return redeemed;
-  }
+    state int HubInitialized;
+    state AccountId HubOwner;
+    state AssetDefinitionId UsdtAsset;
+    state AssetDefinitionId UsdcAsset;
+    state AssetDefinitionId KusdAsset;
+    state AssetDefinitionId N3xAsset;
+    state AccountId VaultAccount;
+    state quantity BasketUsdt;
+    state quantity BasketUsdc;
+    state quantity BasketKusd;
+    state quantity TotalN3x;
+    state int MintFeeBps;
+    state int RedeemFeeBps;
+    state quantity MintFeesAccrued;
+    state quantity RedeemFeesAccrued;
+    state quantity FeeReserveUsdt;
+    state quantity FeeReserveUsdc;
+    state quantity FeeReserveKusd;
+    state int TargetUsdtBps;
+    state int TargetUsdcBps;
+    state int TargetKusdBps;
 
-  kotoage fn claim_fees(recipient: AccountId) -> int permission(AssetOps) {
-    assert_initialized_impl();
-    assert_owner();
-    let usdt_amount = FeeReserveUsdt;
-    let usdc_amount = FeeReserveUsdc;
-    let kusd_amount = FeeReserveKusd;
-    let total_claimed = usdt_amount + usdc_amount + kusd_amount;
-    assert(total_claimed > 0, "no fees");
+    fn validate_fee_bps(int fee_bps) {
+        require(fee_bps >= 0, N3xHubError::InvalidFee);
+        require(fee_bps < 10_000, N3xHubError::InvalidFee);
+    }
 
-    FeeReserveUsdt = 0;
-    FeeReserveUsdc = 0;
-    FeeReserveKusd = 0;
-    if usdt_amount > 0 {
-      if VaultAccount != recipient {
-        transfer_asset(VaultAccount, recipient, UsdtAsset, usdt_amount);
-      }
+    fn validate_targets(int usdt_bps, int usdc_bps, int kusd_bps) {
+        require(usdt_bps >= 0, N3xHubError::InvalidUsdtTarget);
+        require(usdc_bps >= 0, N3xHubError::InvalidUsdcTarget);
+        require(kusd_bps >= 0, N3xHubError::InvalidKusdTarget);
+        require(usdt_bps + usdc_bps + kusd_bps == 10_000, N3xHubError::InvalidTargetSum);
     }
-    if usdc_amount > 0 {
-      if VaultAccount != recipient {
-        transfer_asset(VaultAccount, recipient, UsdcAsset, usdc_amount);
-      }
+
+    fn asset_scale(AssetDefinitionId _ asset) -> int {
+        let definition = ledger::query::asset_definition(asset).expect(N3xHubError::AssetDefinitionMissing);
+        return definition.numeric_scale.unwrap_or(28);
     }
-    if kusd_amount > 0 {
-      if VaultAccount != recipient {
-        transfer_asset(VaultAccount, recipient, KusdAsset, kusd_amount);
-      }
+
+    fn floor_at_scale(quantity _ amount, int _ scale) -> quantity {
+        return amount.div_round(divisor: 1.0, scale: scale, mode: Rounding::floor);
     }
-    return total_claimed;
-  }
+
+    fn fee_amount(quantity _ amount, int _ fee_bps, int _ scale) -> quantity {
+        return amount.mul_div_round(
+            multiplier: decimal::from_int(value: fee_bps), divisor: 10_000,
+            scale: scale, mode: Rounding::floor,
+        );
+    }
+
+    fn deposit_fee(quantity _ amount, AssetDefinitionId _ asset) -> quantity {
+        let scale = asset_scale(asset);
+        require(floor_at_scale(amount, scale) == amount, N3xHubError::InvalidAssetPrecision);
+        return fee_amount(amount, MintFeeBps, scale);
+    }
+
+    fn assert_initialized_impl() {
+        require(HubInitialized == 1, N3xHubError::HubNotInitialized);
+    }
+
+    fn assert_owner() {
+        require(HubOwner == context::authority(), N3xHubError::HubOwnerMismatch);
+    }
+
+    fn init_owner() -> AccountId {
+        return context::authority();
+    }
+
+    fn mint_terms(quantity _ usdt_in, quantity _ usdc_in, quantity _ kusd_in) -> (quantity, quantity, quantity, quantity) {
+        assert_initialized_impl();
+        require(usdt_in >= 0, N3xHubError::NegativeUsdtIn);
+        require(usdc_in >= 0, N3xHubError::NegativeUsdcIn);
+        require(kusd_in >= 0, N3xHubError::NegativeKusdIn);
+        let usdt_fee = deposit_fee(usdt_in, UsdtAsset);
+        let usdc_fee = deposit_fee(usdc_in, UsdcAsset);
+        let kusd_fee = deposit_fee(kusd_in, KusdAsset);
+        let net = (usdt_in - usdt_fee) + (usdc_in - usdc_fee) + (kusd_in - kusd_fee);
+        return (floor_at_scale(net, asset_scale(N3xAsset)), usdt_fee, usdc_fee, kusd_fee);
+    }
+
+    fn redemption_leg(quantity _ basket, quantity _ burned, quantity _ supply, int _ scale, int _ fee_bps) -> (quantity, quantity) {
+        let gross = basket.mul_div_round(
+            multiplier: decimal::from_quantity(value: burned), divisor: decimal::from_quantity(value: supply),
+            scale: scale, mode: Rounding::floor,
+        );
+        let fee = fee_amount(gross, fee_bps, scale);
+        return (gross - fee, fee);
+    }
+
+    fn redemption_terms(quantity _ n3x_amount) -> (quantity, quantity, quantity, quantity, quantity, quantity) {
+        assert_initialized_impl();
+        let total = TotalN3x;
+        require(total > 0, N3xHubError::EmptyHub);
+        require(n3x_amount > 0, N3xHubError::InvalidN3xAmount);
+        require(n3x_amount <= total, N3xHubError::InsufficientSupply);
+        require(floor_at_scale(n3x_amount, asset_scale(N3xAsset)) == n3x_amount, N3xHubError::InvalidAssetPrecision);
+        let usdt = redemption_leg(BasketUsdt, n3x_amount, total, asset_scale(UsdtAsset), RedeemFeeBps);
+        let usdc = redemption_leg(BasketUsdc, n3x_amount, total, asset_scale(UsdcAsset), RedeemFeeBps);
+        let kusd = redemption_leg(BasketKusd, n3x_amount, total, asset_scale(KusdAsset), RedeemFeeBps);
+        return (usdt.0, usdc.0, kusd.0, usdt.1, usdc.1, kusd.1);
+    }
+
+    view fn main() authorize(anyone) -> quantity {
+        if HubInitialized == 1 {
+            return TotalN3x;
+        }
+        return 0;
+    }
+
+    hajimari(
+        AssetDefinitionId usdt_asset,
+        AssetDefinitionId usdc_asset,
+        AssetDefinitionId kusd_asset,
+        AssetDefinitionId n3x_asset,
+        AccountId vault_account,
+        int target_usdt_bps,
+        int target_usdc_bps,
+        int target_kusd_bps,
+        int mint_fee_bps,
+        int redeem_fee_bps,
+    ) {
+        validate_targets(
+            usdt_bps: target_usdt_bps,
+            usdc_bps: target_usdc_bps,
+            kusd_bps: target_kusd_bps,
+        );
+        validate_fee_bps(mint_fee_bps);
+        validate_fee_bps(redeem_fee_bps);
+
+        HubOwner = init_owner();
+        UsdtAsset = usdt_asset;
+        UsdcAsset = usdc_asset;
+        KusdAsset = kusd_asset;
+        N3xAsset = n3x_asset;
+        VaultAccount = vault_account;
+        BasketUsdt = 0;
+        BasketUsdc = 0;
+        BasketKusd = 0;
+        TotalN3x = 0;
+        MintFeeBps = mint_fee_bps;
+        RedeemFeeBps = redeem_fee_bps;
+        MintFeesAccrued = 0;
+        RedeemFeesAccrued = 0;
+        FeeReserveUsdt = 0;
+        FeeReserveUsdc = 0;
+        FeeReserveKusd = 0;
+        TargetUsdtBps = target_usdt_bps;
+        TargetUsdcBps = target_usdc_bps;
+        TargetKusdBps = target_kusd_bps;
+        HubInitialized = 1;
+    }
+
+    view fn quote_mint(
+        quantity usdt_in,
+        quantity usdc_in,
+        quantity kusd_in,
+    ) authorize(anyone) -> quantity {
+        let terms = mint_terms(usdt_in, usdc_in, kusd_in);
+        return terms.0;
+    }
+
+    view fn quote_redeem(quantity n3x_amount) authorize(anyone) -> quantity {
+        let terms = redemption_terms(n3x_amount);
+        return terms.0 + terms.1 + terms.2;
+    }
+
+    view fn assert_initialized() authorize(anyone) -> quantity {
+        assert_initialized_impl();
+        return TotalN3x;
+    }
+
+    view fn hub_config() authorize(anyone) -> (
+        AssetDefinitionId,
+        AssetDefinitionId,
+        AssetDefinitionId,
+        AssetDefinitionId,
+        AccountId,
+        int,
+        int,
+        int,
+        int,
+        int
+    ) {
+        assert_initialized_impl();
+        return (
+            UsdtAsset,
+            UsdcAsset,
+            KusdAsset,
+            N3xAsset,
+            VaultAccount,
+            MintFeeBps,
+            RedeemFeeBps,
+            TargetUsdtBps,
+            TargetUsdcBps,
+            TargetKusdBps
+        );
+    }
+
+    view fn mirror_state() authorize(anyone) -> (
+        int,
+        quantity,
+        quantity,
+        quantity,
+        quantity,
+        int,
+        int,
+        quantity,
+        quantity,
+        int,
+        int,
+        int
+    ) {
+        assert_initialized_impl();
+        return (
+            HubInitialized,
+            BasketUsdt,
+            BasketUsdc,
+            BasketKusd,
+            TotalN3x,
+            MintFeeBps,
+            RedeemFeeBps,
+            MintFeesAccrued,
+            RedeemFeesAccrued,
+            TargetUsdtBps,
+            TargetUsdcBps,
+            TargetKusdBps
+        );
+    }
+
+    view fn fee_reserve_state() authorize(anyone) -> (
+        quantity,
+        quantity,
+        quantity,
+        quantity,
+        quantity
+    ) {
+        assert_initialized_impl();
+        return (FeeReserveUsdt, FeeReserveUsdc, FeeReserveKusd, MintFeesAccrued, RedeemFeesAccrued);
+    }
+
+    kotoage fn deposit_and_mint(
+        quantity usdt_in,
+        quantity usdc_in,
+        quantity kusd_in,
+    ) authorize(AssetOps) -> quantity {
+        let user = context::authority();
+        let terms = mint_terms(usdt_in, usdc_in, kusd_in);
+        let minted = terms.0;
+        let usdt_fee = terms.1;
+        let usdc_fee = terms.2;
+        let kusd_fee = terms.3;
+        let fee = usdt_fee + usdc_fee + kusd_fee;
+        let net_usdt = usdt_in - usdt_fee;
+        let net_usdc = usdc_in - usdc_fee;
+        let net_kusd = kusd_in - kusd_fee;
+        require(minted > 0, N3xHubError::ZeroMint);
+
+        if usdt_in > 0 {
+            if user != VaultAccount {
+                ledger::asset::transfer(
+                    source: user,
+                    destination: VaultAccount,
+                    asset_definition: UsdtAsset,
+                    amount: usdt_in,
+                );
+            }
+        }
+        if usdc_in > 0 {
+            if user != VaultAccount {
+                ledger::asset::transfer(
+                    source: user,
+                    destination: VaultAccount,
+                    asset_definition: UsdcAsset,
+                    amount: usdc_in,
+                );
+            }
+        }
+        if kusd_in > 0 {
+            if user != VaultAccount {
+                ledger::asset::transfer(
+                    source: user,
+                    destination: VaultAccount,
+                    asset_definition: KusdAsset,
+                    amount: kusd_in,
+                );
+            }
+        }
+        ledger::asset::mint(account: user, asset_definition: N3xAsset, amount: minted);
+
+        BasketUsdt = BasketUsdt + net_usdt;
+        BasketUsdc = BasketUsdc + net_usdc;
+        BasketKusd = BasketKusd + net_kusd;
+        FeeReserveUsdt = FeeReserveUsdt + usdt_fee;
+        FeeReserveUsdc = FeeReserveUsdc + usdc_fee;
+        FeeReserveKusd = FeeReserveKusd + kusd_fee;
+        TotalN3x = TotalN3x + minted;
+        MintFeesAccrued = MintFeesAccrued + fee;
+        return minted;
+    }
+
+    kotoage fn burn_and_redeem(quantity n3x_amount) authorize(AssetOps) -> quantity {
+        let user = context::authority();
+        let terms = redemption_terms(n3x_amount);
+        let usdt_out = terms.0;
+        let usdc_out = terms.1;
+        let kusd_out = terms.2;
+        let usdt_fee = terms.3;
+        let usdc_fee = terms.4;
+        let kusd_fee = terms.5;
+        let redeemed = usdt_out + usdc_out + kusd_out;
+        require(redeemed > 0, N3xHubError::ZeroRedemption);
+
+        ledger::asset::burn(account: user, asset_definition: N3xAsset, amount: n3x_amount);
+        if usdt_out > 0 {
+            if VaultAccount != user {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: user,
+                    asset_definition: UsdtAsset,
+                    amount: usdt_out,
+                );
+            }
+        }
+        if usdc_out > 0 {
+            if VaultAccount != user {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: user,
+                    asset_definition: UsdcAsset,
+                    amount: usdc_out,
+                );
+            }
+        }
+        if kusd_out > 0 {
+            if VaultAccount != user {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: user,
+                    asset_definition: KusdAsset,
+                    amount: kusd_out,
+                );
+            }
+        }
+
+        BasketUsdt = BasketUsdt - (usdt_out + usdt_fee);
+        BasketUsdc = BasketUsdc - (usdc_out + usdc_fee);
+        BasketKusd = BasketKusd - (kusd_out + kusd_fee);
+        FeeReserveUsdt = FeeReserveUsdt + usdt_fee;
+        FeeReserveUsdc = FeeReserveUsdc + usdc_fee;
+        FeeReserveKusd = FeeReserveKusd + kusd_fee;
+        RedeemFeesAccrued = RedeemFeesAccrued + usdt_fee + usdc_fee + kusd_fee;
+        TotalN3x = TotalN3x - n3x_amount;
+        return redeemed;
+    }
+
+    kotoage fn claim_fees(AccountId recipient) authorize(AssetOps) -> quantity {
+        assert_initialized_impl();
+        assert_owner();
+        let usdt_amount = FeeReserveUsdt;
+        let usdc_amount = FeeReserveUsdc;
+        let kusd_amount = FeeReserveKusd;
+        let total_claimed = usdt_amount + usdc_amount + kusd_amount;
+        require(total_claimed > 0, N3xHubError::NoFees);
+
+        FeeReserveUsdt = 0;
+        FeeReserveUsdc = 0;
+        FeeReserveKusd = 0;
+        if usdt_amount > 0 {
+            if VaultAccount != recipient {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: recipient,
+                    asset_definition: UsdtAsset,
+                    amount: usdt_amount,
+                );
+            }
+        }
+        if usdc_amount > 0 {
+            if VaultAccount != recipient {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: recipient,
+                    asset_definition: UsdcAsset,
+                    amount: usdc_amount,
+                );
+            }
+        }
+        if kusd_amount > 0 {
+            if VaultAccount != recipient {
+                ledger::asset::transfer(
+                    source: VaultAccount,
+                    destination: recipient,
+                    asset_definition: KusdAsset,
+                    amount: kusd_amount,
+                );
+            }
+        }
+        return total_claimed;
+    }
 }

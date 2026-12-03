@@ -1,0 +1,12 @@
+seiyaku NestedProbeCaller {
+  import seiyaku "callee.to" as Callee;
+  state bytes CalleeContract;
+
+  hajimari(bytes callee_contract) {
+    CalleeContract = callee_contract;
+  }
+
+  kotoage fn ping() authorize(anyone) -> int {
+    return Callee::at(address: CalleeContract).noop();
+  }
+}

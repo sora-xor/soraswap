@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soraswap.invalid/schema/production-monitoring-snapshot-v1.json",
+  "title": "SoraSwap production cutover monitoring snapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^hash:[0-9A-F]{64}#[0-9A-F]{4}$"},
+    "uint64": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "uint32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "consensusKey": {"type": "string", "pattern": "^ea0130[0-9A-F]{96}$"},
+    "beaconHorizon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch_length_blocks", "next_required_pulse_height", "active_session_id", "session_covers_next_pulse", "local_provider_ready"],
+      "properties": {
+        "epoch_length_blocks": {"$ref": "#/$defs/uint64"},
+        "next_required_pulse_height": {"oneOf": [{"$ref": "#/$defs/uint64"}, {"type": "null"}]},
+        "active_session_id": {
+          "oneOf": [{"type": "array", "minItems": 32, "maxItems": 32, "items": {"type": "integer", "minimum": 0, "maximum": 255}}, {"type": "null"}]
+        },
+        "session_covers_next_pulse": {"type": "boolean"},
+        "local_provider_ready": {"type": "boolean"}
+      }
+    },
+    "footprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["votes", "timeouts", "blocks", "exec_entries", "wants", "pending_apply", "sync_entries", "sync_bytes", "peers", "recent_headers", "configs", "cert_cache", "evidence_keys", "probe"],
+      "properties": {
+        "votes": {"$ref": "#/$defs/uint64"},
+        "timeouts": {"$ref": "#/$defs/uint64"},
+        "blocks": {"$ref": "#/$defs/uint64"},
+        "exec_entries": {"$ref": "#/$defs/uint64"},
+        "wants": {"$ref": "#/$defs/uint64"},
+        "pending_apply": {"$ref": "#/$defs/uint64"},
+        "sync_entries": {"$ref": "#/$defs/uint64"},
+        "sync_bytes": {"$ref": "#/$defs/uint64"},
+        "peers": {"$ref": "#/$defs/uint64"},
+        "recent_headers": {"$ref": "#/$defs/uint64"},
+        "configs": {"$ref": "#/$defs/uint64"},
+        "cert_cache": {"$ref": "#/$defs/uint64"},
+        "evidence_keys": {"$ref": "#/$defs/uint64"},
+        "probe": {"$ref": "#/$defs/uint64"}
+      }
+    },
+    "sumeragiStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "config_fingerprint", "beacon_horizon", "instance", "height", "view", "stage", "leader", "proxy_tail", "high_qc_view", "level", "start_level", "t_retx_ms", "committed_height", "applied_height", "awaiting", "signer", "unanchored", "abstaining", "halted", "footprint"],
+      "properties": {
+        "protocol_version": {"const": 1},
+        "config_fingerprint": {"$ref": "#/$defs/hash"},
+        "beacon_horizon": {"oneOf": [{"$ref": "#/$defs/beaconHorizon"}, {"type": "null"}]},
+        "instance": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "height": {"$ref": "#/$defs/uint64"},
+        "view": {"$ref": "#/$defs/uint64"},
+        "stage": {"type": "integer", "minimum": 0, "maximum": 2},
+        "leader": {"oneOf": [{"$ref": "#/$defs/consensusKey"}, {"type": "null"}]},
+        "proxy_tail": {"oneOf": [{"$ref": "#/$defs/consensusKey"}, {"type": "null"}]},
+        "high_qc_view": {"oneOf": [{"$ref": "#/$defs/uint64"}, {"type": "null"}]},
+        "level": {"$ref": "#/$defs/uint32"},
+        "start_level": {"$ref": "#/$defs/uint32"},
+        "t_retx_ms": {"$ref": "#/$defs/uint64"},
+        "committed_height": {"$ref": "#/$defs/uint64"},
+        "applied_height": {"$ref": "#/$defs/uint64"},
+        "awaiting": {"type": "boolean"},
+        "signer": {"$ref": "#/$defs/consensusKey"},
+        "unanchored": {"type": "boolean"},
+        "abstaining": {"type": "boolean"},
+        "halted": {"type": "null"},
+        "footprint": {"$ref": "#/$defs/footprint"}
+      }
+    }
+  },
+  "required": ["schema", "sampled_at", "sequence", "bindings", "validator_set_sha256", "validators", "api_failures", "oracles", "balances", "readonly_routes", "shared_derivatives_regression"],
+  "properties": {
+    "schema": {"const": "soraswap-production-monitoring-snapshot/v1"},
+    "sampled_at": {"type": "string", "format": "date-time"},
+    "sequence": {"type": "integer", "minimum": 0},
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chain_fingerprint", "soraswap_git_sha", "soraswap_tree_sha", "soraswap_source_sha256", "iroha_state_sha256", "approval_id", "approval_sha256", "deploy_generated_at", "deploy_sha256", "contracts_generated_at", "contracts_sha256"],
+      "properties": {
+        "chain_fingerprint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["torii_url", "chain", "block_1_hash"],
+          "properties": {
+            "torii_url": {"type": "string", "pattern": "^https://"},
+            "chain": {"type": "string", "minLength": 12},
+            "block_1_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        },
+        "soraswap_git_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "soraswap_tree_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "soraswap_source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "iroha_state_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "approval_id": {"type": "string", "minLength": 16},
+        "approval_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "deploy_generated_at": {"type": "string", "minLength": 16},
+        "deploy_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "contracts_generated_at": {"type": "string", "minLength": 16},
+        "contracts_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "validator_set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "validators": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status_block_height", "committed_block_hash", "status_wire_schema_hash", "finality_age_ms", "status_queue_size", "status_queue_queued", "status_queue_inflight", "sumeragi", "api_failures"],
+        "properties": {
+          "id": {"$ref": "#/$defs/consensusKey"},
+          "committed_block_hash": {"$ref": "#/$defs/hash"},
+          "status_wire_schema_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "status_block_height": {"type": "integer", "minimum": 1},
+          "finality_age_ms": {"type": "integer", "minimum": 0},
+          "status_queue_size": {"type": "integer", "minimum": 0},
+          "status_queue_queued": {"type": "integer", "minimum": 0},
+          "status_queue_inflight": {"type": "integer", "minimum": 0},
+          "sumeragi": {"$ref": "#/$defs/sumeragiStatus"},
+          "api_failures": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "api_failures": {"type": "integer", "minimum": 0},
+    "oracles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["watch_sha256", "feeds"],
+      "properties": {
+        "watch_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "feeds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "age_seconds"],
+            "properties": {
+              "id": {"type": "string", "minLength": 3},
+              "age_seconds": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      }
+    },
+    "balances": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["watch_sha256", "entries"],
+      "properties": {
+        "watch_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "amount"],
+            "properties": {
+              "id": {"type": "string", "minLength": 3},
+              "kind": {"enum": ["signer_fee", "watched"]},
+              "amount": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
+            }
+          }
+        }
+      }
+    },
+    "readonly_routes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["set_sha256", "ok", "failure_count"],
+      "properties": {
+        "set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "ok": {"const": true},
+        "failure_count": {"const": 0}
+      }
+    },
+    "shared_derivatives_regression": {"type": "boolean"}
+  }
+}

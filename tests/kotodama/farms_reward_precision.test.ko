@@ -1,0 +1,14 @@
+module FarmRewardPrecision {
+    koto_test { target: "../../contracts/farms/farm.ko" }
+
+    #[test]
+    fn subunit_accrual_accumulates_until_claimable() {
+        let first = position_reward(3, 500_000_000);
+        test::assert(first == 1.5);
+        let paid = claimable_reward(first, 0);
+        test::assert(paid == 1);
+        test::assert(claimable_reward(first - paid + position_reward(1, 500_000_000), 0) == 1);
+        test::assert(claimable_reward(first, 2) == 1.50);
+        test::assert(position_reward(0.0000000000000000000000000001, 999_999_999) == 0);
+    }
+}

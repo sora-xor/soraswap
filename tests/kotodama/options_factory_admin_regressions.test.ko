@@ -1,0 +1,182 @@
+module OptionsFactoryAdminRegressions {
+    koto_test { target: "../../contracts/options/factory.ko" }
+
+    fixture options_factory_actors {
+        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        actor("oracle", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        grant_seiyaku_permission("oracle", "AssetOps");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+    }
+
+    fn seed_options_factory(AccountId owner) {
+        OptFactoryInitialized = 1;
+        OptFactoryOwner = owner;
+        OptFactoryOracleStaleSlots = 4;
+        OptFactorySeriesKind[1] = 1;
+    }
+
+    #[test(fixture = "options_factory_actors")]
+    fn factory_oracle_stale_slots_are_owner_configured() {
+        let owner = test::actor_account("owner");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                stale_slots: 4,
+            },
+        );
+        seed_options_factory(owner);
+
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 8 },
+        );
+
+        test::assert(OptFactoryOracleStaleSlots == 8);
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: -1 },
+        );
+    }
+
+    #[test(fixture = "options_factory_actors")]
+    fn utilisation_guard_rejects_impossible_bps_thresholds() {
+        let owner = test::actor_account("owner");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                stale_slots: 4,
+            },
+        );
+        seed_options_factory(owner);
+
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_utilisation_guard",
+            arguments: {
+                series_id: 1,
+                bump_activate_bps: 10001,
+                bump_deactivate_bps: 6000,
+                pause_threshold_bps: 9500,
+                bump_percent_bps: 1500,
+            },
+        );
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_utilisation_guard",
+            arguments: {
+                series_id: 1,
+                bump_activate_bps: 8000,
+                bump_deactivate_bps: 10001,
+                pause_threshold_bps: 9500,
+                bump_percent_bps: 1500,
+            },
+        );
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_utilisation_guard",
+            arguments: {
+                series_id: 1,
+                bump_activate_bps: 8000,
+                bump_deactivate_bps: 6000,
+                pause_threshold_bps: 10001,
+                bump_percent_bps: 1500,
+            },
+        );
+    }
+
+    #[test(fixture = "options_factory_actors")]
+    fn series_terms_expose_factory_owned_expiry_and_strike() {
+        let owner = test::actor_account("owner");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                stale_slots: 4,
+            },
+        );
+        seed_options_factory(owner);
+        OptFactorySeriesExpirySlot[1] = 42;
+        OptFactorySeriesStrikeBps[1] = 10_500;
+
+        let terms = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "series_terms",
+            arguments: { series_id: 1 },
+        );
+
+        test::assert(terms.0 == 42);
+        test::assert(terms.1 == 10_500);
+    }
+
+    #[test(fixture = "options_factory_actors")]
+    fn oracle_publication_and_owner_exercise_are_separate_authorities() {
+        let owner = test::actor_account("owner");
+        let oracle = test::actor_account("oracle");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                stale_slots: 4,
+            },
+        );
+        seed_options_factory(owner);
+        OptFactoryOracleAuthority = oracle;
+        OptFactoryPositionOwner[7] = owner;
+        OptFactoryPositionKind[7] = 1;
+        OptFactoryPositionStatus[7] = 1;
+
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "publish_shout_mark",
+            arguments: {
+                position_id: 7,
+                mark_price_bps: 10500,
+                oracle_slot: 0,
+                attestation_hash: 1,
+            },
+        );
+        test::expect_any_reject_as(
+            actor: "oracle",
+            kotoage: "exercise_shout_position",
+            arguments: { position_id: 7 },
+        );
+    }
+}

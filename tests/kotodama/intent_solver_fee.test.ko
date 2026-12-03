@@ -1,0 +1,10 @@
+module IntentFeeRegressions {
+    koto_test { target: "../../contracts/intents/settlement_router.ko" }
+
+    #[test]
+    fn fees_fit_the_escrowed_input_asset() {
+        test::assert(solver_fee(10, 30, 9) == 0.03);
+        test::assert(solver_fee(10, 30, 0) == 0);
+        test::assert(solver_fee(10.25, 30, 2) == 0.03);
+    }
+}

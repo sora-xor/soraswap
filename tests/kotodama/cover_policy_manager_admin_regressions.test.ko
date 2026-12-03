@@ -1,0 +1,95 @@
+module CoverPolicyManagerAdminRegressions {
+    koto_test { target: "../../contracts/cover/policy_manager.ko" }
+
+    fixture cover_manager_actors {
+        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+    }
+
+    fn seed_cover_manager(AccountId owner) {
+        CoverInitialized = 1;
+        CoverOwner = owner;
+        CoverOracleStaleSlots = 4;
+        CoverAutomationBacklogCap = 3;
+        CoverNextPolicyId = 2;
+    }
+
+    #[test(fixture = "cover_manager_actors")]
+    fn cover_oracle_stale_slots_are_owner_configured() {
+        let owner = test::actor_account("owner");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                cover_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                default_required_observations: 1,
+                oracle_stale_slots: 4,
+            },
+        );
+        seed_cover_manager(owner);
+
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 120 },
+        );
+
+        test::assert(CoverOracleStaleSlots == 120);
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: -1 },
+        );
+    }
+
+    #[test(fixture = "cover_manager_actors")]
+    fn cover_heartbeat_updates_local_safety_state() {
+        let owner = test::actor_account("owner");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                cover_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                oracle_authority: AccountId::parse(
+                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+                ),
+                default_required_observations: 1,
+                oracle_stale_slots: 4,
+            },
+        );
+        seed_cover_manager(owner);
+
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "heartbeat",
+            arguments: {
+                current_backlog: 2,
+                safe_mode: 1,
+            },
+        );
+
+        test::assert(CoverAutomationBacklog == 2);
+        test::assert(CoverAutomationSafeMode == 1);
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "heartbeat",
+            arguments: {
+                current_backlog: 4,
+                safe_mode: 0,
+            },
+        );
+    }
+}

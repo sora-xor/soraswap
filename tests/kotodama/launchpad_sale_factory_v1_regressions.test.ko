@@ -1,0 +1,420 @@
+module LaunchpadSaleFactoryV1Regressions {
+    koto_test { target: "../../contracts/launchpad/sale_factory.ko" }
+
+    fixture sale_factory_actors {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("guardian", "AssetOps");
+        caller("owner");
+        grant_permission("owner", "read_assets:seiyaku_subject");
+        register_domain(DomainId::parse("launchpad-tokens.universal"));
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn lifecycle_derives_custody_and_starts_withdrawal_only() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::assert(FactoryInitialized == 1);
+        test::assert(FactoryOwner == test::actor_account("owner"));
+        test::assert(FactoryGuardian == test::actor_account("guardian"));
+        test::assert(FactoryAccount != FactoryOwner);
+        test::assert(FactoryAccount != FactoryGuardian);
+        test::assert(FactoryWithdrawalOnly == 1);
+        test::assert(NextSaleIndex == 1);
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn owner_cannot_also_be_the_guardian() {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            },
+            expected: SaleFactoryError::InvalidAuthoritySeparation,
+        );
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn guardian_can_close_but_only_owner_can_open_forward_operation() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "exit_withdrawal_only",
+            arguments: {},
+            expected: SaleFactoryError::OwnerMismatch,
+        );
+        test::assert(FactoryWithdrawalOnly == 1);
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn seed_plan_accepts_only_per_sale_quantity2_amounts() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("first_sale"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("first_sale"),
+                payment_amount: 3,
+                sale_amount: 4,
+            },
+        );
+        let sale = Name::parse("first_sale");
+        test::assert(SeedPaymentAmount.get(sale).unwrap_or(zero_quantity()) == 3);
+        test::assert(SeedSaleAmount.get(sale).unwrap_or(zero_quantity()) == 4);
+        test::assert(SeedActivationShares.get(sale).unwrap_or(zero_quantity()) == zero_quantity());
+        // Unknown seed parameters are rejected by the compiler's closed argument schema.
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_sale_backs_both_inventories_and_only_releases_surplus() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        ledger::domain::transfer(
+            source: test::actor_account("owner"),
+            domain: DomainId::parse("launchpad-tokens.universal"),
+            destination: FactoryAccount,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        let sale = Name::parse("token_sale");
+        let asset = AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        test::assert(SaleTokenCreated.get(sale).unwrap_or(0) == 1);
+        test::assert(SaleTokenInitialSupply.get(sale).unwrap_or(zero_quantity()) == 150);
+        test::assert(ClaimInventory.get(sale).unwrap_or(zero_quantity()) == 100);
+        test::assert(SeedInventory.get(sale).unwrap_or(zero_quantity()) == 25);
+        test::assert(
+            ledger::asset::balance(account: FactoryAccount, asset_definition: asset) == 125,
+        );
+        test::assert(
+            ledger::asset::balance(account: test::actor_account("owner"), asset_definition: asset)
+                == 25,
+        );
+        test::assert(NextSaleIndex == 2);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::SaleExists,
+        );
+        test::assert(NextSaleIndex == 2);
+        test::assert(
+            ledger::asset::balance(account: FactoryAccount, asset_definition: asset) == 125,
+        );
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_creation_rejects_inventory_exceeding_initial_supply() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 124,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::InvalidTokenInventory,
+        );
+        test::assert(NextSaleIndex == 1);
+        test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_creation_requires_claim_inventory_covering_the_hard_cap() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 99,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::TokenInventoryBelowHardCap,
+        );
+        test::assert(NextSaleIndex == 1);
+        test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_creation_rejects_guardian_and_withdrawal_only_calls() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::OwnerMismatch,
+        );
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::WithdrawalOnly,
+        );
+        test::assert(NextSaleIndex == 1);
+        test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn nested_transfer_delegation_rejects_broad_permission_before_target_call() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse(
+                    "{\"name\":\"CanTransferAssetWithDefinition\",\"payload\":{\"asset_definition\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM\"}}",
+                ),
+                enabled: true,
+            },
+            expected: SaleFactoryError::InvalidTransferPermission,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse("{}"),
+                enabled: false,
+            },
+            expected: SaleFactoryError::InvalidTransferPermission,
+        );
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_creation_rejects_foreign_owning_domain() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: test::Rejection::RuntimePermissionDenied,
+        );
+        test::assert(NextSaleIndex == 1);
+        test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+
+    #[test(fixture = "sale_factory_actors")]
+    fn token_creation_rejects_missing_owning_domain() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("token_sale"),
+                owning_domain: DomainId::parse("missing-tokens.universal"),
+                sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: test::Rejection::RuntimePermissionDenied,
+        );
+        test::assert(NextSaleIndex == 1);
+        test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+}

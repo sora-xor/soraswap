@@ -94,7 +94,7 @@
             </label>
             <label class="field">
               <span>Gas Limit</span>
-              <input id="gas-limit-input" type="number" min="1" step="1" value="100000">
+              <input id="gas-limit-input" type="number" min="1" max="50000000" step="1" placeholder="Automatic">
             </label>
           </div>
 
@@ -105,7 +105,7 @@
 
           <label class="field">
             <span>Contract Address</span>
-            <input id="contract-address-input" type="text" placeholder="tairac1...">
+            <input id="contract-address-input" type="text" placeholder="irohac1...">
           </label>
 
           <div class="field">
@@ -138,6 +138,7 @@
         <div class="button-row">
           <button id="refresh-transaction-history" class="secondary-button" type="button">Refresh Remote History</button>
           <button id="clear-local-history" class="secondary-button" type="button">Clear Local History</button>
+          <button id="clear-operator-state" class="secondary-button" type="button">Clear Operator State</button>
         </div>
 
         <div class="output-grid">
@@ -223,8 +224,10 @@
             <label class="field">
               <span>Action</span>
               <select id="bridge-action-select">
-                <option value="register_asset">register_asset</option>
+                <option value="register_bridge_asset">register_bridge_asset</option>
+                <option value="bind_asset_vault">bind_asset_vault</option>
                 <option value="activate_route">activate_route</option>
+                <option value="activate_route_governed">activate_route_governed</option>
                 <option value="pause_route">pause_route</option>
                 <option value="resume_route">resume_route</option>
                 <option value="lock_to_remote">lock_to_remote</option>
@@ -236,16 +239,8 @@
               <input id="bridge-asset-definition-input" type="text" placeholder="xor#universal">
             </label>
             <label class="field">
-              <span>Local Asset</span>
-              <input id="bridge-local-asset-input" type="text" placeholder="xor#universal">
-            </label>
-            <label class="field">
               <span>Vault Account</span>
               <input id="bridge-vault-account-input" type="text" placeholder="i105...">
-            </label>
-            <label class="field">
-              <span>Registrant</span>
-              <input id="bridge-registrant-input" type="text" placeholder="i105...">
             </label>
             <label class="field">
               <span>Recipient</span>
@@ -260,12 +255,12 @@
               <input id="bridge-remote-domain-input" type="number" step="1" value="0">
             </label>
             <label class="field">
-              <span>Decimals</span>
-              <input id="bridge-decimals-input" type="number" step="1" value="18">
+              <span>Decimals (from asset definition)</span>
+              <input id="bridge-decimals-input" type="number" step="1" value="" readonly aria-readonly="true" placeholder="Resolve Asset Definition">
             </label>
             <label class="field">
               <span>Amount</span>
-              <input id="bridge-amount-input" type="number" step="1" value="0">
+              <input id="bridge-amount-input" type="number" min="0" step="any" value="0">
             </label>
           </div>
 
@@ -278,8 +273,10 @@
         </div>
 
         <div class="quick-grid">
-          <button data-bridge-template="register_asset" class="secondary-button" type="button">Prefill register_asset</button>
+          <button data-bridge-template="register_bridge_asset" class="secondary-button" type="button">Prefill register_bridge_asset</button>
+          <button data-bridge-template="bind_asset_vault" class="secondary-button" type="button">Prefill bind_asset_vault</button>
           <button data-bridge-template="activate_route" class="secondary-button" type="button">Prefill activate_route</button>
+          <button data-bridge-template="activate_route_governed" class="secondary-button" type="button">Prefill activate_route_governed</button>
           <button data-bridge-template="pause_route" class="secondary-button" type="button">Prefill pause_route</button>
           <button data-bridge-template="resume_route" class="secondary-button" type="button">Prefill resume_route</button>
           <button data-bridge-template="lock_to_remote" class="secondary-button" type="button">Prefill lock_to_remote</button>
@@ -298,7 +295,7 @@
       <section class="panel stack">
         <div class="panel-heading">
           <h2>Proof And Status</h2>
-          <p>Inspect live SCCP discovery, verifier manifests, raw bundles, typed artifacts, and normalized proof jobs for the selected environment.</p>
+          <p>Inspect native SCCP capabilities, governed routes, message status, and outbound certificate proofs.</p>
         </div>
 
         <div id="proof-status-summary" class="banner muted"></div>
@@ -318,16 +315,16 @@
           </div>
           <div class="output-pane">
             <div class="output-header">
-              <h3>Manifests</h3>
+              <h3>Typed Route Registry</h3>
             </div>
-            <pre id="sccp-manifests-preview">{}</pre>
+            <pre id="sccp-registry-preview">{}</pre>
           </div>
         </div>
 
         <div class="panel-subsection">
           <div class="panel-heading compact">
             <h3>Proof Lookup</h3>
-            <p>Look up a message id and inspect the raw bundle, typed artifact, normalized proof job, and submission-package metadata.</p>
+            <p>Look up an exact 64-character lowercase nonzero message id and inspect its native outbound proof and message status.</p>
           </div>
 
           <div class="lookup-grid">
@@ -342,16 +339,15 @@
           </div>
 
           <div class="button-row">
-            <button id="lookup-sccp-all" class="primary-button" type="button">Lookup Bundle, Artifact, And Job</button>
+            <button id="lookup-sccp-all" class="primary-button" type="button">Lookup Proof And Status</button>
             <button id="lookup-sccp-bundle" class="secondary-button" type="button">Bundle</button>
-            <button id="lookup-sccp-artifact" class="secondary-button" type="button">Artifact</button>
-            <button id="lookup-sccp-job" class="secondary-button" type="button">Job</button>
+            <button id="lookup-sccp-message-status" class="secondary-button" type="button">Message Status</button>
           </div>
 
           <div id="proof-lookup-summary" class="banner muted"></div>
         </div>
 
-        <div class="triple-output-grid">
+        <div class="output-grid">
           <div class="output-pane">
             <div class="output-header">
               <h3>Raw Message Bundle</h3>
@@ -360,91 +356,9 @@
           </div>
           <div class="output-pane">
             <div class="output-header">
-              <h3>Typed Artifact</h3>
+              <h3>Message Status</h3>
             </div>
-            <pre id="sccp-artifact-preview">{}</pre>
-          </div>
-          <div class="output-pane">
-            <div class="output-header">
-              <h3>Normalized Proof Job</h3>
-            </div>
-            <pre id="sccp-job-preview">{}</pre>
-          </div>
-        </div>
-
-        <div class="output-pane">
-          <div class="output-header">
-            <h3>Submission Package Metadata</h3>
-          </div>
-          <pre id="proof-submission-package-preview">{}</pre>
-        </div>
-      </section>
-
-      <section class="panel stack">
-        <div class="panel-heading">
-          <h2>Proof And Message Submission</h2>
-          <p>Use guided builders for SCCP message bundles and inbound bridge message settlement requests, then submit the advanced JSON body through the local proxy.</p>
-        </div>
-
-        <div id="submission-summary" class="banner muted"></div>
-
-        <div class="submission-builder-grid">
-          <label class="field">
-            <span>Message Payload Kind</span>
-            <select id="sccp-message-kind-select">
-              <option value="transfer">transfer</option>
-              <option value="asset_register">asset_register</option>
-              <option value="route_activate">route_activate</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Source Domain</span>
-            <input id="sccp-source-domain-input" type="number" step="1" value="0">
-          </label>
-          <label class="field">
-            <span>Destination Domain</span>
-            <input id="sccp-dest-domain-input" type="number" step="1" value="4">
-          </label>
-          <label class="field">
-            <span>Nonce</span>
-            <input id="sccp-nonce-input" type="number" step="1" value="1">
-          </label>
-          <label class="field">
-            <span>Message Sender</span>
-            <input id="sccp-message-sender-input" type="text" placeholder="nexus:soraswap">
-          </label>
-          <label class="field">
-            <span>Finality Height</span>
-            <input id="sccp-finality-height-input" type="number" step="1" value="0">
-          </label>
-        </div>
-
-        <div class="button-row wrap-row">
-          <button id="load-looked-up-bundle" class="secondary-button" type="button">Load Looked-up Bundle</button>
-          <button id="build-proof-submit-template" class="secondary-button" type="button">Build Proof Submit Template</button>
-          <button id="build-bridge-message-template" class="secondary-button" type="button">Build Bridge Message Template</button>
-          <button id="insert-settlement-helper" class="secondary-button" type="button">Insert Settlement Helper</button>
-        </div>
-
-        <div class="output-grid">
-          <div class="output-pane">
-            <div class="output-header">
-              <h3>Bridge Proof Submit JSON</h3>
-            </div>
-            <textarea id="proof-submit-input" rows="18" spellcheck="false"></textarea>
-            <div class="sticky-action-footer compact">
-              <button id="submit-bridge-proof" class="primary-button" type="button">Submit Proof</button>
-            </div>
-          </div>
-
-          <div class="output-pane">
-            <div class="output-header">
-              <h3>Bridge Message Submit JSON</h3>
-            </div>
-            <textarea id="bridge-message-submit-input" rows="18" spellcheck="false"></textarea>
-            <div class="sticky-action-footer compact">
-              <button id="submit-bridge-message" class="primary-button" type="button">Submit Message</button>
-            </div>
+            <pre id="sccp-message-status-preview">{}</pre>
           </div>
         </div>
       </section>

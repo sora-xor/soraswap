@@ -1,0 +1,366 @@
+module SccpBridgeV1Regressions {
+    koto_test { target: "../../contracts/bridge/sccp_bridge.ko" }
+
+    fixture bridge_actors {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("guardian", "Entry");
+    }
+
+    fn seed_initialized_bridge(AccountId owner, AccountId guardian) {
+        BridgeInitialized = 1;
+        BridgeOwner = owner;
+        BridgeGuardian = guardian;
+        BridgeProofAuthority = owner;
+        RegistryEnabled = 1;
+        ListingFeeAsset = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        TreasuryAccount = owner;
+        ListingFeeAmount = 0;
+    }
+
+    fn seed_home_asset(AccountId owner) {
+        let asset_key = Name::parse("xor");
+        RegisteredAsset[asset_key] = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        AssetRegistrant[asset_key] = owner;
+        AssetHomeDomain[asset_key] = 0;
+        AssetDecimals[asset_key] = 18;
+        AssetListingPaid[asset_key] = 0;
+    }
+
+    fn seed_home_vault(AccountId owner) {
+        AssetVaultAccount[Name::parse("xor")] = owner;
+    }
+
+    fn seed_home_route(AccountId owner) {
+        let route = Name::parse("ethereum");
+        RouteOwner[route] = owner;
+        RouteAssetKey[route] = Name::parse("xor");
+        RouteRemoteDomain[route] = 1;
+        RouteLocalAsset[route] = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        RouteVaultAccount[route] = owner;
+        RouteEnabled[route] = 1;
+        RouteGoverned[route] = 0;
+        RouteGovernanceMessage[route] = route;
+        NextOutboundNonce[route] = 1;
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn lifecycle_binds_all_three_authorities() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::assert(BridgeInitialized == 1);
+        test::assert(RegistryEnabled == 1);
+        test::assert(BridgeOwner == test::actor_account("owner"));
+        test::assert(BridgeProofAuthority == test::actor_account("owner"));
+        test::assert(BridgeGuardian == test::actor_account("guardian"));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn asset_decimal_scale_above_runtime_limit_is_rejected() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_bridge_asset",
+            arguments: {
+                asset_key: Name::parse("badscale"),
+                asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                home_domain: 0,
+                decimals: 29,
+            },
+            expected: SccpBridgeError::InvalidDecimals,
+        );
+        test::assert(!RegisteredAsset.contains(Name::parse("badscale")));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn non_registrant_cannot_capture_first_vault_binding() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "bind_asset_vault",
+            arguments: {
+                asset_key: Name::parse("xor"),
+                vault_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+            },
+            expected: SccpBridgeError::AssetOperatorMismatch,
+        );
+        test::assert(!AssetVaultAccount.contains(Name::parse("xor")));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn route_derives_registered_asset_and_vault() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        seed_home_vault(owner: owner);
+        seed_home_route(owner: owner);
+        let route = Name::parse("ethereum");
+        test::assert(route_asset_key_value(route) == Name::parse("xor"));
+        test::assert(route_local_asset_value(route) == registered_asset_value(Name::parse("xor")));
+        test::assert(route_vault_value(route) == test::actor_account("owner"));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn sora_domain_cannot_be_registered_as_remote_route() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        seed_home_vault(owner: owner);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "activate_route",
+            arguments: {
+                route: Name::parse("self"),
+                asset_key: Name::parse("xor"),
+                remote_domain: 0,
+            },
+            expected: SccpBridgeError::InvalidRemoteDomain,
+        );
+        test::assert(!RouteAssetKey.contains(Name::parse("self")));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn guardian_can_disable_but_cannot_reenable_registry() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        test::invoke_kotoage_as(
+            actor: "guardian",
+            kotoage: "set_registry_enabled",
+            arguments: { enabled: 0 },
+        );
+        test::assert(RegistryEnabled == 0);
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "set_registry_enabled",
+            arguments: { enabled: 1 },
+            expected: SccpBridgeError::BridgeOwnerMismatch,
+        );
+        test::assert(RegistryEnabled == 0);
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn paused_route_rejects_outbound_before_transfer_record() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        seed_home_vault(owner: owner);
+        seed_home_route(owner: owner);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "pause_route",
+            arguments: { route: Name::parse("ethereum") },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("paused"),
+                recipient: Name::parse("0xabc"),
+                amount: 1,
+            },
+            expected: SccpBridgeError::RouteDisabled,
+        );
+        test::assert(!OutboundRoute.contains(Name::parse("paused")));
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn outbound_transfer_id_is_replay_protected() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        seed_home_vault(owner: owner);
+        seed_home_route(owner: owner);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("once"),
+                recipient: Name::parse("0xabc"),
+                amount: 1,
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("once"),
+                recipient: Name::parse("0xdef"),
+                amount: 2,
+            },
+            expected: SccpBridgeError::TransferExists,
+        );
+        test::assert(OutboundAmount.get(Name::parse("once")).unwrap_or(zero_quantity()) == 1);
+        test::assert(NextOutboundNonce.get(Name::parse("ethereum")).unwrap_or(0) == 2);
+    }
+
+    #[test(fixture = "bridge_actors")]
+    fn inbound_message_is_consumed_exactly_once() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                listing_fee_amount: 0,
+                proof_authority: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_bridge(owner: owner, guardian: guardian);
+        seed_home_asset(owner: owner);
+        seed_home_vault(owner: owner);
+        seed_home_route(owner: owner);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("proof1"),
+                recipient: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                amount: 1,
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("proof1"),
+                recipient: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                amount: 2,
+            },
+            expected: SccpBridgeError::MessageConsumed,
+        );
+        test::assert(ConsumedInbound.get(Name::parse("proof1")).unwrap_or(0) == 1);
+    }
+}

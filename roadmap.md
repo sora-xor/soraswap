@@ -1,10 +1,11 @@
 # SoraSwap Roadmap
 
-Last updated: 2026-04-16
+Updated December 2, 2026
 
 ## Current status
 
-The trader roadmap slice is now implemented locally across `soraswap` plus `../iroha`.
+The trader UI targets the five Torii routes below at Iroha revision `3a2071c098`. Public acceptance requires fresh evidence for the pinned Taira NetworkId.
+The local release hygiene gate also scans generated deployment/telemetry JSON for raw local path diagnostics, requires retained evidence to stay stable under the shared sensitive-data/runtime-path redactor, keeps public/local deploy and smoke path labels basename/repo-relative, and validates `.gitignore` behavior for generated evidence, `.gitkeep` placeholders, ignored public signer configs, and visible `*.toml.example` templates.
 
 Shipped:
 - Canonical trader-event metadata is attached in `../iroha` for the current SoraSwap trader entrypoints, with public module names normalized to `swaps`, `n3x`, `perps`, `farms`, `launchpad`, `options`, and `cover`.
@@ -15,17 +16,18 @@ Shipped:
   - `GET /v1/contracts/rollups/trader/activity`
   - `GET /v1/contracts/rollups/trader/account`
 - The trader UI now consumes rollups/account endpoints as its primary source for candles, fills, wallet metrics, module cards, and unified activity instead of rebuilding the page from ad hoc view stitching.
-- The public `options` surface is unified in the cockpit instead of split `manager` and `factory` tiles.
+- The public `options` surface is a single factory-backed cockpit tile.
 - Real user-facing action rails now exist in the cockpit for swaps, `n3x`, perps, farms, launchpad, options, and cover.
 - The Python proxy and local fixture server both speak the new trader rollup and batch-view surfaces.
-- Browser smoke coverage in `tests/trader_ui.spec.js` now exercises the rollup-backed cockpit plus a signed trader action through the real Python server.
+- Browser smoke coverage in `tests/trader_ui.spec.js` now exercises the rollup-backed cockpit, explicit public candle `bucket_secs` queries, a capped 120-fill history render, and a signed trader action through the real Python server.
 - `../iroha` compiles with the new trader metadata and route registrations (`cargo check -p iroha_torii`).
 - Torii has a CID-routed app API gateway for pinned SoraFS route manifests:
   - `GET /v1/app-api/bindings`
   - `GET /v1/app-api/cid/{cid}`
   - `GET|POST /v1/app-api/cid/{cid}/{*path}`
   - `GET|POST /v1/app-api/active/{*path}`
-- `make publish-trader-api` now builds the SoraSwap trader route manifest, pins it to SoraFS, writes deployment evidence, and can optionally bind the CID to a public SoraCloud service config.
+- `make publish-trader-api` now builds the SoraSwap trader route manifest, pins it to SoraFS, writes deployment evidence, fails nonzero unless the report is fully completed, and can optionally bind the CID to a public SoraCloud service config.
+- The local trader proxy caps rollup/activity history windows before forwarding requests to Torii, forwards candle bucket sizing only on the candle route, and keeps trader-account rollups authority-only, so browser/API callers cannot accidentally turn the cockpit into an unbounded public-node history scan during longer sessions.
 
 ## What is done
 
@@ -41,33 +43,27 @@ Shipped:
 
 ## What is not done yet
 
-The remaining gap for this slice is live environment validation and evidence, not the local implementation itself.
+The trader release depends on current-chain validation and the shared public release gates.
 
 Still missing:
-- Public Taira validator rollout from the patched `../iroha` runtime so every validator accepts permissionless SoraFS capacity declarations and can rehydrate the trader CID through the shared edge.
-- At least one visible public SoraFS capacity declaration on Taira so repeated `GET /v1/app-api/cid/{cid}` probes stop mixing `200` and `404` across validators that did not receive the original storage pin.
-- Production hardening for longer history ranges and real user load.
+- Current-chain Taira preflight readiness. The retained testnet snapshot identifies a retired chain. The release checklist requires a fresh preflight, an exact genesis match, and a signed nested-call probe.
+- A governed binding between native SCCP XOR settlement and the SoraSwap vault. The signed console smoke is blocked until it can prove a single settlement.
+- Completed external RWA compliance references only for an explicit `SORASWAP_ENABLE_RWA_RELEASE=1` market launch; the default DEX-only release now records current-chain RWA evidence as `not_applicable`.
+- Production chain setup and signed production evidence after the Taira artifact gate is green. No production preflight or chain evidence is retained in this checkout.
+- Public/production validation for longer history ranges and real user load after the Taira artifact gate is green.
 
 ## Next steps
 
-1. Keep public Taira on the patched `../iroha` build, then add or restore public SoraFS provider capacity so repeated `GET /v1/app-api/cid/{cid}` probes stop mixing `200` and `404` across validators.
-2. Re-run `bash ../iroha/configs/soranexus/taira/check_sorafs_rollout.sh --public-root https://taira.sora.org` and let it auto-bootstrap `/run/secrets/taira-canary-client.toml` from a fresh signer if the runtime canary file is missing.
-3. Re-run `make publish-trader-api` until `deployments/testnet/trader_api_bundle.latest.json` records `cid_probe.status = "completed"` across repeated attempts, not merely a single successful cache hit.
-4. Re-run `make smoke-testnet-trader-readonly` until `deployments/testnet/trader_readonly.latest.json` is green.
-5. Re-run `SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make smoke-testnet-trader` with a fresh signer until `deployments/testnet/trader.latest.json` records a committed signed trader mutation instead of faucet expiry.
-6. Push the same rollup-backed trader flow through longer history windows and real load.
+1. Verify the configured NetworkId against the live genesis and check Taira MCP and write health. Run `SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make taira-preflight` until it is ready before any signed release phase.
+2. If launching an RWA market, set `SORASWAP_ENABLE_RWA_RELEASE=1` and record concrete issuer approval, legal review, compliance policy, NAV source, and redemption terms references before the signed release.
+3. After Taira is green, run `SORASWAP_ALLOW_PRODUCTION_MUTATIONS=1 make release-production` and push the rollup-backed trader flow through public/production longer-history windows and real load.
 
 ## Current Taira evidence
 
-On April 15, 2026:
-- `deployments/testnet/trader_readonly.latest.json` was written and shows legacy `/v1/contracts/activity` plus `/v1/contracts/events` are live, but all new trader rollup routes are still missing on public Taira.
-- `deployments/testnet/trader.latest.json` was written from a fresh generated signer and shows the same route blocker plus three terminal `Expired` faucet claims under the saturated public queue.
-- `deployments/testnet/trader_api_bundle.latest.json` was written after pinning the route bundle to Taira SoraFS:
-  - content CID: `bafyr6ify3wnhgitoefdihi5mkdqvt2zbelpnvuk7wuyardy6wshizz3chm`
-  - manifest digest: `2be3538b71b80b060f88b0e32410d5224ad82d195e7c09504811677801b60acc`
-  - pin status: `200`
-  - CID probe: `404`, because public Taira has not yet been rolled forward to the Torii app API gateway.
-- `scripts/release_checklist.sh` now requires trader readonly, signed trader, and trader API bundle evidence; it will fail until those reports turn `completed`.
+- The canonical first-release identity is chain `fc56984b-2be7-431d-840e-21514d1883f0`, NetworkId `hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94`, and account-chain discriminant `369`.
+- `deployments/testnet/preflight.latest.json` is missing. A preflight must verify the live genesis and record the current operator-signed consensus reads.
+- Current-chain `chain.latest.json`, signed nested-call probe, deploy/contracts, RWA-mode, smoke, console, trader, and trader API release evidence are absent.
+- The next release work is a read-only chain refresh, fresh signed probe, ready preflight, and then the ordered release evidence sequence. Historical success is not reusable.
 
 ## Near-term acceptance bar
 
@@ -77,4 +73,4 @@ This roadmap slice can be called fully complete when:
 - the module rails are real for the supported products,
 - local and Taira validation are both green,
 - the pinned trader route bundle resolves through public Taira's CID app API gateway,
-- the release evidence is written and checked in.
+- the release evidence is generated, retained under the appropriate `deployments/<env>/` evidence directory, and accepted by the release checklist.

@@ -1,0 +1,23 @@
+seiyaku NestedAssetProbeCallee {
+  permission AssetOps;
+  error enum ProbeError { InvalidAmount = 1, InvalidPermission = 2, }
+
+  state AssetDefinitionId ProbeAsset;
+  state AccountId CalleeContractId;
+
+  hajimari(AssetDefinitionId asset) {
+    ProbeAsset = asset;
+    CalleeContractId = context::seiyaku_subject();
+  }
+
+  view fn execution_account() authorize(anyone) -> AccountId {
+    return context::seiyaku_subject();
+  }
+
+  kotoage fn receive(quantity amount) authorize(AssetOps) -> quantity {
+    let quantity zero = 0;
+    require(amount > zero, ProbeError::InvalidAmount);
+    ledger::asset::transfer(source: context::authority(), destination: CalleeContractId, asset_definition: ProbeAsset, amount: amount);
+    return amount;
+  }
+}

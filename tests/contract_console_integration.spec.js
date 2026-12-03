@@ -82,10 +82,10 @@ test("drives the real Python console server against a local mock Torii", async (
   await expect(page.locator("#environment-summary")).toContainText("Torii:");
   await expect(page.locator("#environment-summary")).toContainText("(deployment)");
   await expect(page.locator("#environment-summary")).toContainText("configured (explicit)");
-  await expect(page.locator("#environment-summary")).toContainText("signer config torii_url");
+  await expect(page.locator("#environment-summary")).not.toContainText("refusing proxy requests");
 
-  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP discovery for fixture: 1 counterparties, 1 manifests.");
-  await expect(page.locator("#sccp-counterparty-list")).toContainText("eth-sepolia");
+  await expect(page.locator("#proof-status-summary")).toContainText("Loaded SCCP V1 discovery for fixture: 1 governed routes, 1 retained route revisions.");
+  await expect(page.locator("#sccp-counterparty-list")).toContainText("ethereum_mainnet");
   await expect(page.locator("#remote-transaction-history-preview")).toContainText('"items"');
 
   await page.locator("#bridge-route-input").fill("fixture_lane");
@@ -96,8 +96,15 @@ test("drives the real Python console server against a local mock Torii", async (
   await expect(page.locator("#bridge-summary")).toContainText("Bridge snapshot loaded");
   await expect(page.locator("#bridge-snapshot-preview")).toContainText('"mirror_route"');
 
+  await page.locator("#bridge-action-select").selectOption("register_bridge_asset");
+  await page.locator("#bridge-asset-definition-input").fill("xor#universal");
+  await expect(page.locator("#bridge-decimals-input")).toHaveAttribute("readonly", "");
+  await expect(page.locator("#bridge-decimals-input")).toHaveValue("9");
+  await page.locator("#build-bridge-request").click();
+  await expect(page.locator("#payload-input")).toHaveValue(/"decimals": "9"/);
+
   await page.locator("#bridge-action-select").selectOption("lock_to_remote");
-  await page.locator("#bridge-remote-domain-input").fill("1000");
+  await page.locator("#bridge-remote-domain-input").fill("1");
   await page.locator("#bridge-recipient-input").fill("0x1111111111111111111111111111111111111111");
   await page.locator("#bridge-amount-input").fill("25");
   await page.locator("#build-bridge-request").click();
@@ -110,19 +117,8 @@ test("drives the real Python console server against a local mock Torii", async (
 
   await page.locator("#proof-lookup-message-id-input").fill("cd".repeat(32));
   await page.locator("#lookup-sccp-all").click();
-  await expect(page.locator("#proof-lookup-summary")).toContainText("Loaded proof surfaces");
-  await expect(page.locator("#proof-submission-package-preview")).toContainText("0xFixtureVerifier");
-
-  await page.locator("#load-looked-up-bundle").click();
-  await page.locator("#submit-bridge-proof").click();
-  await confirmSignedCall(page);
-  await expect(page.locator("#transaction-history-list")).toContainText("bridge proof submit");
-
-  await page.locator("#insert-settlement-helper").click();
-  await page.locator("#submit-bridge-message").click();
-  await confirmSignedCall(page);
-  await expect(page.locator("#transaction-history-list")).toContainText("bridge message submit");
-  await expect(page.locator("#transaction-history-list")).toContainText("fixture_lane");
+  await expect(page.locator("#proof-lookup-summary")).toContainText("Loaded SCCP lookup");
+  await expect(page.locator("#sccp-message-status-preview")).toContainText("outbound");
 
   await page.locator("#refresh-transaction-history").click();
   await expect(page.locator("#transaction-summary")).toContainText("Remote history:");

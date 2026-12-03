@@ -1,0 +1,30 @@
+module N3xNumericRegressions {
+    koto_test {
+        target: "../../contracts/n3x/n3x_hub.ko",
+    }
+
+    #[test]
+    fn fractional_basket_redemption_rounds_without_excess_scale() {
+        let leg = redemption_leg(1.2345678901234567890123456789, 1, 3, 28, 100);
+        let redeemed = leg.0 + leg.0 + leg.0;
+        test::assert(redeemed > 1.22);
+        test::assert(redeemed < 1.23);
+    }
+
+    #[test]
+    fn zero_scale_redemption_uses_one_proportional_rounding() {
+        let exact = redemption_leg(3, 1, 3, 0, 0);
+        test::assert(exact.0 == 1 && exact.1 == 0);
+        let whole = redemption_leg(1000, 1, 3, 0, 100);
+        test::assert(whole.0 == 330 && whole.1 == 3);
+    }
+
+    #[test]
+    fn fees_and_minted_shares_respect_their_own_asset_scales() {
+        test::assert(fee_amount(99, 25, 0) == 0);
+        test::assert(fee_amount(99, 25, 2) == 0.24);
+        test::assert(floor_at_scale(98.76, 0) == 98);
+        let cents = redemption_leg(99.99, 1, 3, 2, 100);
+        test::assert(cents.0 == 33 && cents.1 == 0.33);
+    }
+}

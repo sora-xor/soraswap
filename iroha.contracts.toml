@@ -15,24 +15,27 @@ artifact = "artifacts/compiled/dlmm/dlmm_pool.to"
 
 [[contracts]]
 name = "dlmm.dlmm_router"
+depends_on = ["dlmm.dlmm_pool"]
 alias = "dlmm_router::dlmm.universal"
 source = "contracts/dlmm/dlmm_router.ko"
 artifact = "artifacts/compiled/dlmm/dlmm_router.to"
 
 [[contracts]]
 name = "batch_amm.epoch_auction"
-alias = "epoch_auction::batch_amm.universal"
+alias = "epoch_auction::batch-amm.universal"
 source = "contracts/batch_amm/epoch_auction.ko"
 artifact = "artifacts/compiled/batch_amm/epoch_auction.to"
 
 [[contracts]]
 name = "launchpad.liquidity_executor"
+depends_on = ["dlmm.dlmm_pool"]
 alias = "liquidity_executor::launchpad.universal"
 source = "contracts/launchpad/liquidity_executor.ko"
 artifact = "artifacts/compiled/launchpad/liquidity_executor.to"
 
 [[contracts]]
 name = "launchpad.sale_factory"
+depends_on = ["launchpad.liquidity_executor"]
 alias = "sale_factory::launchpad.universal"
 source = "contracts/launchpad/sale_factory.ko"
 artifact = "artifacts/compiled/launchpad/sale_factory.to"
@@ -56,46 +59,16 @@ source = "contracts/farms/farm.ko"
 artifact = "artifacts/compiled/farms/farm.to"
 
 [[contracts]]
-name = "risk.risk_vault"
-alias = "risk_vault::risk.universal"
-source = "contracts/risk/risk_vault.ko"
-artifact = "artifacts/compiled/risk/risk_vault.to"
-
-[[contracts]]
 name = "perps.perps_engine"
 alias = "perps_engine::perps.universal"
 source = "contracts/perps/perps_engine.ko"
 artifact = "artifacts/compiled/perps/perps_engine.to"
 
 [[contracts]]
-name = "options.manager"
-alias = "manager::options.universal"
-source = "contracts/options/manager.ko"
-artifact = "artifacts/compiled/options/manager.to"
-
-[[contracts]]
 name = "options.factory"
 alias = "factory::options.universal"
 source = "contracts/options/factory.ko"
 artifact = "artifacts/compiled/options/factory.to"
-
-[[contracts]]
-name = "options.vault"
-alias = "vault::options.universal"
-source = "contracts/options/vault.ko"
-artifact = "artifacts/compiled/options/vault.to"
-
-[[contracts]]
-name = "options.shout_option"
-alias = "shout_option::options.universal"
-source = "contracts/options/shout_option.ko"
-artifact = "artifacts/compiled/options/shout_option.to"
-
-[[contracts]]
-name = "options.outperformance_option"
-alias = "outperformance_option::options.universal"
-source = "contracts/options/outperformance_option.ko"
-artifact = "artifacts/compiled/options/outperformance_option.to"
 
 [[contracts]]
 name = "cover.policy_manager"
@@ -141,7 +114,8 @@ artifact = "artifacts/compiled/rwa/market.to"
 
 [[contracts]]
 name = "dlmm_hooks.hook_manager"
-alias = "hook_manager::dlmm_hooks.universal"
+depends_on = ["dlmm.dlmm_router"]
+alias = "hook_manager::dlmm-hooks.universal"
 source = "contracts/dlmm_hooks/hook_manager.ko"
 artifact = "artifacts/compiled/dlmm_hooks/hook_manager.to"
 
@@ -152,22 +126,30 @@ source = "contracts/escrow/conditional_escrow.ko"
 artifact = "artifacts/compiled/escrow/conditional_escrow.to"
 
 [profiles.local]
+chain_discriminant = 753
 client_config = "tmp/iroha-localnet/client.toml"
-default_gas_limit = 500000
+default_gas_limit = 1_500_000
 fee_asset_id = "6TEAJqbb8oEPmLncoNiMRbLEK6tw"
 
 [profiles.testnet]
+chain_discriminant = 369
 client_config = "config/testnet/taira.client.toml"
-default_gas_limit = 500000
+default_gas_limit = 1_500_000
 fee_asset_id = "6TEAJqbb8oEPmLncoNiMRbLEK6tw"
 
 [profiles.production]
 client_config = "config/production/production.client.toml"
-default_gas_limit = 500000
+default_gas_limit = 1_500_000
 fee_asset_id = "xor#universal"
 
 [[tests]]
 path = "tests/kotodama/prelude_smoke.ko"
+
+[[tests]]
+path = "tests/kotodama/n3x_numeric_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/native_transfer_permission.test.ko"
 
 [[tests]]
 path = "tests/kotodama/epoch_auction_regressions.test.ko"
@@ -175,8 +157,41 @@ path = "tests/kotodama/epoch_auction_regressions.test.ko"
 [[tests]]
 path = "tests/kotodama/dlmm_hooks_twamm_regressions.test.ko"
 
-[[smoke]]
-id = "n3x_state_view"
-contract = "n3x.n3x_hub"
-entrypoint = "mirror_state"
-payload = {}
+[[tests]]
+path = "tests/kotodama/dlmm_pool_v1_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/dlmm_router_v1_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/launchpad_liquidity_executor_v1_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/launchpad_sale_factory_v1_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/automation_job_queue_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/perps_admin_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/options_factory_admin_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/cover_policy_manager_admin_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/bridge_governance_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/sccp_bridge_v1_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/referral_reward_precision.test.ko"
+
+[[tests]]
+path = "tests/kotodama/farms_reward_precision.test.ko"
+
+[[tests]]
+path = "tests/kotodama/intent_solver_fee.test.ko"

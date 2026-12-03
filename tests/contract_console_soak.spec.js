@@ -60,8 +60,7 @@ async function stopFixtureServer(child) {
 }
 
 function messageIdForIteration(index) {
-  const nibble = (index % 16).toString(16);
-  return nibble.repeat(64);
+  return index.toString(16).padStart(64, "0");
 }
 
 test.beforeAll(async () => {
@@ -75,6 +74,7 @@ test.afterAll(async () => {
 });
 
 test("keeps bookmarks, proof lookup, tracking, refresh, and timeout handling stable over a long session", async ({ page }) => {
+  test.setTimeout(60_000 * (ITERATIONS + 1));
   await page.addInitScript(() => {
     window.__SORASWAP_CONTRACT_CONSOLE_CONFIG__ = {
       transactionPollIntervalMs: 25,
@@ -95,23 +95,20 @@ test("keeps bookmarks, proof lookup, tracking, refresh, and timeout handling sta
     await page.locator("#bridge-transfer-input").fill(transfer);
     await page.locator("#bridge-message-id-input").fill(messageId);
     await page.locator("#bookmark-current-bridge").click();
-    await page.locator("#refresh-bridge-snapshot").click();
+    const [snapshot] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/api/bridge/inspect")),
+      page.locator("#refresh-bridge-snapshot").click(),
+    ]);
+    expect(snapshot.status()).toBe(200);
 
     await expect(page.locator("#bridge-summary")).toContainText("Bridge snapshot loaded");
     await expect(page.locator("#bridge-snapshot-preview")).toContainText(route);
 
     await page.locator("#proof-lookup-message-id-input").fill(messageId);
     await page.locator("#lookup-sccp-all").click();
-    await expect(page.locator("#proof-lookup-summary")).toContainText(`Loaded proof surfaces for ${messageId}`);
+    await expect(page.locator("#proof-lookup-summary")).toContainText(`Loaded SCCP lookup for ${messageId}`);
 
-    await page.locator("#load-looked-up-bundle").click();
-    await page.locator("#submit-bridge-proof").click();
-    await expect(page.locator("#transaction-history-list")).toContainText("bridge proof submit");
-
-    await page.locator("#insert-settlement-helper").click();
-    await page.locator("#submit-bridge-message").click();
-    await expect(page.locator("#transaction-history-list")).toContainText("bridge message submit");
-    await expect(page.locator("#transaction-history-list")).toContainText(route);
+    await expect(page.locator("#sccp-message-status-preview")).toContainText("outbound");
 
     await page.locator("#refresh-transaction-history").click();
     await expect(page.locator("#remote-transaction-history-preview")).toContainText('"items"');
@@ -119,17 +116,18 @@ test("keeps bookmarks, proof lookup, tracking, refresh, and timeout handling sta
     await page.reload();
     await expect(page.locator("#bookmark-route-select")).toContainText(route);
     await expect(page.locator("#bookmark-message-id-select")).toContainText(messageId);
-    await expect(page.locator("#transaction-history-list")).toContainText("bridge message submit");
+    await expect(page.locator("#recent-proof-lookup-select")).toContainText(messageId);
   }
 
   await page.locator("#bridge-action-select").selectOption("lock_to_remote");
   await page.locator("#bridge-route-input").fill("timeout_route");
   await page.locator("#bridge-transfer-input").fill("timeout_transfer");
-  await page.locator("#bridge-remote-domain-input").fill("1000");
+  await page.locator("#bridge-remote-domain-input").fill("1");
   await page.locator("#bridge-recipient-input").fill("0x1111111111111111111111111111111111111111");
   await page.locator("#bridge-amount-input").fill("25");
   await page.locator("#build-bridge-request").click();
   await page.locator("#run-request").click();
+  await page.locator("#confirmation-confirm").click();
 
   await expect(page.locator("#transaction-history-list")).toContainText("TimedOut");
   await expect(page.locator("#transaction-history-list")).toContainText("Tracking timed out before a terminal transaction status was returned.");

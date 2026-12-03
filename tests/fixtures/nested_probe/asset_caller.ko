@@ -1,0 +1,31 @@
+seiyaku NestedAssetProbeCaller {
+  import seiyaku "asset_middle.to" as Middle;
+  permission AssetOps;
+  error enum ProbeError { InvalidAmount = 1, InvalidPermission = 2, }
+
+  state AssetDefinitionId ProbeAsset;
+  state AccountId CallerContractId;
+  state bytes MiddleContract;
+
+  hajimari(bytes middle_contract,
+                         AssetDefinitionId asset, Json transfer_permission) {
+    CallerContractId = context::seiyaku_subject();
+    MiddleContract = middle_contract;
+    ProbeAsset = asset;
+    require(transfer_permission.get_name(Name::parse("name")).unwrap_or(Name::parse("invalid"))
+        == Name::parse("CanTransferAsset"), ProbeError::InvalidPermission);
+    let grantee = Middle::at(address: MiddleContract).execution_account();
+    ledger::permission::grant(account: grantee, permission: transfer_permission);
+  }
+
+  view fn execution_account() authorize(anyone) -> AccountId {
+    return context::seiyaku_subject();
+  }
+
+  kotoage fn relay(quantity amount) authorize(AssetOps) -> quantity {
+    let quantity zero = 0;
+    require(amount > zero, ProbeError::InvalidAmount);
+    ledger::asset::transfer(source: context::authority(), destination: CallerContractId, asset_definition: ProbeAsset, amount: amount);
+    return Middle::at(address: MiddleContract).relay(amount: amount);
+  }
+}

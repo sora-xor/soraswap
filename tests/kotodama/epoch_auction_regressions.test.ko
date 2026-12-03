@@ -1,81 +1,428 @@
-koto_test { target: "../../contracts/batch_amm/epoch_auction.ko" }
+module EpochAuctionRegressions {
+    koto_test { target: "../../contracts/batch_amm/epoch_auction.ko" }
 
-fixture auction_actors {
-  actor("owner", account_id("ed0120AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
-  grant_permission("owner", "Admin");
-  grant_permission("owner", "AssetOps");
-}
+    fixture auction_actors {
+        register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("guardian", "AssetOps");
+    }
 
-fn seed_auction(owner: AccountId) {
-  AuctionInitialized = 1;
-  AuctionOwner = owner;
-  AuctionContractId = owner;
-  AuctionContractBound = 1;
-  AuctionBaseAsset = asset_definition("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
-  AuctionQuoteAsset = asset_definition("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
-  NextOrderIndex = 1;
-}
+    fn seed_initialized_auction(AccountId owner, AccountId guardian) {
+        AuctionInitialized = 1;
+        AuctionOwner = owner;
+        AuctionGuardian = guardian;
+        AuctionContractId = guardian;
+        AuctionContractBound = 1;
+        AuctionPaused = 1;
+        AuctionBaseAsset = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        AuctionQuoteAsset = AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        EpochTickStep = 1;
+        NextOrderIndex = 1;
+        EpochFirstOrderIndexById[1] = 1;
+    }
 
-fn seed_bid(order_id: Name, owner: AccountId, order_epoch: int, amount: int, limit_tick: int) {
-  OrderOwner[order_id] = owner;
-  OrderEpoch[order_id] = order_epoch;
-  OrderSide[order_id] = 1;
-  OrderAmount[order_id] = amount;
-  OrderLimitTick[order_id] = limit_tick;
-  OrderStatus[order_id] = 1;
-  OrderBaseOut[order_id] = 0;
-  OrderQuoteOut[order_id] = 0;
-  OrderBaseRefund[order_id] = 0;
-  OrderQuoteRefund[order_id] = 0;
-}
+    fn seed_standard_epoch() {
+        EpochId = 1;
+        EpochStartSlot = 0;
+        EpochEndSlot = 10;
+        EpochLowerTick = 1_000_000;
+        EpochUpperTick = 3_000_000;
+        EpochTickStep = 1_000_000;
+        EpochMaxOrders = 4;
+        EpochStatus = 1;
+        EpochOrderCount = 0;
+        NextOrderIndex = 1;
+        EpochFirstOrderIndexById[1] = 1;
+    }
 
-#[test(fixture="auction_actors")]
-fn prior_epoch_order_settles_against_stored_clearing_after_new_epoch() {
-  let owner = actor_account("owner");
-  let order_id = name("oldbid");
-  seed_auction(owner);
+    fn seed_bid(Name order_id, AccountId owner, int order_epoch, quantity amount, int limit_tick) {
+        OrderOwner[order_id] = owner;
+        OrderEpoch[order_id] = order_epoch;
+        OrderSide[order_id] = 1;
+        OrderAmount[order_id] = amount;
+        OrderLimitTick[order_id] = limit_tick;
+        OrderStatus[order_id] = 1;
+        OrderBaseOut[order_id] = zero_quantity();
+        OrderQuoteOut[order_id] = zero_quantity();
+        OrderBaseRefund[order_id] = zero_quantity();
+        OrderQuoteRefund[order_id] = zero_quantity();
+    }
 
-  EpochId = 2;
-  EpochStatus = 1;
-  EpochStatusById[1] = 2;
-  EpochClearingTickById[1] = 1_000_000;
-  EpochClearingBaseById[1] = 5;
-  EpochBidBaseAtClearingById[1] = 10;
-  EpochAskBaseAtClearingById[1] = 5;
-  seed_bid(order_id, owner, 1, 10, 1_000_000);
+    #[test(fixture = "auction_actors")]
+    fn lifecycle_starts_paused_with_distinct_custody() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::assert(AuctionInitialized == 1);
+        test::assert(AuctionPaused == 1);
+        test::assert(AuctionOwner == test::actor_account("owner"));
+        test::assert(AuctionContractId == test::actor_account("guardian"));
+        test::assert(NextOrderIndex == 1);
+    }
 
-  let base_out = invoke_entrypoint_as("owner", "settle_order", json("{\"order_id\":\"oldbid\"}"));
-  assert(base_out == 5, "old epoch base output");
-  assert(OrderStatus[order_id] == 3, "old order settled");
-  assert(OrderBaseOut[order_id] == 5, "stored base output");
-  assert(OrderQuoteRefund[order_id] == 5, "stored quote refund");
-}
+    #[test(fixture = "auction_actors")]
+    fn identical_assets_are_rejected_before_initialization() {
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+    }
 
-#[test(fixture="auction_actors")]
-fn prior_closed_epoch_order_cannot_cancel_during_new_active_epoch() {
-  let owner = actor_account("owner");
-  let order_id = name("oldbidcancel");
-  seed_auction(owner);
+    #[test(fixture = "auction_actors")]
+    fn guardian_can_pause_but_cannot_resume() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_paused", arguments: {});
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_paused", arguments: {});
+        test::expect_any_reject_as(actor: "guardian", kotoage: "exit_paused", arguments: {});
+        test::assert(AuctionPaused == 1);
+    }
 
-  EpochId = 2;
-  EpochStatus = 1;
-  EpochStatusById[1] = 2;
-  seed_bid(order_id, owner, 1, 10, 1_000_000);
+    #[test(fixture = "auction_actors")]
+    fn epoch_grid_size_is_runtime_bounded() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 1,
+                start_slot: 0,
+                end_slot: 10,
+                lower_tick: 1,
+                upper_tick: 66,
+                tick_step: 1,
+                max_orders: 1,
+            },
+        );
+    }
 
-  expect_reject_as("owner", "cancel_order", json("{\"order_id\":\"oldbidcancel\"}"));
-}
+    #[test(fixture = "auction_actors")]
+    fn epoch_grid_must_be_exactly_aligned() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 1,
+                start_slot: 0,
+                end_slot: 10,
+                lower_tick: 100,
+                upper_tick: 201,
+                tick_step: 50,
+                max_orders: 1,
+            },
+        );
+    }
 
-#[test(fixture="auction_actors")]
-fn configure_epoch_rejects_while_current_epoch_is_active() {
-  let owner = actor_account("owner");
-  seed_auction(owner);
+    #[test(fixture = "auction_actors")]
+    fn active_epoch_cannot_be_reconfigured() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        seed_standard_epoch();
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 2,
+                start_slot: 0,
+                end_slot: 10,
+                lower_tick: 1000000,
+                upper_tick: 3000000,
+                tick_step: 1000000,
+                max_orders: 4,
+            },
+        );
+        test::assert(EpochId == 1);
+        test::assert(EpochStatus == 1);
+    }
 
-  EpochId = 1;
-  EpochStatus = 1;
+    #[test(fixture = "auction_actors")]
+    fn limit_price_must_be_on_the_configured_grid() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        seed_standard_epoch();
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "submit_order",
+            arguments: {
+                order_id: Name::parse("outside"),
+                side: 1,
+                amount: 10,
+                limit_tick: 4000000,
+            },
+        );
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "submit_order",
+            arguments: {
+                order_id: Name::parse("offgrid"),
+                side: 1,
+                amount: 10,
+                limit_tick: 1500000,
+            },
+        );
+        test::assert(EpochOrderCount == 0);
+        test::assert(!OrderOwner.contains(Name::parse("outside")));
+    }
 
-  expect_reject_as(
-    "owner",
-    "configure_epoch",
-    json("{\"epoch_id\":2,\"start_slot\":0,\"end_slot\":1,\"lower_tick\":1,\"upper_tick\":1,\"tick_step\":1,\"max_orders\":1}")
-  );
+    #[test(fixture = "auction_actors")]
+    fn explicit_close_before_deadline_rejects() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        seed_standard_epoch();
+        test::expect_any_reject_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+        test::assert(EpochStatus == 1);
+    }
+
+    #[test(fixture = "auction_actors")]
+    fn closed_epoch_order_cannot_cancel_during_a_new_epoch() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionPaused = 0;
+        EpochId = 2;
+        EpochStatus = 1;
+        EpochEndSlot = 10;
+        EpochStatusById[1] = 2;
+        seed_bid(
+            order_id: Name::parse("oldbid"),
+            owner: owner,
+            order_epoch: 1,
+            amount: 10,
+            limit_tick: 1_000_000,
+        );
+        test::expect_any_reject_as(
+            actor: "owner",
+            kotoage: "cancel_order",
+            arguments: { order_id: Name::parse("oldbid") },
+        );
+        test::assert(OrderStatus.get(Name::parse("oldbid")).unwrap_or(0) == 1);
+    }
+
+    #[test(fixture = "auction_actors")]
+    fn prior_epoch_order_uses_stored_clearing_snapshot() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        AuctionContractId = owner;
+        EpochId = 2;
+        EpochStatus = 1;
+        EpochStatusById[1] = 2;
+        EpochClearingTickById[1] = 1_000_000;
+        OrderByIndex[1] = Name::parse("oldbid");
+        NextOrderIndex = 2;
+        EpochClearingBaseById[1] = 5;
+        EpochBidBaseAtClearingById[1] = 10;
+        EpochAskBaseAtClearingById[1] = 5;
+        seed_bid(
+            order_id: Name::parse("oldbid"),
+            owner: owner,
+            order_epoch: 1,
+            amount: 10,
+            limit_tick: 1_000_000,
+        );
+        let base_out = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("oldbid") },
+        );
+        test::assert(base_out == 5);
+        test::assert(OrderStatus.get(Name::parse("oldbid")).unwrap_or(0) == 3);
+        test::assert(OrderQuoteRefund.get(Name::parse("oldbid")).unwrap_or(zero_quantity()) == 5);
+    }
+
+    #[test]
+    fn partial_fills_conserve_indivisible_base_and_quote() {
+        let first = filled_prefix(1, 2, 3, 0);
+        let second = filled_prefix(2, 2, 3, 0);
+        let last = filled_prefix(3, 2, 3, 0);
+        test::assert(first == 0 && second - first == 1 && last - second == 1);
+        let first_cost = quote_for_base(base_amount: second, tick: 1_500_000, scale: 0);
+        let total_cost = quote_for_base(base_amount: last, tick: 1_500_000, scale: 0);
+        test::assert(first_cost == 1 && total_cost - first_cost == 2 && total_cost == 3);
+        test::assert(base_capacity_for_bid(quote_amount: 2, tick: 1_500_000, scale: 0) == 1);
+    }
+
+    #[test(fixture = "auction_actors")]
+    fn clearing_prefers_lower_imbalance_at_equal_volume() {
+        let owner = test::actor_account("owner");
+        let guardian = test::actor_account("guardian");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                custody_account: AccountId::parse(
+                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
+                ),
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        seed_initialized_auction(owner: owner, guardian: guardian);
+        EpochId = 1;
+        EpochStatus = 1;
+        EpochLowerTick = 1_000_000;
+        EpochUpperTick = 3_000_000;
+        EpochTickStep = 1_000_000;
+        // A later epoch must still clear after more than 64 historical submissions.
+        EpochFirstOrderIndexById[1] = 70;
+        NextOrderIndex = 72;
+        OrderByIndex[70] = Name::parse("bid");
+        OrderByIndex[71] = Name::parse("ask");
+        seed_bid(
+            order_id: Name::parse("bid"),
+            owner: owner,
+            order_epoch: 1,
+            amount: 30,
+            limit_tick: 3_000_000,
+        );
+        OrderOwner[Name::parse("ask")] = owner;
+        OrderEpoch[Name::parse("ask")] = 1;
+        OrderSide[Name::parse("ask")] = 2;
+        OrderAmount[Name::parse("ask")] = 10;
+        OrderLimitTick[Name::parse("ask")] = 1_000_000;
+        OrderStatus[Name::parse("ask")] = 1;
+        let clearing = compute_clearing();
+        test::assert(clearing.0 == 3_000_000);
+        test::assert(clearing.1 == 10);
+        test::assert(clearing.2 == clearing.3);
+    }
 }

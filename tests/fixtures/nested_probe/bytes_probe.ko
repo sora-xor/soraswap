@@ -1,0 +1,11 @@
+seiyaku NestedProbeBytesState {
+  state bytes Stored;
+
+  hajimari(bytes value) {
+    Stored = value;
+  }
+
+  view fn get_value() authorize(anyone) -> bytes {
+    return Stored;
+  }
+}

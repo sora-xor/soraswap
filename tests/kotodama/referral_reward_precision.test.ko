@@ -1,0 +1,12 @@
+module ReferralRewardPrecision {
+    koto_test { target: "../../contracts/referral/registry.ko" }
+
+    #[test]
+    fn split_allocates_whole_reward_units_and_the_remainder_to_parent() {
+        test::assert(direct_reward(3, 7000, 0) == 2);
+        let quantity amount = 1.01;
+        let direct = direct_reward(amount, 7000, 2);
+        test::assert(direct == 0.70 && amount - direct == 0.31);
+        test::assert(direct_reward(0.0000000000000000000000000001, 5000, 28) == 0);
+    }
+}

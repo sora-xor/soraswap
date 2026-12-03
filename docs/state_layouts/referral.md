@@ -42,3 +42,4 @@ Notes:
 - `MemberOwner` binds each named member to the caller that created it.
 - `ParentMember` links a child member to an upstream member whose owner receives the routed parent-share accrual.
 - `mirror_member()` reports the selected member plus its linked parent member, if present, through `/v1/contracts/view`.
+- Accruals must fit the registered reward asset’s precision. For a member with a parent, the direct share rounds down to the asset’s smallest unit and the parent receives the remainder. Both claims together account for the full funded amount.

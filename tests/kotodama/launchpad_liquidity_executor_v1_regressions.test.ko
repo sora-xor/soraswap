@@ -1,0 +1,221 @@
+module LaunchpadLiquidityExecutorV1Regressions {
+    koto_test {
+        target: "../../contracts/launchpad/liquidity_executor.ko",
+    }
+
+    fixture executor_actors {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("factory", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("factory", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn lifecycle_derives_custody_and_starts_paused_with_zero_aggregates() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::assert(ExecutorInitialized == 1);
+        test::assert(ExecutorPaused == 1);
+        test::assert(ExecutorContractAccount != ExecutorOwner);
+        test::assert(ExecutorContractAccount != test::actor_account("factory"));
+        test::assert(ExecutorContractAccount != test::actor_account("guardian"));
+        test::assert(SeedCount == 0);
+        test::assert(TotalBaseAmount == zero_quantity());
+        test::assert(TotalQuoteAmount == zero_quantity());
+        test::assert(TotalShares == zero_quantity());
+        test::assert(LastSeedSlot == 0);
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn owner_cannot_also_be_the_sale_factory() {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+            expected: LaunchpadLiquidityExecutorError::InvalidAuthoritySeparation,
+        );
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn paused_executor_rejects_factory_before_asset_staging() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "factory",
+            kotoage: "seed_liquidity",
+            arguments: {
+                amount_in: 1,
+                min_out: 1,
+            },
+            expected: LaunchpadLiquidityExecutorError::ExecutorPaused,
+        );
+        test::assert(SeedCount == 0);
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn non_factory_caller_is_rejected_before_asset_staging() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "seed_liquidity",
+            arguments: {
+                amount_in: 1,
+                min_out: 1,
+            },
+            expected: LaunchpadLiquidityExecutorError::SaleFactoryMismatch,
+        );
+        test::assert(SeedCount == 0);
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn both_quantity2_legs_must_be_positive() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
+        test::expect_reject_as(
+            actor: "factory",
+            kotoage: "seed_liquidity",
+            arguments: {
+                amount_in: 0,
+                min_out: 1,
+            },
+            expected: LaunchpadLiquidityExecutorError::ZeroLiquidity,
+        );
+        test::expect_reject_as(
+            actor: "factory",
+            kotoage: "seed_liquidity",
+            arguments: {
+                amount_in: 1,
+                min_out: 0,
+            },
+            expected: LaunchpadLiquidityExecutorError::ZeroLiquidity,
+        );
+        test::assert(SeedCount == 0);
+        test::assert(TotalShares == zero_quantity());
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn guardian_can_pause_but_cannot_resume() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "set_paused", arguments: { paused: 1 });
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "set_paused",
+            arguments: { paused: 0 },
+            expected: LaunchpadLiquidityExecutorError::ExecutorOwnerMismatch,
+        );
+        test::assert(ExecutorPaused == 1);
+    }
+
+    #[test(fixture = "executor_actors")]
+    fn nested_transfer_delegation_rejects_broad_permission_before_target_call() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                pool_contract: b"\x01",
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                sale_factory_account: AccountId::parse(
+                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
+                ),
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse(
+                    "{\"name\":\"CanTransferAssetWithDefinition\",\"payload\":{\"asset_definition\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM\"}}",
+                ),
+                enabled: true,
+            },
+            expected: LaunchpadLiquidityExecutorError::InvalidTransferPermission,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse("{}"),
+                enabled: false,
+            },
+            expected: LaunchpadLiquidityExecutorError::InvalidTransferPermission,
+        );
+    }
+}

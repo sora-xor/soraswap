@@ -1,0 +1,256 @@
+module DlmmRouterV1Regressions {
+    koto_test { target: "../../contracts/dlmm/dlmm_router.ko" }
+
+    fixture router_actors {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("guardian", "AssetOps");
+    }
+
+    #[test(fixture = "router_actors")]
+    fn lifecycle_is_immutable_and_starts_paused() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::assert(RouterInitialized == 1);
+        test::assert(RouterPaused == 1);
+        test::assert(RouterOwner == test::actor_account("owner"));
+        test::assert(RouterContractAccount != test::actor_account("owner"));
+        test::assert(SwapHistoryHead == 0);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn identical_assets_are_rejected_before_state_initialization() {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+            expected: DlmmRouterError::IdenticalAssets,
+        );
+    }
+
+    #[test(fixture = "router_actors")]
+    fn guardian_can_pause_but_cannot_resume() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "set_paused", arguments: { paused: 1 });
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "set_paused",
+            arguments: { paused: 0 },
+            expected: DlmmRouterError::RouterOwnerMismatch,
+        );
+        test::assert(RouterPaused == 1);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn paused_swap_rejects_before_staging_or_history() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "route_swap",
+            arguments: {
+                amount_in: 1,
+                input_is_base: 1,
+                min_out: 0,
+            },
+            expected: DlmmRouterError::RouterPaused,
+        );
+        test::assert(SwapHistoryHead == 0);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn invalid_direction_rejects_before_staging_or_nested_call() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "route_swap",
+            arguments: {
+                amount_in: 1,
+                input_is_base: 2,
+                min_out: 0,
+            },
+            expected: DlmmRouterError::InvalidDirection,
+        );
+        test::assert(SwapHistoryHead == 0);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn direct_quote_uses_quantity_ratio_without_integer_product_overflow() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        let output = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "quote_direct",
+            arguments: {
+                reserve_in: 10000,
+                reserve_out: 10000,
+                amount_in: 1000,
+                fee_pips: 3000,
+            },
+        );
+        test::assert(output > 900);
+        test::assert(output < 1000);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn bin_quote_caps_output_at_available_reserve() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        let output = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "quote_bin",
+            arguments: {
+                reserve_base: 100,
+                reserve_quote: 100,
+                amount_in: 1000,
+                fee_pips: 0,
+                bin_id: 0,
+                bin_step: 1,
+                input_is_base: 1,
+                min_reserve_base: 10,
+                min_reserve_quote: 25,
+            },
+        );
+        test::assert(output == 75);
+    }
+
+    #[test(fixture = "router_actors")]
+    fn invalid_reserve_floor_is_rejected() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "quote_bin",
+            arguments: {
+                reserve_base: 100,
+                reserve_quote: 10,
+                amount_in: 1,
+                fee_pips: 0,
+                bin_id: 0,
+                bin_step: 1,
+                input_is_base: 1,
+                min_reserve_base: 0,
+                min_reserve_quote: 11,
+            },
+            expected: DlmmRouterError::InvalidReserve,
+        );
+    }
+
+    #[test(fixture = "router_actors")]
+    fn nested_transfer_delegation_rejects_broad_permission_before_target_call() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                default_fee_pips: 3000,
+                pool_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            },
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse(
+                    "{\"name\":\"CanTransferAssetWithDefinition\",\"payload\":{\"asset_definition\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM\"}}",
+                ),
+                enabled: true,
+            },
+            expected: DlmmRouterError::InvalidTransferPermission,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_nested_transfer_permission",
+            arguments: {
+                transfer_permission: Json::parse("{}"),
+                enabled: false,
+            },
+            expected: DlmmRouterError::InvalidTransferPermission,
+        );
+    }
+}

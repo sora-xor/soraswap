@@ -1,0 +1,5 @@
+seiyaku NestedProbeCallee {
+  kotoage fn noop() authorize(anyone) -> int {
+    return 13;
+  }
+}
