@@ -338,6 +338,50 @@ class TraderUiHandler(BaseHTTPRequestHandler):
 
         contract_console.json_response(self, HTTPStatus.OK, payload)
 
+    # The height of the last committed block, read from Torii `/status/blocks`. The cockpit
+    # uses it for actions whose arguments name a slot, such as a TWAMM start slot.
+    def handle_chain_height(self, parsed: urllib.parse.ParseResult) -> None:
+        try:
+            query_params = contract_console.parse_bounded_query(parsed.query)
+        except ValueError as exc:
+            contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        environment = str((query_params.pop("environment", [""])[0]) or "").strip()
+
+        try:
+            _, signer, torii_url = self.resolve_proxy_environment(environment)
+        except KeyError as exc:
+            contract_console.json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+            return
+        except ValueError as exc:
+            contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        try:
+            payload = self.execute_upstream_request(
+                environment=environment,
+                signer=signer,
+                torii_url=torii_url,
+                mode="read",
+                path="/status/blocks",
+                query={},
+                request_payload=None,
+            )
+        except ConnectionError as exc:
+            contract_console.json_response(self, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            return
+
+        if payload["ok"]:
+            height = payload.get("response_json")
+            if isinstance(height, bool) or not isinstance(height, int) or height < 1:
+                payload["ok"] = False
+                payload["error_code"] = "invalid_upstream_block_height"
+                payload["error"] = "/status/blocks must return a positive integer height"
+                contract_console.json_response(self, HTTPStatus.BAD_GATEWAY, payload)
+                return
+            payload["block_height"] = height
+        contract_console.json_response(self, HTTPStatus.OK, payload)
+
     def handle_torii_events_sse(
         self, parsed: urllib.parse.ParseResult, upstream_path: str = "/v1/events/sse"
     ) -> None:
@@ -546,6 +590,9 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/pipeline/transactions/status":
             self.handle_pipeline_transaction_status(parsed)
+            return
+        if parsed.path == "/api/status/blocks":
+            self.handle_chain_height(parsed)
             return
         self.serve_static(parsed.path)
 

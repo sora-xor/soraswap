@@ -1,0 +1,100 @@
+module FarmDefectRegressions {
+    koto_test { target: "../../contracts/farms/farm.ko" }
+
+    // The farm is driven through its public entry points with real balances.
+    // The treasury is its own account and the seiyaku may move both assets.
+    fixture farm_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("treasury", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("staker", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        caller("owner");
+        grant_permission("owner", "read_assets:sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("staker", "AssetOps");
+        grant_seiyaku_permission("treasury", "AssetOps");
+        register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        set_balance("staker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        set_balance("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000);
+        set_balance("treasury", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 500);
+        set_balance("treasury", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 500);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn reward_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    // Reward rate 1 per slot, farm opened at slot 1.
+    fn open_farm() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                stake_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                reward_asset: reward_asset(),
+                treasury: test::actor_account("treasury"),
+                reward_rate: 1,
+            },
+        );
+    }
+
+    // A staker waits 50 slots with no budget. A budget of 50 funded at slot 51
+    // is for the slots after 51: one slot later exactly one unit is emitted.
+    #[test(fixture = "farm_market")]
+    fn new_budget_is_not_paid_for_idle_slots_already_passed() {
+        open_farm();
+        test::invoke_kotoage_as(
+            actor: "staker",
+            kotoage: "stake",
+            arguments: { position: Name::parse("alpha"), amount: 100 },
+        );
+        test::set_block_height(height: 51);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 50 });
+        test::set_block_height(height: 52);
+        let emitted = test::invoke_kotoage_as(actor: "owner", kotoage: "sync_slot", arguments: {});
+        test::assert_eq(actual: emitted, expected: 1);
+        test::assert_eq(actual: RewardBudget, expected: 49);
+        test::invoke_kotoage_as(
+            actor: "staker",
+            kotoage: "claim",
+            arguments: { position: Name::parse("alpha") },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("staker"),
+                asset_definition: reward_asset(),
+            ),
+            expected: 1,
+        );
+    }
+
+    // The treasury already holds the tokens: a budget or a stake recorded for
+    // it would move nothing and still be paid out to real stakers.
+    #[test(fixture = "farm_market")]
+    fn treasury_account_cannot_fund_or_stake() {
+        open_farm();
+        test::expect_reject_as(
+            actor: "treasury",
+            kotoage: "fund_rewards",
+            arguments: { amount: 50 },
+            expected: FarmError::SelfTransfer,
+        );
+        test::assert_eq(actual: RewardBudget, expected: 0);
+        test::expect_reject_as(
+            actor: "treasury",
+            kotoage: "stake",
+            arguments: { position: Name::parse("selfstake"), amount: 100 },
+            expected: FarmError::SelfTransfer,
+        );
+        test::assert_eq(actual: TotalStaked, expected: 0);
+    }
+}

@@ -53,6 +53,8 @@ SORASWAP_USDT_ASSET_DEFINITION_ID="${SORASWAP_USDT_ASSET_DEFINITION_ID:-7Dsw1Egq
 SORASWAP_USDC_ASSET_DEFINITION_ID="${SORASWAP_USDC_ASSET_DEFINITION_ID:-4wicsaHQFueXc3GKLG7WoQaKMWWq}"
 SORASWAP_KUSD_ASSET_DEFINITION_ID="${SORASWAP_KUSD_ASSET_DEFINITION_ID:-6Fjwa298w3A7KDnGxjFncsfqj8qC}"
 SORASWAP_N3X_ASSET_DEFINITION_ID="${SORASWAP_N3X_ASSET_DEFINITION_ID:-5N3DQmQr8sx9bKRU87WVkqQR6D2j}"
+# Share token of the launch vault: the vault mints only this asset, never n3x.
+SORASWAP_VN3X_ASSET_DEFINITION_ID="${SORASWAP_VN3X_ASSET_DEFINITION_ID:-6HgSXPEdtzcYGgJz3ej3o4W5Cqc8}"
 SORASWAP_TREASURY_ACCOUNT_DEFAULT="${SORASWAP_TREASURY_ACCOUNT_DEFAULT:-6cmzPVPX94geMqaWMCxbiapYWDHgqvTDmrJvsMZab7asaSfntxyMza6}"
 DEFAULT_LOCALNET_DIR="${SORASWAP_LOCALNET_DIR:-$SORASWAP_ROOT/tmp/iroha-localnet}"
 DEFAULT_LOCAL_CLIENT="$DEFAULT_LOCALNET_DIR/client.toml"
@@ -1755,6 +1757,84 @@ soraswap_ensure_oracle_account_ready() {
   fi
 }
 
+# Checks a cover policy against the manager's product_terms view
+# (configured, min premium rate bps, min term, max term, min breach duration,
+# min observations, min payout, min range width bps) before register_policy,
+# so a refused purchase fails here with the terms instead of an error code.
+soraswap_require_cover_policy_terms() {
+  local label="$1" terms_json="$2" lower="$3" upper="$4" payout="$5" premium="$6"
+  local term_slots="$7" breach_duration_slots="$8" required_observations="$9"
+
+  if ! jq -e \
+    --argjson lower "$lower" \
+    --argjson upper "$upper" \
+    --argjson payout "$payout" \
+    --argjson premium "$premium" \
+    --argjson term "$term_slots" \
+    --argjson breach "$breach_duration_slots" \
+    --argjson observations "$required_observations" \
+    'length == 8 and (map(tonumber) as $t
+      | $t[0] == 1
+      and $premium * 10000 >= $payout * $t[1]
+      and $term >= $t[2] and $term <= $t[3]
+      and $breach >= $t[4] and $breach <= $term
+      and $observations >= $t[5] and $observations <= 64
+      and $payout >= $t[6]
+      and ($upper - $lower) * 10000 >= $upper * $t[7])' \
+    <<<"$terms_json" >/dev/null; then
+    echo "$label: cover policy [$lower,$upper] payout $payout premium $premium term $term_slots breach $breach_duration_slots observations $required_observations does not meet the manager's product terms $terms_json" >&2
+    return 1
+  fi
+}
+
+# init_sale refuses a claim start more than max_sale_duration_slots after the
+# current block (SaleTooLong); check it first so a long delay fails with the limit.
+soraswap_require_launchpad_sale_window() {
+  local config="$1" contract="$2" label="$3" claim_start_slot="$4" current_slot="$5" max_slots
+  max_slots="$(contract_view_result_json "$(
+    submit_contract_view "$config" "$contract" max_sale_duration_slots "$SORASWAP_SMOKE_GAS_LIMIT"
+  )" | jq -er 'tonumber')" || {
+    echo "$label: unable to read the sale factory's max_sale_duration_slots" >&2
+    return 1
+  }
+  if (( claim_start_slot - current_slot > max_slots )); then
+    echo "$label: claim start $claim_start_slot is $(( claim_start_slot - current_slot )) slots after block $current_slot; the sale factory allows at most $max_slots" >&2
+    return 1
+  fi
+}
+
+# The perps engine's trader_gain: scaled / 10000 rounded toward minus infinity,
+# so a fractional loss is charged as a whole unit.
+soraswap_perps_trader_gain() {
+  local scaled="$1"
+  if (( scaled >= 0 )); then
+    print -r -- $(( scaled / 10000 ))
+  else
+    print -r -- $(( 0 - ((9999 - scaled) / 10000) ))
+  fi
+}
+
+# The perps engine's maintenance requirement: the notional at the mark,
+# ceil(|size| * mark / 10000), times the maintenance rate, rounded up.
+soraswap_perps_maintenance_margin() {
+  local size="$1" mark_price_bps="$2" maintenance_margin_bps="$3" notional
+  (( size < 0 )) && size=$(( 0 - size ))
+  notional=$(( (size * mark_price_bps + 9999) / 10000 ))
+  print -r -- $(( (notional * maintenance_margin_bps + 9999) / 10000 ))
+}
+
+# Prints an option series' writer free collateral (series_collateral[3]): the
+# writer's funded collateral no open position reserves, plus premiums and
+# released collateral. A series renewal (sync_series) pays it to the writer.
+soraswap_options_series_free_collateral() {
+  local config="$1" contract="$2" series_id="$3"
+  contract_view_result_json "$(
+    submit_contract_view "$config" "$contract" series_collateral "$SORASWAP_SMOKE_GAS_LIMIT" "$(
+      jq -cn --arg series_id "$series_id" '{ series_id: $series_id }'
+    )"
+  )" | jq -er '.[3] | tonumber'
+}
+
 soraswap_call_contract_as_oracle_and_wait() {
   local source_config="$1"
   local contract_id="$2"
@@ -1766,7 +1846,7 @@ soraswap_call_contract_as_oracle_and_wait() {
   local permission
   case "$entrypoint" in
     publish_market_oracle) permission=Oracle ;;
-    publish_shout_mark|settle_outperformance_series|record_observation) permission=Entry ;;
+    publish_shout_mark|settle_outperformance_series|settle_shout_series|record_observation) permission=Entry ;;
     *) echo "unrecognized oracle entrypoint: $entrypoint" >&2; return 1 ;;
   esac
   ensure_contract_permission "$source_config" "$SORASWAP_ACTIVE_ORACLE_ACCOUNT" "$contract_id" "$permission" || return 1
@@ -5847,26 +5927,24 @@ EOF
   exit 1
 }
 
+# The treasury receives farm stakes and rewards, referral accruals, launchpad
+# proceeds and bridge locks from the signing authority and pays them back out.
+# The contracts refuse a transfer from an account to itself (`SelfTransfer`),
+# so the treasury is never the signer. The mode argument is accepted for the
+# callers' uniform signature; every mode uses the same rule.
 treasury_account_for_mode() {
   local mode="$1"
-  if [[ -n "${SORASWAP_TREASURY_ACCOUNT:-}" ]]; then
-    echo "$SORASWAP_TREASURY_ACCOUNT"
-    return 0
-  fi
+  local treasury="${SORASWAP_TREASURY_ACCOUNT:-$SORASWAP_TREASURY_ACCOUNT_DEFAULT}"
 
-  if [[ -n "${SORASWAP_AUTHORITY:-}" ]]; then
-    echo "$SORASWAP_AUTHORITY"
-    return 0
+  if [[ -z "$treasury" ]]; then
+    echo "no treasury account for $mode: set SORASWAP_TREASURY_ACCOUNT" >&2
+    return 1
   fi
-
-  case "$mode" in
-    local|testnet)
-      echo "$SORASWAP_TREASURY_ACCOUNT_DEFAULT"
-      ;;
-    *)
-      echo "$SORASWAP_TREASURY_ACCOUNT_DEFAULT"
-      ;;
-  esac
+  if [[ -n "${SORASWAP_AUTHORITY:-}" && "$treasury" == "$SORASWAP_AUTHORITY" ]]; then
+    echo "SORASWAP_TREASURY_ACCOUNT must differ from the signing authority for $mode: farms, referral and the bridge vault refuse transfers from an account to itself" >&2
+    return 1
+  fi
+  echo "$treasury"
 }
 
 account_exists() {
@@ -6984,6 +7062,54 @@ normalize_contract_deploy_response_json() {
   jq -c . <<<"$response_json"
 }
 
+# Read the complete sparse index from a known registered bin. Numeric fields
+# remain canonical decimal strings, including reserves with sub-atom fees.
+soraswap_dlmm_book_snapshot() {
+  local config="$1" pool="$2" gas="$3" anchor="$4" seed="$5"
+  local id="$anchor" payload index result count previous next first_next snapshot='[]'
+  local -A seen
+  local step=0 ascending=0
+  while (( step < 64 )); do
+    if [[ -n "${seen[$id]:-}" ]]; then break; fi
+    seen[$id]=1
+    payload="$(jq -cn --arg id "$id" '{bin_id: $id}')" || return 1
+    index="$(submit_contract_view "$config" "$pool" mirror_bin_index "$gas" "$payload" | jq -ce '.result')" || return 1
+    count="$(jq -er '.[3] | tonumber' <<<"$index")" || return 1
+    if (( count == 0 )); then print -r -- '[]'; return 0; fi
+    if [[ "$(jq -er '.[0]' <<<"$index")" != "1" ]]; then
+      previous="$(jq -er '.[1]' <<<"$index")" || return 1
+      next="$(jq -er '.[2]' <<<"$index")" || return 1
+      if (( step == 0 )); then
+        if (( previous < id )); then id="$previous"; continue; fi
+        if (( next > id )); then id="$next"; continue; fi
+        if [[ "$id" != "$seed" ]]; then id="$seed"; continue; fi
+      fi
+      echo "DLMM snapshot requires an indexed seed anchor" >&2
+      return 1
+    fi
+    result="$(submit_contract_view "$config" "$pool" mirror_bin "$gas" "$payload" | jq -ce '.result')" || return 1
+    snapshot="$(jq -cn --argjson bins "$snapshot" --argjson id "$id" --argjson result "$result" \
+      '$bins + [{bin_id: $id, result: $result}]')" || return 1
+    (( step += 1 ))
+    if (( step == count )); then print -r -- "$snapshot"; return 0; fi
+    previous="$(jq -er '.[1]' <<<"$index")" || return 1
+    next="$(jq -er '.[2]' <<<"$index")" || return 1
+    if (( step == 1 )); then first_next="$next"; fi
+    if (( ascending == 0 && previous < id )); then
+      id="$previous"
+    elif (( ascending == 0 )); then
+      ascending=1
+      id="$first_next"
+    elif (( next > id )); then
+      id="$next"
+    else
+      break
+    fi
+  done
+  echo "DLMM index links disagree with the registered bin count" >&2
+  return 1
+}
+
 contract_view_result_json() {
   local response_json="$1"
   jq -c '
@@ -7574,7 +7700,9 @@ call_contract_and_wait() {
 
   if [[ -z "${5:-}" ]]; then
     case "$entrypoint" in
-      set_nested_transfer_permission|route_swap|route_exact_in_base|route_exact_in_quote|seed_liquidity|finalize_sale_activation|native_twamm_tick)
+      # configure_seed_liquidity reads the pinned executor's pair through a nested
+      # view on a sale factory's first seeding call, so it is sized the same way.
+      set_nested_transfer_permission|route_swap|route_exact_in_base|route_exact_in_quote|configure_seed_liquidity|seed_liquidity|finalize_sale_activation|native_twamm_tick)
         gas_limit="$(soraswap_nested_call_gas_limit "$config" "$contract_id" "$entrypoint" "$payload_json")" || return 1
         ;;
     esac

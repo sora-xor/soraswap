@@ -1,0 +1,549 @@
+module VaultsManagerRegressions {
+    koto_test { target: "../../contracts/vaults/manager.ko" }
+
+    fixture vault_actors {
+        actor("owner");
+        actor("custody");
+        actor("alice");
+        actor("bob");
+        actor("auditor");
+        caller("auditor");
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_permission("auditor", "read_assets:custody");
+        grant_permission("auditor", "read_assets:alice");
+        grant_permission("auditor", "read_assets:bob");
+        grant_permission("auditor", "transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("alice", "Admin");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("bob", "AssetOps");
+        grant_seiyaku_permission("custody", "AssetOps");
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("custody", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 40);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn underlying() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn share_token() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn vault() -> Name {
+        return Name::parse("savings");
+    }
+
+    fn assets_of(AccountId holder) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: holder, asset_definition: underlying()),
+            ),
+        );
+    }
+
+    fn tokens_of(AccountId holder) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: holder, asset_definition: share_token()),
+            ),
+        );
+    }
+
+    // What the vault holds for its depositors: the custody account started with 40 of its own.
+    fn vault_assets_held() -> int {
+        return assets_of(test::actor_account("custody")) - 40;
+    }
+
+    fn recorded(quantity amount) -> int {
+        return decimal::to_int_exact(value: decimal::from_quantity(value: amount));
+    }
+
+    fn vault_assets_recorded() -> int {
+        return recorded(VaultTotalAssets.get(key: vault()).unwrap_or(default: 0))
+            + recorded(VaultPendingAssets.get(key: vault()).unwrap_or(default: 0));
+    }
+
+    // The vault opens at slot 100.
+    fn open_vault(int async_redeem) {
+        test::set_block_height(height: 100);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: vault(),
+                underlying_asset: underlying(),
+                share_asset: share_token(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: async_redeem,
+            },
+        );
+    }
+
+    fn alice_deposits(quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "deposit",
+            arguments: {
+                vault_id: vault(),
+                amount: amount,
+            },
+        );
+    }
+
+    fn alice_requests(Name request_id, quantity shares) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "request_redeem",
+            arguments: {
+                vault_id: vault(),
+                request_id: request_id,
+                shares: shares,
+            },
+        );
+    }
+
+    fn alice_claims(Name request_id) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "claim_redeem",
+            arguments: { request_id: request_id },
+        );
+    }
+
+    fn bob_deposits(quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "deposit",
+            arguments: {
+                vault_id: vault(),
+                amount: amount,
+            },
+        );
+    }
+
+    fn bob_requests(Name request_id, quantity shares) {
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "request_redeem",
+            arguments: {
+                vault_id: vault(),
+                request_id: request_id,
+                shares: shares,
+            },
+        );
+    }
+
+    fn bob_claims(Name request_id) {
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "claim_redeem",
+            arguments: { request_id: request_id },
+        );
+    }
+
+    fn owner_sets_delay(int delay_slots) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_redeem_delay",
+            arguments: {
+                vault_id: vault(),
+                delay_slots: delay_slots,
+            },
+        );
+    }
+
+    fn alice_gives_bob(quantity tokens) {
+        ledger::asset::transfer(
+            source: test::actor_account("alice"),
+            destination: test::actor_account("bob"),
+            asset_definition: share_token(),
+            amount: tokens,
+        );
+    }
+
+    // Audit finding 13: Alice deposits, hands her share tokens to Bob, and
+    // the deposit could be redeemed by neither.
+    #[test(fixture = "vault_actors")]
+    fn share_tokens_redeem_for_whoever_holds_them() {
+        open_vault(0);
+        alice_deposits(100);
+        test::assert_eq(actual: tokens_of(test::actor_account("alice")), expected: 100);
+        alice_gives_bob(100);
+        bob_requests(Name::parse("bob-r"), 100);
+        bob_claims(Name::parse("bob-r"));
+        test::assert_eq(actual: assets_of(test::actor_account("bob")), expected: 1100);
+        test::assert_eq(actual: tokens_of(test::actor_account("bob")), expected: 0);
+        test::assert_eq(actual: vault_assets_held(), expected: 0);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "request_redeem",
+            arguments: {
+                vault_id: vault(),
+                request_id: Name::parse("alice-r"),
+                shares: 1,
+            },
+            expected: VaultError::InsufficientShares,
+        );
+        test::assert_eq(actual: assets_of(test::actor_account("alice")), expected: 900);
+    }
+
+    #[test(fixture = "vault_actors")]
+    fn a_holder_without_tokens_redeems_nothing_from_other_depositors() {
+        open_vault(0);
+        alice_deposits(100);
+        bob_deposits(50);
+        alice_gives_bob(100);
+        test::expect_any_reject_as(
+            actor: "alice",
+            kotoage: "request_redeem",
+            arguments: {
+                vault_id: vault(),
+                request_id: Name::parse("alice-r"),
+                shares: 1,
+            },
+        );
+        test::assert(!RequestOwner.contains(key: Name::parse("alice-r")));
+        test::assert_eq(actual: vault_assets_held(), expected: 150);
+        test::assert_eq(actual: vault_assets_recorded(), expected: 150);
+    }
+
+    // Vaults item of audit finding 22: the caller picked the claim slot.
+    #[test(fixture = "vault_actors")]
+    fn async_claim_waits_for_the_request_slot_plus_the_vault_delay() {
+        open_vault(1);
+        alice_deposits(100);
+        alice_requests(Name::parse("alice-r"), 100);
+        let int claim_slot = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "request_claim_slot",
+            arguments: { request_id: Name::parse("alice-r") },
+        );
+        test::assert_eq(actual: claim_slot, expected: 101);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "claim_redeem",
+            arguments: { request_id: Name::parse("alice-r") },
+            expected: VaultError::ClaimNotReady,
+        );
+        test::set_block_height(height: 101);
+        alice_claims(Name::parse("alice-r"));
+        test::assert_eq(actual: assets_of(test::actor_account("alice")), expected: 1000);
+    }
+
+    #[test(fixture = "vault_actors")]
+    fn redeem_delay_is_the_vault_owners_setting_and_fixed_per_request() {
+        open_vault(1);
+        let int built_in = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "redeem_delay_slots",
+            arguments: { vault_id: vault() },
+        );
+        test::assert_eq(actual: built_in, expected: 1);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "set_redeem_delay",
+            arguments: {
+                vault_id: vault(),
+                delay_slots: 1,
+            },
+            expected: VaultError::VaultOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_redeem_delay",
+            arguments: {
+                vault_id: vault(),
+                delay_slots: 0,
+            },
+            expected: VaultError::InvalidRedeemDelay,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_redeem_delay",
+            arguments: {
+                vault_id: vault(),
+                delay_slots: 1000001,
+            },
+            expected: VaultError::InvalidRedeemDelay,
+        );
+        owner_sets_delay(20);
+        alice_deposits(100);
+        alice_requests(Name::parse("alice-r"), 60);
+        owner_sets_delay(1000000);
+        test::assert(
+            RequestClaimSlot.get(key: Name::parse("alice-r")).unwrap_or(default: 0) == 120,
+        );
+        test::set_block_height(height: 119);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "claim_redeem",
+            arguments: { request_id: Name::parse("alice-r") },
+            expected: VaultError::ClaimNotReady,
+        );
+        test::set_block_height(height: 120);
+        alice_claims(Name::parse("alice-r"));
+        test::assert_eq(actual: assets_of(test::actor_account("alice")), expected: 960);
+    }
+
+    #[test(fixture = "vault_actors")]
+    fn synchronous_vault_claims_in_the_request_slot_and_takes_no_delay() {
+        open_vault(0);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_redeem_delay",
+            arguments: {
+                vault_id: vault(),
+                delay_slots: 5,
+            },
+            expected: VaultError::InvalidRedeemDelay,
+        );
+        alice_deposits(100);
+        alice_requests(Name::parse("alice-r"), 100);
+        alice_claims(Name::parse("alice-r"));
+        test::assert_eq(actual: assets_of(test::actor_account("alice")), expected: 1000);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "claim_redeem",
+            arguments: { request_id: Name::parse("alice-r") },
+            expected: VaultError::RequestNotOpen,
+        );
+    }
+
+    // Assets held = assets owed to outstanding share tokens + pending claims,
+    // after each step of a mixed sequence.
+    #[test(fixture = "vault_actors")]
+    fn custody_matches_outstanding_tokens_plus_pending_claims() {
+        open_vault(1);
+        owner_sets_delay(50);
+        let alice = test::actor_account("alice");
+        let bob = test::actor_account("bob");
+        alice_deposits(300);
+        bob_deposits(200);
+        test::assert_eq(actual: vault_assets_held(), expected: tokens_of(alice) + tokens_of(bob));
+        test::assert_eq(actual: vault_assets_recorded(), expected: 500);
+        alice_gives_bob(120);
+        test::assert_eq(actual: vault_assets_held(), expected: tokens_of(alice) + tokens_of(bob));
+        bob_requests(Name::parse("bob-r"), 250);
+        test::assert_eq(actual: tokens_of(bob), expected: 70);
+        test::assert_eq(
+            actual: vault_assets_held(),
+            expected: tokens_of(alice) + tokens_of(bob) + 250,
+        );
+        test::assert(VaultTotalShares.get(key: vault()).unwrap_or(default: 0) == 250);
+        test::assert(VaultPendingAssets.get(key: vault()).unwrap_or(default: 0) == 250);
+        test::assert_eq(actual: vault_assets_recorded(), expected: 500);
+        alice_requests(Name::parse("alice-r"), 80);
+        alice_deposits(30);
+        test::assert_eq(
+            actual: vault_assets_held(),
+            expected: tokens_of(alice) + tokens_of(bob) + 250 + 80,
+        );
+        test::assert_eq(actual: vault_assets_recorded(), expected: 530);
+        test::set_block_height(height: 150);
+        bob_claims(Name::parse("bob-r"));
+        test::assert_eq(actual: assets_of(bob), expected: 1050);
+        test::assert_eq(
+            actual: vault_assets_held(),
+            expected: tokens_of(alice) + tokens_of(bob) + 80,
+        );
+        test::assert_eq(actual: vault_assets_recorded(), expected: 280);
+        alice_claims(Name::parse("alice-r"));
+        test::assert_eq(actual: vault_assets_held(), expected: tokens_of(alice) + tokens_of(bob));
+        test::assert_eq(actual: vault_assets_held(), expected: 200);
+        test::assert(VaultPendingAssets.get(key: vault()).unwrap_or(default: 1) == 0);
+        let quantity pending = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "vault_pending_assets",
+            arguments: { vault_id: vault() },
+        );
+        test::assert(pending == 0);
+        alice_requests(Name::parse("alice-r2"), 130);
+        bob_requests(Name::parse("bob-r2"), 70);
+        test::set_block_height(height: 200);
+        alice_claims(Name::parse("alice-r2"));
+        bob_claims(Name::parse("bob-r2"));
+        test::assert_eq(actual: vault_assets_held(), expected: 0);
+        test::assert_eq(actual: vault_assets_recorded(), expected: 0);
+        test::assert_eq(actual: assets_of(alice), expected: 880);
+        test::assert_eq(actual: assets_of(bob), expected: 1120);
+    }
+
+    #[test(fixture = "vault_actors")]
+    fn only_the_requester_claims_a_pending_redemption() {
+        open_vault(0);
+        alice_deposits(100);
+        alice_requests(Name::parse("alice-r"), 100);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "claim_redeem",
+            arguments: { request_id: Name::parse("alice-r") },
+            expected: VaultError::RequestOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "request_redeem",
+            arguments: {
+                vault_id: vault(),
+                request_id: Name::parse("alice-r"),
+                shares: 1,
+            },
+            expected: VaultError::RequestAlreadyExists,
+        );
+    }
+
+    // With the token as the only claim, a second vault minting the same token
+    // would let its depositors redeem from the first.
+    #[test(fixture = "vault_actors")]
+    fn a_share_token_names_one_vault_only() {
+        open_vault(0);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: Name::parse("second"),
+                underlying_asset: underlying(),
+                share_asset: share_token(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: 0,
+            },
+            expected: VaultError::ShareAssetAlreadyBound,
+        );
+    }
+
+    fn other_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+    }
+
+    // A vault whose share token is its own underlying asset mints that asset
+    // one for one against each deposit: every depositor keeps what they paid
+    // in and gains as much again, and the asset's other holders are diluted.
+    #[test(fixture = "vault_actors")]
+    fn a_vault_never_mints_its_own_underlying_asset() {
+        test::set_block_height(height: 100);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: vault(),
+                underlying_asset: underlying(),
+                share_asset: underlying(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: 0,
+            },
+            expected: VaultError::ShareAssetIsUnderlying,
+        );
+        test::assert(!VaultOwner.contains(key: vault()));
+        test::assert(!VaultByShareAsset.contains(key: underlying()));
+    }
+
+    // The same with the asset another vault holds as its backing: the second
+    // vault would mint the asset the first vault's depositors redeem against.
+    #[test(fixture = "vault_actors")]
+    fn a_vault_never_mints_another_vaults_underlying_asset() {
+        open_vault(0);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: Name::parse("second"),
+                underlying_asset: other_asset(),
+                share_asset: underlying(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: 0,
+            },
+            expected: VaultError::ShareAssetIsUnderlying,
+        );
+        test::assert(!VaultOwner.contains(key: Name::parse("second")));
+        test::assert(!VaultByShareAsset.contains(key: underlying()));
+    }
+
+    // A vault of another vault's share tokens holds those tokens as its
+    // backing and mints only its own share token, so it stays allowed.
+    #[test(fixture = "vault_actors")]
+    fn a_vault_may_hold_another_vaults_share_token() {
+        open_vault(0);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: Name::parse("second"),
+                underlying_asset: share_token(),
+                share_asset: other_asset(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: 0,
+            },
+        );
+        test::assert(VaultOwner.contains(key: Name::parse("second")));
+        let binding = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "vault_binding",
+            arguments: { vault_id: Name::parse("second") },
+        );
+        test::assert(binding.0 == share_token());
+        test::assert(binding.1 == other_asset());
+        test::assert(binding.2 == test::actor_account("custody"));
+        test::expect_reject_as(
+            actor: "auditor",
+            kotoage: "vault_binding",
+            arguments: { vault_id: Name::parse("missing") },
+            expected: VaultError::VaultMissing,
+        );
+    }
+
+    // The ledger moves nothing when an account pays itself, so a deposit from
+    // the custody account would mint share tokens against no new assets.
+    #[test(fixture = "vault_actors")]
+    fn custody_account_cannot_mint_itself_shares() {
+        open_vault(0);
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "deposit",
+            arguments: {
+                vault_id: vault(),
+                amount: 40,
+            },
+            expected: VaultError::SelfTransfer,
+        );
+        test::assert(VaultTotalShares.get(key: vault()).unwrap_or(default: 1) == 0);
+    }
+
+    #[test(fixture = "vault_actors")]
+    fn lifecycle_tick_marks_a_request_ready_once_its_claim_slot_has_come() {
+        open_vault(1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 16,
+                enabled: 1,
+            },
+        );
+        owner_sets_delay(10);
+        alice_deposits(100);
+        alice_requests(Name::parse("alice-r"), 100);
+        test::set_block_height(height: 109);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(VaultLifecycleLastSlot == 109);
+        test::assert(RequestStatus.get(key: Name::parse("alice-r")).unwrap_or(default: 0) == 1);
+        test::set_block_height(height: 110);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(RequestStatus.get(key: Name::parse("alice-r")).unwrap_or(default: 0) == 3);
+        alice_claims(Name::parse("alice-r"));
+        test::assert_eq(actual: assets_of(test::actor_account("alice")), expected: 1000);
+    }
+}

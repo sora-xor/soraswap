@@ -1,8 +1,6 @@
 # Farms State Layout
 
 Singleton scalar state:
-- `FarmInitialized`
-- `FarmOwner`
 - `StakeAsset`
 - `RewardAsset`
 - `Treasury`
@@ -47,4 +45,6 @@ View tuple fields returned by `farm_state()`:
 Notes:
 - Emissions no longer accrue directly as `stake * reward_rate` at stake time.
 - The farm now tracks slot-synced global emissions, per-position reward debt, and remainder carry so funding exhaustion is deterministic across multi-step accrual, claim, and unstake flows.
+- `CurrentSlot` and `LastAccrualSlot` advance on every `sync_slot`, `fund_rewards`, `stake`, `unstake` and `claim`. `RewardBudget` only changes after that sync, so a budget funded after an idle period starts emitting at the funding slot.
+- `RewardBudget` and `StakeOf` are only credited after the matching transfer into `Treasury`; a caller equal to `Treasury` is refused with `SelfTransfer`.
 - Claims round down to the registered reward asset’s scale. Fractional credits below that scale stay on the position and can be claimed after later accruals.

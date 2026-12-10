@@ -1,0 +1,366 @@
+module PortfolioMarginRegressions {
+    koto_test { target: "../../contracts/margin/portfolio_margin.ko" }
+
+    fixture margin_actors {
+        actor("owner");
+        actor("vault");
+        actor("alice");
+        actor("keeper");
+        caller("keeper");
+        grant_permission("keeper", "read_assets:owner");
+        grant_permission("keeper", "read_assets:vault");
+        grant_permission("keeper", "read_assets:alice");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("alice", "Admin");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("keeper", "AssetOps");
+        grant_seiyaku_permission("vault", "AssetOps");
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        set_balance("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 700);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn collateral() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn market() -> Name {
+        return Name::parse("portfolio");
+    }
+
+    fn account() -> Name {
+        return Name::parse("alice-main");
+    }
+
+    fn held(AccountId holder) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: holder, asset_definition: collateral()),
+            ),
+        );
+    }
+
+    fn open_market(decimal risk_weight_bps, decimal liquidation_threshold_bps) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                market_id: market(),
+                collateral_asset: collateral(),
+                collateral_vault: test::actor_account("vault"),
+                risk_weight_bps: risk_weight_bps,
+                liquidation_threshold_bps: liquidation_threshold_bps,
+            },
+        );
+    }
+
+    fn alice_deposits(quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "deposit_collateral",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                amount: amount,
+            },
+        );
+    }
+
+    fn alice_withdraws(quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "withdraw_collateral",
+            arguments: {
+                account_key: account(),
+                amount: amount,
+            },
+        );
+    }
+
+    fn alice_approves(quantity max_exposure) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "approve_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                max_exposure: max_exposure,
+            },
+        );
+    }
+
+    fn owner_locks(quantity exposure_delta) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "lock_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: exposure_delta,
+            },
+        );
+    }
+
+    fn keeper_liquidates() -> quantity {
+        let quantity seized = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "liquidate_account",
+            arguments: { account_key: account() },
+        );
+        return seized;
+    }
+
+    // Audit finding 8: a deposit, an exposure the account never agreed to, a
+    // liquidation, and the whole deposit is the market owner's.
+    #[test(fixture = "margin_actors")]
+    fn market_owner_cannot_lock_exposure_the_account_did_not_approve() {
+        open_market(10000, 10000);
+        alice_deposits(1000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: 1000000,
+            },
+            expected: MarginError::ExposureNotApproved,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "liquidate_account",
+            arguments: { account_key: account() },
+            expected: MarginError::AccountHealthy,
+        );
+        alice_withdraws(1000);
+        test::assert_eq(actual: held(test::actor_account("alice")), expected: 5000);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("vault")), expected: 700);
+    }
+
+    #[test(fixture = "margin_actors")]
+    fn locked_exposure_stays_within_the_account_owners_approval() {
+        open_market(10000, 10000);
+        alice_deposits(1000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "approve_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                max_exposure: 1000000,
+            },
+            expected: MarginError::AccountOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "approve_exposure",
+            arguments: {
+                market_id: Name::parse("other-market"),
+                account_key: account(),
+                max_exposure: 800,
+            },
+            expected: MarginError::AccountMarketMismatch,
+        );
+        alice_approves(800);
+        owner_locks(500);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: 301,
+            },
+            expected: MarginError::ExposureNotApproved,
+        );
+        owner_locks(300);
+        test::assert(AccountExposure.get(key: account()).unwrap_or(default: 0) == 800);
+        let quantity approved = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "exposure_approval",
+            arguments: { account_key: account() },
+        );
+        test::assert(approved == 800);
+    }
+
+    #[test(fixture = "margin_actors")]
+    fn approval_can_be_lowered_to_the_locked_exposure_and_no_further() {
+        open_market(10000, 10000);
+        alice_deposits(1000);
+        alice_approves(800);
+        owner_locks(500);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "approve_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                max_exposure: 499,
+            },
+            expected: MarginError::ApprovalBelowLockedExposure,
+        );
+        alice_approves(500);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: 1,
+            },
+            expected: MarginError::ExposureNotApproved,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "release_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: 500,
+            },
+        );
+        alice_approves(0);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "lock_exposure",
+            arguments: {
+                market_id: market(),
+                account_key: account(),
+                exposure_delta: 1,
+            },
+            expected: MarginError::ExposureNotApproved,
+        );
+        alice_withdraws(1000);
+        test::assert_eq(actual: held(test::actor_account("alice")), expected: 5000);
+    }
+
+    // Every liquidation the entry points can reach has less collateral than
+    // exposure, because registration caps the threshold and the risk weight at
+    // 10000. The threshold is written directly here to leave a remainder.
+    #[test(fixture = "margin_actors")]
+    fn liquidation_takes_exposure_plus_penalty_and_leaves_the_rest() {
+        open_market(10000, 10000);
+        MarketLiquidationThresholdBps[market()] = 15000;
+        alice_deposits(1200);
+        alice_approves(1000);
+        owner_locks(1000);
+        test::assert(keeper_liquidates() == 1050);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 1050);
+        test::assert_eq(actual: held(test::actor_account("vault")), expected: 850);
+        test::assert(AccountCollateral.get(key: account()).unwrap_or(default: 0) == 150);
+        test::assert(AccountExposure.get(key: account()).unwrap_or(default: 1) == 0);
+        test::assert(AccountHealthBps.get(key: account()).unwrap_or(default: 0) == 10000);
+        test::assert(LiquidationCount.get(key: account()).unwrap_or(default: 0) == 1);
+        MarketLiquidationThresholdBps[market()] = 10000;
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "liquidate_account",
+            arguments: { account_key: account() },
+            expected: MarginError::AccountHealthy,
+        );
+        alice_withdraws(150);
+        test::assert_eq(actual: held(test::actor_account("alice")), expected: 3950);
+        test::assert_eq(actual: held(test::actor_account("vault")), expected: 700);
+    }
+
+    #[test(fixture = "margin_actors")]
+    fn liquidation_never_takes_more_than_the_collateral() {
+        open_market(10000, 10000);
+        alice_deposits(1000);
+        alice_approves(2000);
+        owner_locks(2000);
+        test::assert(keeper_liquidates() == 1000);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 1000);
+        test::assert_eq(actual: held(test::actor_account("vault")), expected: 700);
+        test::assert(AccountCollateral.get(key: account()).unwrap_or(default: 1) == 0);
+        test::assert(AccountExposure.get(key: account()).unwrap_or(default: 1) == 0);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "liquidate_account",
+            arguments: { account_key: account() },
+            expected: MarginError::AccountHealthy,
+        );
+    }
+
+    #[test(fixture = "margin_actors")]
+    fn liquidation_penalty_is_the_market_owners_setting_within_the_cap() {
+        open_market(10000, 10000);
+        let decimal built_in = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "liquidation_penalty_bps",
+            arguments: { market_id: market() },
+        );
+        test::assert(built_in == 500);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "set_liquidation_penalty",
+            arguments: {
+                market_id: market(),
+                penalty_bps: 1,
+            },
+            expected: MarginError::MarketOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_liquidation_penalty",
+            arguments: {
+                market_id: market(),
+                penalty_bps: 2001,
+            },
+            expected: MarginError::InvalidLiquidationPenalty,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_liquidation_penalty",
+            arguments: {
+                market_id: market(),
+                penalty_bps: 2000,
+            },
+        );
+        MarketLiquidationThresholdBps[market()] = 15000;
+        alice_deposits(1300);
+        alice_approves(1000);
+        owner_locks(1000);
+        test::assert(keeper_liquidates() == 1200);
+        test::assert(AccountCollateral.get(key: account()).unwrap_or(default: 0) == 100);
+    }
+
+    // Audit suspicion 2. The test host's ledger accepts a transfer of zero, so
+    // this passes there with or without the skip; a node's ledger refuses one.
+    #[test(fixture = "margin_actors")]
+    fn exposure_on_an_empty_account_can_be_cleared() {
+        open_market(10000, 10000);
+        alice_deposits(1000);
+        alice_approves(500);
+        alice_withdraws(1000);
+        owner_locks(500);
+        test::assert(keeper_liquidates() == 0);
+        test::assert(AccountExposure.get(key: account()).unwrap_or(default: 1) == 0);
+        test::assert(LiquidationCount.get(key: account()).unwrap_or(default: 0) == 1);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("vault")), expected: 700);
+    }
+
+    // The ledger moves nothing when an account pays itself, so a deposit from
+    // the vault account would be collateral that never arrived.
+    #[test(fixture = "margin_actors")]
+    fn custody_vault_cannot_credit_itself_collateral() {
+        open_market(10000, 10000);
+        test::expect_reject_as(
+            actor: "vault",
+            kotoage: "deposit_collateral",
+            arguments: {
+                market_id: market(),
+                account_key: Name::parse("vault-own"),
+                amount: 500,
+            },
+            expected: MarginError::SelfTransfer,
+        );
+        test::assert(
+            AccountCollateral.get(key: Name::parse("vault-own")).unwrap_or(default: 0) == 0,
+        );
+    }
+}

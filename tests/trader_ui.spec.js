@@ -522,6 +522,12 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await page.locator("#trade-mode-bar").getByRole("button", { name: /^Settle$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "settle_order"');
 
+  await page.locator("#module-grid").getByRole("button", { name: /^n3x/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "deposit_and_mint"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ usdt_in: "3334", usdc_in: "3333", kusd_in: "3333" });
+
   await page.locator("#module-grid").getByRole("button", { name: /Launchpad/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "contribute_recorded"');
   await submitTraderAction(page);
@@ -535,6 +541,12 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await expect(page.locator("#trade-result")).toContainText("committed");
   expect(callRequests.at(-1).payload).toEqual({ allocation: "alloc-alpha" });
 
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Close Due$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "close_due_sale"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ sale: "seed-alpha" });
+
   await page.locator("#trade-mode-bar").getByRole("button", { name: /^Refund$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "refund_allocation"');
   await expect(page.locator("#trade-preview")).toContainText('"allocation": "alloc-alpha"');
@@ -544,6 +556,13 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   expect(callRequests.at(-1).payload).toEqual({ allocation: "alloc-alpha" });
 
   await page.locator("#module-grid").getByRole("button", { name: /Options/i }).click();
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Write$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "fund_series_collateral"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ series_id: "12", amount: "1000" });
+
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Buy Shout$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "buy_shout"');
   await expect(page.locator("#trade-preview")).not.toContainText('"position_id"');
   await expect(page.locator("#trade-preview")).not.toContainText('"premium_paid"');
@@ -557,16 +576,36 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await expect(page.locator("#trade-result")).toContainText("committed");
   expect(callRequests.at(-1).payload).toEqual({ position_id: "77" });
 
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Settle Expired$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "settle_expired_position"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ position_id: "77" });
+
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Withdraw Collateral$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "withdraw_series_collateral"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ series_id: "12", amount: "100" });
+
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Close Series$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "close_series"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ series_id: "12" });
+
   await page.locator("#module-grid").getByRole("button", { name: /Cover/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "register_policy"');
   await expect(page.locator("#trade-preview")).not.toContainText('"policy_id"');
+  await expect(page.locator("#trade-preview")).not.toContainText('"monitoring_window_slots"');
   await submitTraderAction(page);
   await expect(page.locator("#trade-result")).toContainText("committed");
   expect(callRequests.at(-1).payload).toEqual({
     lower_bound: "9000",
     upper_bound: "11000",
     payout_amount: "260",
-    monitoring_window_slots: "3",
+    term_slots: "7200",
+    breach_duration_slots: "10",
     required_observations: "2",
     covered_notional: "1100",
     premium_paid: "32",
@@ -587,10 +626,17 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "deposit"');
   await submitTraderAction(page);
   await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ vault_id: "n3x-savings", amount: "250" });
   await page.locator("#trade-mode-bar").getByRole("button", { name: /^Redeem$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "request_redeem"');
   await submitTraderAction(page);
   await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ vault_id: "n3x-savings", request_id: "redeem-1", shares: "40" });
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Claim$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "claim_redeem"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ request_id: "redeem-1" });
 
   await page.locator("#module-grid").getByRole("button", { name: /Escrow/i }).click();
   await expect(page.locator("#trade-title")).toHaveText("Conditional Escrow");
@@ -611,6 +657,11 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "deposit_collateral"');
   await submitTraderAction(page);
   await expect(page.locator("#trade-result")).toContainText("committed");
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Approve$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "approve_exposure"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ market_id: "perps-btc", account_key: "alice", max_exposure: "300" });
 
   await page.locator("#module-grid").getByRole("button", { name: /RWA/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "issue_lot"');
@@ -623,8 +674,22 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
 
   await page.locator("#module-grid").getByRole("button", { name: /DLMM Hooks/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "place_limit_order"');
+  // The fixture chain is far above height 1. The start slot follows the committed height read
+  // through `/api/status/blocks`: 12 blocks past it.
+  const chainHeightResponse = page.waitForResponse((response) => response.url().includes("/api/status/blocks"));
   await page.locator("#trade-mode-bar").getByRole("button", { name: /^TWAMM$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "schedule_twamm"');
+  const chainHeight = (await (await chainHeightResponse).json()).block_height;
+  expect(chainHeight).toBeGreaterThan(4200);
+  const startSlotInput = page.locator("#trade-fields label").filter({ hasText: "Start Slot" }).locator("input");
+  await expect(startSlotInput).toHaveValue(String(chainHeight + 12));
+  await startSlotInput.fill(String(chainHeight));
+  await expect(page.locator("#trade-submit")).toBeDisabled();
+  await expect(page.locator("#trade-submit")).toHaveAttribute(
+    "title",
+    `Start Slot must be after the current height ${chainHeight}: the order starts at or after the block that includes it.`,
+  );
+  await startSlotInput.fill(String(chainHeight + 12));
   await submitTraderAction(page);
   await expect(page.locator("#trade-result")).toContainText("committed");
   expect(callRequests.at(-1).payload).toEqual({
@@ -634,8 +699,13 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
     slice_in: "100",
     min_total_out: "950",
     interval_slots: "2",
-    start_slot: "1",
+    start_slot: String(chainHeight + 12),
   });
   await page.locator("#trade-mode-bar").getByRole("button", { name: /^Claim TWAMM$/i }).click();
   await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "claim_twamm"');
+  await page.locator("#trade-mode-bar").getByRole("button", { name: /^Remove Stale$/i }).click();
+  await expect(page.locator("#trade-preview")).toContainText('"entrypoint": "remove_stale_twamm"');
+  await submitTraderAction(page);
+  await expect(page.locator("#trade-result")).toContainText("committed");
+  expect(callRequests.at(-1).payload).toEqual({ order_id: "twamm-1" });
 });

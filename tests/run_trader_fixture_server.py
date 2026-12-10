@@ -51,6 +51,11 @@ FIXTURE_RWA_ADDRESS = "irohac1fixturerwa0000000000000000000000000000000"
 FIXTURE_DLMM_HOOKS_ADDRESS = "irohac1fixturehooks000000000000000000000000000000"
 
 FIXTURE_AUTHORITY = "i105fixturetrader@universal"
+# The fixture chain starts well above height 1, and each contract event is one block, so a
+# client that reads no height cannot pass for one that does.
+FIXTURE_GENESIS_HEIGHT = 4200
+# `DEFAULT_TWAMM_MAX_WAIT_SLOTS` of `contracts/dlmm_hooks/hook_manager.ko`.
+TWAMM_MAX_WAIT_SLOTS = 7200
 OTHER_AUTHORITY = "i105othertrader@universal"
 FIXTURE_NETWORK_ID = "hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94"
 FIXTURE_PRIVATE_KEY = "8026209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -387,13 +392,19 @@ ENTRYPOINT_TO_EVENT_KIND = {
     "contribute_recorded": "launchpad_contributed",
     "claim_allocation": "launchpad_claimed",
     "refund_allocation": "launchpad_refunded",
+    "close_due_sale": "launchpad_sale_closed",
     "finalize_sale_activation": "launchpad_activation_finalized",
     "buy_shout": "options_position_bought",
     "buy_outperformance": "options_position_bought",
     "publish_shout_mark": "options_shout_mark_published",
     "exercise_shout_position": "options_position_exercised",
     "exercise_outperformance_position": "options_position_exercised",
+    "settle_expired_position": "options_position_settled",
     "settle_outperformance_series": "options_series_settled",
+    "settle_shout_series": "options_series_settled",
+    "fund_series_collateral": "options_collateral_funded",
+    "withdraw_series_collateral": "options_collateral_withdrawn",
+    "close_series": "options_series_closed",
     "register_policy": "cover_policy_opened",
     "record_observation": "cover_observation_recorded",
     "route_claim": "cover_claim_routed",
@@ -415,6 +426,7 @@ ENTRYPOINT_TO_EVENT_KIND = {
     "claim_fees": "operator_fees_claimed",
     "register_market": "margin_market_registered",
     "deposit_collateral": "margin_collateral_deposited",
+    "approve_exposure": "margin_exposure_approved",
     "withdraw_collateral": "margin_collateral_withdrawn",
     "lock_exposure": "margin_exposure_locked",
     "liquidate_account": "margin_account_liquidated",
@@ -427,6 +439,7 @@ ENTRYPOINT_TO_EVENT_KIND = {
     "schedule_twamm": "dlmm_hook_twamm_scheduled",
     "cancel_twamm": "dlmm_hook_twamm_cancelled",
     "claim_twamm": "dlmm_hook_twamm_claimed",
+    "remove_stale_twamm": "dlmm_hook_twamm_removed",
     "record_execution": "dlmm_hook_execution_recorded",
 }
 SUPPORTED_ENTRYPOINTS = set(ENTRYPOINT_TO_EVENT_KIND)
@@ -616,10 +629,10 @@ class MockToriiState:
             "limit_tick": 1000000,
         })
         self.append_event("n3x.n3x_hub", "deposit_and_mint", FIXTURE_AUTHORITY, {
-            "usdt_in": 160,
-            "usdc_in": 40,
-            "kusd_in": 20,
-            "amount": 220,
+            "usdt_in": 3334,
+            "usdc_in": 3333,
+            "kusd_in": 3333,
+            "amount": 10000,
         })
         self.append_event("perps.perps_engine", "open_position", FIXTURE_AUTHORITY, {
             "market_id": 1,
@@ -645,7 +658,8 @@ class MockToriiState:
             "lower_bound": 9000,
             "upper_bound": 11000,
             "payout_amount": 240,
-            "monitoring_window_slots": 3,
+            "term_slots": 7200,
+            "breach_duration_slots": 10,
             "required_observations": 2,
             "covered_notional": 900,
             "premium_paid": 30,
@@ -665,7 +679,7 @@ class MockToriiState:
             "slice_in": 100,
             "min_total_out": 950,
             "interval_slots": 2,
-            "start_slot": 1,
+            "start_slot": FIXTURE_GENESIS_HEIGHT + 12,
         })
 
     def seed_extra_swap_fills(self) -> None:
@@ -748,6 +762,10 @@ class MockToriiState:
         )
         return record
 
+    # The height of the last committed block: one block for each contract event.
+    def current_height(self) -> int:
+        return FIXTURE_GENESIS_HEIGHT + len(self.contract_events)
+
     def append_event(
         self,
         contract_alias: str,
@@ -783,7 +801,7 @@ class MockToriiState:
             "authority": authority,
             "timestamp_ms": timestamp_ms,
             "tx_hash_hex": tx_hash_hex,
-            "block_height": max(1, len(self.contract_events) + 1),
+            "block_height": self.current_height() + 1,
             "block_hash_hex": f"block-{tx_hash_hex}",
             "result_ok": True,
             "contract_address": contract_address,
@@ -1156,10 +1174,12 @@ class MockToriiState:
             series_id = payload.get("series_id")
             position_id = payload.get("position_id")
             notional = payload.get("notional")
+            collateral = payload.get("amount")
             exposure = " · ".join(
                 part
                 for part in [
                     f"{format_amount(float(notional), 0)} notional" if isinstance(notional, (int, float)) else "",
+                    f"{format_amount(float(collateral), 0)} collateral" if isinstance(collateral, (int, float)) else "",
                 ]
                 if part
             ) or "Option action"
@@ -1199,10 +1219,10 @@ class MockToriiState:
             context = f"Intent {intent_id}" if isinstance(intent_id, str) and intent_id else "Solver intent"
         elif module == "vaults":
             vault_id = payload.get("vault_id")
-            position_id = payload.get("position_id")
+            request_id = payload.get("request_id")
             amount = payload.get("amount", payload.get("shares"))
             exposure = format_amount(float(amount), 0) if isinstance(amount, (int, float)) else "Vault action"
-            context = " · ".join(part for part in [vault_id, position_id] if isinstance(part, str) and part) or "Vault position"
+            context = " · ".join(part for part in [vault_id, request_id] if isinstance(part, str) and part) or "Vault shares"
         elif module == "escrow":
             escrow_id = payload.get("escrow_id")
             amount = payload.get("amount")
@@ -1238,7 +1258,7 @@ class MockToriiState:
         elif module == "margin":
             market_id = payload.get("market_id")
             account_key = payload.get("account_key")
-            amount = payload.get("amount", payload.get("exposure_delta"))
+            amount = payload.get("amount", payload.get("exposure_delta", payload.get("max_exposure")))
             exposure = format_amount(float(amount), 0) if isinstance(amount, (int, float)) else "Margin action"
             context = " · ".join(part for part in [market_id, account_key] if isinstance(part, str) and part) or "Portfolio margin"
         elif module == "rwa":
@@ -1475,9 +1495,9 @@ class MockToriiState:
         elif entrypoint in {"cancel_order", "settle_order"}:
             normalized.setdefault("order_id", "bid-1")
         elif entrypoint == "deposit_and_mint":
-            normalized.setdefault("usdt_in", 150)
-            normalized.setdefault("usdc_in", 35)
-            normalized.setdefault("kusd_in", 20)
+            normalized.setdefault("usdt_in", 3334)
+            normalized.setdefault("usdc_in", 3333)
+            normalized.setdefault("kusd_in", 3333)
             normalized.setdefault(
                 "amount",
                 str(
@@ -1517,19 +1537,30 @@ class MockToriiState:
             normalized.setdefault("amount", normalized["payment_amount"])
         elif entrypoint in {"claim_allocation", "refund_allocation"}:
             normalized.setdefault("allocation", "alloc-alpha")
+        elif entrypoint == "close_due_sale":
+            normalized.setdefault("sale", "seed-alpha")
         elif entrypoint == "buy_shout":
             normalized.setdefault("series_id", 12)
             normalized.setdefault("notional", 220)
         elif entrypoint == "buy_outperformance":
             normalized.setdefault("series_id", 12)
             normalized.setdefault("notional", 240)
-        elif entrypoint in {"exercise_shout_position", "exercise_outperformance_position"}:
+        elif entrypoint in {"exercise_shout_position", "exercise_outperformance_position", "settle_expired_position"}:
             normalized.setdefault("position_id", 77)
+        elif entrypoint == "fund_series_collateral":
+            normalized.setdefault("series_id", 12)
+            normalized.setdefault("amount", 1000)
+        elif entrypoint == "withdraw_series_collateral":
+            normalized.setdefault("series_id", 12)
+            normalized.setdefault("amount", 100)
+        elif entrypoint == "close_series":
+            normalized.setdefault("series_id", 12)
         elif entrypoint == "register_policy":
             normalized.setdefault("lower_bound", 9000)
             normalized.setdefault("upper_bound", 11000)
             normalized.setdefault("payout_amount", 260)
-            normalized.setdefault("monitoring_window_slots", 3)
+            normalized.setdefault("term_slots", 7200)
+            normalized.setdefault("breach_duration_slots", 10)
             normalized.setdefault("required_observations", 2)
             normalized.setdefault("covered_notional", 1100)
             normalized.setdefault("premium_paid", 32)
@@ -1550,12 +1581,10 @@ class MockToriiState:
             normalized.setdefault("strategy_code", 1)
         elif entrypoint == "deposit":
             normalized.setdefault("vault_id", "n3x-savings")
-            normalized.setdefault("position_id", "pos-1")
             normalized.setdefault("amount", 250)
         elif entrypoint == "request_redeem":
             normalized.setdefault("vault_id", "n3x-savings")
             normalized.setdefault("request_id", "redeem-1")
-            normalized.setdefault("position_id", "pos-1")
             normalized.setdefault("shares", 40)
         elif entrypoint == "claim_redeem":
             normalized.setdefault("request_id", "redeem-1")
@@ -1589,6 +1618,10 @@ class MockToriiState:
         elif entrypoint == "withdraw_collateral":
             normalized.setdefault("account_key", "alice")
             normalized.setdefault("amount", 100)
+        elif entrypoint == "approve_exposure":
+            normalized.setdefault("market_id", "perps-btc")
+            normalized.setdefault("account_key", "alice")
+            normalized.setdefault("max_exposure", 300)
         elif entrypoint == "lock_exposure":
             normalized.setdefault("market_id", "perps-btc")
             normalized.setdefault("account_key", "alice")
@@ -1626,8 +1659,8 @@ class MockToriiState:
             normalized.setdefault("slice_in", 100)
             normalized.setdefault("min_total_out", 950)
             normalized.setdefault("interval_slots", 2)
-            normalized.setdefault("start_slot", 1)
-        elif entrypoint in {"cancel_twamm", "claim_twamm"}:
+            normalized.setdefault("start_slot", self.current_height() + 12)
+        elif entrypoint in {"cancel_twamm", "claim_twamm", "remove_stale_twamm"}:
             normalized.setdefault("order_id", "twamm-1")
         elif entrypoint == "record_execution":
             normalized.setdefault("order_id", "order-1")
@@ -1669,6 +1702,13 @@ class MockToriiState:
         if not mutate:
             return {"validated": True}
         normalized_payload = self.normalize_call_payload(entrypoint, payload)
+        if entrypoint == "schedule_twamm":
+            # The contract's rule: the order starts at or after the block that includes it and
+            # at most `TwammMaxWaitSlots` after it. The call lands in the next block.
+            inclusion_height = self.current_height() + 1
+            start_slot = int(normalized_payload.get("start_slot", 0))
+            if start_slot < inclusion_height or start_slot - inclusion_height > TWAMM_MAX_WAIT_SLOTS:
+                return {"error": "InvalidStartSlot"}
         tx_hash_hex = tx_hash_hex or self.next_hash_hex()
         if entrypoint == "route_swap":
             amount_in = int(normalized_payload.get("amount_in", 0))
@@ -1761,6 +1801,12 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                     },
                 },
             )
+            return
+
+        if parsed.path == "/status/blocks":
+            with self.state.lock:
+                height = self.state.current_height()
+            json_response(self, HTTPStatus.OK, height)
             return
 
         if parsed.path in {"/v1/events/sse", "/v1/contracts/events/sse"}:

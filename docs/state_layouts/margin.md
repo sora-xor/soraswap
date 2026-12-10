@@ -3,7 +3,11 @@
 Market state is keyed by `market_id`; account margin state is keyed by caller-provided `account_key`.
 
 Tracked values:
-- market owner, risk weight, liquidation threshold
-- account owner, collateral, exposure, computed health, liquidation count
+- market owner, collateral asset, collateral vault, risk weight, liquidation threshold
+- `MarketLiquidationPenaltyBps`: the market's liquidation penalty; absent until the market owner sets it, and read as 500 while absent
+- account owner, market, collateral, exposure, computed health, liquidation count
+- `AccountExposureApproval`: the most exposure the account owner allows the market owner to lock; absent, and read as zero, until the account owner approves
 
-Account keys are caller-bound on first collateral deposit. Exposure changes are accepted from the account owner or the registered owner of the market that is locking exposure.
+Account keys are caller-bound on first collateral deposit. `AccountExposure` never exceeds `AccountExposureApproval`: only the market owner raises the exposure, within the approval, and the account owner cannot lower the approval below the exposure. A liquidation clears the exposure, subtracts the amount taken from `AccountCollateral` and leaves the approval unchanged.
+
+`AccountCollateral` is only credited after the matching transfer into the collateral vault; a depositor equal to the vault account is refused with `SelfTransfer`.

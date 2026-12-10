@@ -1,0 +1,1024 @@
+module OptionsFactoryWriterCollateralRegressions {
+    koto_test { target: "../../contracts/options/factory.ko" }
+
+    // Every test drives the factory through its entry points with real
+    // balances. The custody account is a separate account and the seiyaku
+    // holds the transfer permission for the settlement asset. State is read
+    // directly only to assert on it.
+    fixture options_market {
+        actor("owner");
+        actor("factory");
+        actor("guardian");
+        actor("oracle");
+        actor("buyer");
+        actor("writer");
+        actor("rival");
+        actor("keeper");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("oracle", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("writer", "AssetOps");
+        grant_seiyaku_permission("rival", "AssetOps");
+        grant_seiyaku_permission("keeper", "AssetOps");
+        grant_seiyaku_permission("factory", "AssetOps");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        set_balance("writer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000);
+        set_balance("rival", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000);
+        register_account("factory");
+        register_account("keeper");
+        grant_permission("owner", "read_assets:factory");
+        grant_permission("owner", "read_assets:buyer");
+        grant_permission("owner", "read_assets:writer");
+        grant_permission("owner", "read_assets:rival");
+        grant_permission("owner", "read_assets:keeper");
+        // A purchase checks the custody balance, so buyers can read it. Writers
+        // and the keeper cannot: funding, withdrawing, settling and closing do
+        // not read it.
+        grant_permission("buyer", "read_assets:factory");
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn settlement() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn held(AccountId account) -> quantity {
+        return ledger::asset::balance(account: account, asset_definition: settlement());
+    }
+
+    // Marks may be 4 slots old.
+    fn open_factory() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: settlement(),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
+                stale_slots: 4,
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+    }
+
+    // Strike 10_000, premium 5%, collateral 100% of notional, as in the report.
+    fn sync(int series_id, int option_kind, int expiry_slot) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: series_id,
+                option_kind: option_kind,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: expiry_slot,
+                strike_bps: 10000,
+            },
+        );
+    }
+
+    fn writer_funds(int series_id, quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "writer",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: series_id, amount: amount },
+        );
+    }
+
+    fn rival_funds(int series_id, quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "rival",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: series_id, amount: amount },
+        );
+    }
+
+    fn writer_takes(int series_id, quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "writer",
+            kotoage: "withdraw_series_collateral",
+            arguments: { series_id: series_id, amount: amount },
+        );
+    }
+
+    fn buyer_buys_shout(int series_id, quantity notional) -> int {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: series_id, notional: notional },
+        );
+    }
+
+    fn buyer_buys_outperformance(int series_id, quantity notional) -> int {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "buy_outperformance",
+            arguments: { series_id: series_id, notional: notional },
+        );
+    }
+
+    fn oracle_marks(int position_id, int mark_bps, int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "publish_shout_mark",
+            arguments: {
+                position_id: position_id,
+                mark_price_bps: mark_bps,
+                oracle_slot: slot,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn oracle_ends_shout(int series_id, int final_mark_bps, int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "settle_shout_series",
+            arguments: {
+                series_id: series_id,
+                final_mark_bps: final_mark_bps,
+                oracle_slot: slot,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn oracle_ends_outperformance(int series_id, int base_return_bps, int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "settle_outperformance_series",
+            arguments: {
+                series_id: series_id,
+                final_mark: 1.5,
+                final_quote_mark: 1.0,
+                base_return_bps: base_return_bps,
+                quote_return_bps: 0,
+                oracle_slot: slot,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn buyer_exercises_shout(int position_id) -> quantity {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "exercise_shout_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn keeper_settles(int position_id) -> quantity {
+        return test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "settle_expired_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn keeper_closes(int series_id) {
+        test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "close_series",
+            arguments: { series_id: series_id },
+        );
+    }
+
+    fn free_of(int series_id) -> quantity {
+        return OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(zero_quantity());
+    }
+
+    fn status_of(int series_id) -> int {
+        return OptFactorySeriesStatus.get(series_id).unwrap_or(0);
+    }
+
+    // Custody: the factory account holds exactly the reserved collateral plus
+    // the writers' free balances; the factory takes no fee. The two totals are
+    // the sums of the open positions' locks and of the series' free balances.
+    // A closed series has neither a balance nor a writer. The scan covers the
+    // four position and series ids these tests put collateral behind.
+    fn assert_custody() {
+        var locked = zero_quantity();
+        var free = zero_quantity();
+        for offset in range(4) {
+            let id = offset + 1;
+            let lock = OptFactoryPositionCollateralLocked.get(id).unwrap_or(zero_quantity());
+            if OptFactoryPositionStatus.get(id).unwrap_or(0) == 1 {
+                locked = locked + lock;
+            } else {
+                test::assert(lock == zero_quantity());
+            }
+            let balance = free_of(id);
+            free = free + balance;
+            if balance > zero_quantity() {
+                test::assert(OptFactorySeriesWriter.contains(id));
+                test::assert(status_of(id) != 0);
+            }
+            if status_of(id) == 0 {
+                test::assert(!OptFactorySeriesWriter.contains(id));
+            }
+        }
+        test::assert_eq(
+            actual: OptFactoryReservedCollateral,
+            expected: locked,
+            message: "reserved collateral is the sum of the open positions' locks",
+        );
+        test::assert_eq(
+            actual: OptFactoryWriterFreeCollateral,
+            expected: free,
+            message: "the writers' total is the sum of the series' free balances",
+        );
+        test::assert_eq(
+            actual: held(test::actor_account("factory")),
+            expected: locked + free,
+            message: "custody holds reserved collateral plus the writers' free balances",
+        );
+    }
+
+    // The live count is the number of series that are not closed.
+    fn assert_live_count() {
+        var live = 0;
+        for offset in range(70) {
+            if status_of(offset + 1) != 0 {
+                live = live + 1;
+            }
+        }
+        test::assert_eq(actual: OptFactorySeriesCount, expected: live);
+        test::assert(live <= 64);
+    }
+
+    // ---- Report 5: the writer posts the collateral and keeps what is unused ----
+
+    #[test(fixture = "options_market")]
+    fn report5_buyer_pays_the_premium_and_the_writer_keeps_unused_collateral() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 9000);
+        assert_custody();
+
+        let position = buyer_buys_shout(1, 1000);
+        test::assert_eq(
+            actual: held(test::actor_account("buyer")),
+            expected: 4950,
+            message: "the buyer pays the premium of 50 and no collateral",
+        );
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 1000);
+        test::assert_eq(actual: free_of(1), expected: 50, message: "the premium is the writer's");
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 1050);
+        assert_custody();
+
+        oracle_marks(position, 11000, 5);
+        test::assert_eq(actual: buyer_exercises_shout(position), expected: 100);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5050);
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 0);
+        test::assert_eq(
+            actual: free_of(1),
+            expected: 950,
+            message: "the unused 900 return to the writer beside the premium",
+        );
+        assert_custody();
+
+        // None of it is surplus.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 900 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 1 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        let treasury = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "treasury_state",
+            arguments: {},
+        );
+        test::assert_eq(actual: treasury.0, expected: 950);
+        test::assert_eq(actual: treasury.1, expected: 0);
+        test::assert_eq(actual: treasury.2, expected: 0, message: "no surplus");
+
+        writer_takes(1, 950);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 9950);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 1000);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn buyer_can_buy_only_what_free_collateral_covers() {
+        open_factory();
+        sync(1, 1, 100);
+        // Nobody has written the series.
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 1000 },
+            expected: OptionsFactoryError::InsufficientCollateral,
+        );
+        writer_funds(1, 1000);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 1001 },
+            expected: OptionsFactoryError::InsufficientCollateral,
+        );
+        buyer_buys_shout(1, 600);
+        // 400 of collateral and the premium of 30 are free.
+        test::assert_eq(actual: free_of(1), expected: 430);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 431 },
+            expected: OptionsFactoryError::InsufficientCollateral,
+        );
+        buyer_buys_shout(1, 430);
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 1030);
+        test::assert_eq(actual: free_of(1), expected: 21);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 4949);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn a_round_has_one_writer_and_reserved_collateral_stays() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 600);
+        test::expect_reject_as(
+            actor: "rival",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: 1, amount: 600 },
+            expected: OptionsFactoryError::WriterMismatch,
+        );
+        test::expect_reject_as(
+            actor: "rival",
+            kotoage: "withdraw_series_collateral",
+            arguments: { series_id: 1, amount: 1 },
+            expected: OptionsFactoryError::WriterMismatch,
+        );
+        // The writer can add to its own round.
+        writer_funds(1, 400);
+        let position = buyer_buys_shout(1, 1000);
+        test::expect_reject_as(
+            actor: "writer",
+            kotoage: "withdraw_series_collateral",
+            arguments: { series_id: 1, amount: 51 },
+            expected: OptionsFactoryError::InsufficientCollateral,
+        );
+        writer_takes(1, 50);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 9050);
+        // The writer still has an open position behind it, so the seat is kept.
+        test::expect_reject_as(
+            actor: "rival",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: 1, amount: 600 },
+            expected: OptionsFactoryError::WriterMismatch,
+        );
+        assert_custody();
+        // The whole collateral is paid out; the writer has nothing left and
+        // the seat is free.
+        oracle_marks(position, 30000, 5);
+        test::assert_eq(actual: buyer_exercises_shout(position), expected: 1000);
+        test::assert(!OptFactorySeriesWriter.contains(1));
+        rival_funds(1, 600);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn writer_who_takes_everything_back_vacates_the_seat() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        writer_takes(1, 1000);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 10000);
+        test::assert(!OptFactorySeriesWriter.contains(1));
+        // The series is still open for another writer.
+        test::assert_eq(actual: status_of(1), expected: 1);
+        rival_funds(1, 500);
+        let collateral = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "series_collateral",
+            arguments: { series_id: 1 },
+        );
+        test::assert_eq(actual: collateral.0, expected: 1);
+        test::assert_eq(actual: collateral.1, expected: 1);
+        test::assert(collateral.2 == test::actor_account("rival"));
+        test::assert_eq(actual: collateral.3, expected: 500);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn resync_pays_the_previous_writer_back() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        // New terms: the collateral posted under the old ones is not exposed.
+        sync(1, 2, 200);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 10000);
+        test::assert_eq(actual: free_of(1), expected: 0);
+        test::assert(!OptFactorySeriesWriter.contains(1));
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 1);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_outperformance",
+            arguments: { series_id: 1, notional: 1000 },
+            expected: OptionsFactoryError::InsufficientCollateral,
+        );
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn writing_and_buying_stop_in_withdrawal_only_mode_and_exits_stay_open() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let exercised = buyer_buys_shout(1, 500);
+        let expired = buyer_buys_shout(1, 300);
+        oracle_marks(exercised, 11000, 5);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "writer",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: 1, amount: 1 },
+            expected: OptionsFactoryError::WithdrawalOnly,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 100 },
+            expected: OptionsFactoryError::WithdrawalOnly,
+        );
+        test::assert_eq(actual: buyer_exercises_shout(exercised), expected: 50);
+        oracle_ends_shout(1, 10500, 12);
+        test::assert_eq(actual: keeper_settles(expired), expected: 15);
+        // 1_000 funded, premiums 25 + 15, payouts 50 + 15.
+        test::assert_eq(actual: free_of(1), expected: 975);
+        writer_takes(1, 900);
+        keeper_closes(1);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 9975);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5025);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        test::assert_eq(actual: status_of(1), expected: 0);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn owner_takes_only_what_nobody_is_owed() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        buyer_buys_shout(1, 1000);
+        // Seven units reach the custody account outside the factory.
+        ledger::asset::transfer(
+            source: test::actor_account("owner"),
+            destination: test::actor_account("factory"),
+            asset_definition: settlement(),
+            amount: 7,
+        );
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 1057);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 8 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 7 },
+        );
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 1000);
+        assert_custody();
+    }
+
+    // ---- Common rule: no transfer between the custody account and itself ----
+
+    #[test(fixture = "options_market")]
+    fn custody_account_can_neither_write_nor_buy_nor_receive_surplus() {
+        open_factory();
+        sync(1, 1, 100);
+        test::expect_reject_as(
+            actor: "factory",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: 1, amount: 1000 },
+            expected: OptionsFactoryError::InvalidAuthoritySeparation,
+        );
+        writer_funds(1, 1000);
+        test::expect_reject_as(
+            actor: "factory",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 1000 },
+            expected: OptionsFactoryError::InvalidAuthoritySeparation,
+        );
+        ledger::asset::transfer(
+            source: test::actor_account("owner"),
+            destination: test::actor_account("factory"),
+            asset_definition: settlement(),
+            amount: 7,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("factory"), amount: 7 },
+            expected: OptionsFactoryError::InvalidAuthoritySeparation,
+        );
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 0);
+        test::assert_eq(actual: OptFactoryPremiumAccrued, expected: 0);
+        test::assert_eq(actual: free_of(1), expected: 1000);
+    }
+
+    // ---- Report 20: every kind settles at expiry without a position mark ----
+
+    #[test(fixture = "options_market")]
+    fn shout_position_that_never_locked_a_level_settles_at_the_final_mark() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let position = buyer_buys_shout(1, 1000);
+        test::set_block_height(height: 9);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "settle_shout_series",
+            arguments: { series_id: 1, final_mark_bps: 10800, oracle_slot: 9, attestation_hash: 7 },
+            expected: OptionsFactoryError::SeriesNotExpired,
+        );
+        // Expired, and no result yet.
+        test::set_block_height(height: 50);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "settle_expired_position",
+            arguments: { position_id: position },
+            expected: OptionsFactoryError::SeriesNotExpired,
+        );
+        oracle_ends_shout(1, 10800, 50);
+        // No level was locked: the position is owed the final mark over the strike.
+        test::assert_eq(actual: keeper_settles(position), expected: 80);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5030);
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 0);
+        test::assert_eq(actual: free_of(1), expected: 970);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "settle_expired_position",
+            arguments: { position_id: position },
+            expected: OptionsFactoryError::PositionInactive,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "settle_expired_position",
+            arguments: { position_id: 9 },
+            expected: OptionsFactoryError::PositionMissing,
+        );
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn shout_position_out_of_the_money_at_expiry_returns_all_collateral() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let position = buyer_buys_shout(1, 1000);
+        oracle_ends_shout(1, 9000, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 4950);
+        test::assert_eq(actual: free_of(1), expected: 1050);
+        writer_takes(1, 1050);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 10050);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn shout_position_with_a_stale_locked_level_settles_at_that_level() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 2000);
+        let locked = buyer_buys_shout(1, 1000);
+        let lower = buyer_buys_shout(1, 1000);
+        oracle_marks(locked, 11000, 5);
+        oracle_marks(lower, 10200, 6);
+        // After expiry neither owner can exercise; the final mark settles both.
+        test::set_block_height(height: 50);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "exercise_shout_position",
+            arguments: { position_id: locked },
+            expected: OptionsFactoryError::SeriesExpired,
+        );
+        oracle_ends_shout(1, 10500, 50);
+        // Locked 11_000 beats the final 10_500; the final 10_500 beats 10_200.
+        test::assert_eq(actual: keeper_settles(locked), expected: 100);
+        test::assert_eq(actual: keeper_settles(lower), expected: 50);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5050);
+        test::assert_eq(actual: free_of(1), expected: 1950);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn shout_marks_stop_at_expiry() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let position = buyer_buys_shout(1, 1000);
+        test::set_block_height(height: 10);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "publish_shout_mark",
+            arguments: {
+                position_id: position,
+                mark_price_bps: 30000,
+                oracle_slot: 10,
+                attestation_hash: 7,
+            },
+            expected: OptionsFactoryError::SeriesExpired,
+        );
+    }
+
+    // A shout is exercised before expiry. After expiry the series' final mark
+    // decides what every open position is owed, so the exercise path is shut
+    // even while the last locked level is still fresh.
+    #[test(fixture = "options_market")]
+    fn shout_exercise_stops_at_expiry_and_settlement_pays_instead() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let position = buyer_buys_shout(1, 1000);
+        oracle_marks(position, 11000, 8);
+        test::set_block_height(height: 10);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "exercise_shout_position",
+            arguments: { position_id: position },
+            expected: OptionsFactoryError::SeriesExpired,
+        );
+        test::assert_eq(actual: OptFactoryPositionStatus.get(position).unwrap_or(0), expected: 1);
+        oracle_ends_shout(1, 11500, 10);
+        // The final 11_500 beats the locked 11_000.
+        test::assert_eq(actual: keeper_settles(position), expected: 150);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5100);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn outperformance_position_is_settled_by_anyone_after_the_result() {
+        open_factory();
+        sync(2, 2, 10);
+        writer_funds(2, 1000);
+        let position = buyer_buys_outperformance(2, 1000);
+        test::set_block_height(height: 12);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "settle_expired_position",
+            arguments: { position_id: position },
+            expected: OptionsFactoryError::SeriesNotExpired,
+        );
+        oracle_ends_outperformance(2, 2500, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 250);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5200);
+        test::assert_eq(actual: free_of(2), expected: 800);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn each_series_kind_takes_only_its_own_result() {
+        open_factory();
+        sync(1, 1, 10);
+        sync(2, 2, 10);
+        test::set_block_height(height: 12);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "settle_shout_series",
+            arguments: { series_id: 2, final_mark_bps: 10800, oracle_slot: 12, attestation_hash: 7 },
+            expected: OptionsFactoryError::PositionKindMismatch,
+        );
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "settle_outperformance_series",
+            arguments: {
+                series_id: 1,
+                final_mark: 1.5,
+                final_quote_mark: 1.0,
+                base_return_bps: 2500,
+                quote_return_bps: 0,
+                oracle_slot: 12,
+                attestation_hash: 7,
+            },
+            expected: OptionsFactoryError::PositionKindMismatch,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "settle_shout_series",
+            arguments: { series_id: 1, final_mark_bps: 10800, oracle_slot: 12, attestation_hash: 7 },
+            expected: OptionsFactoryError::OracleAuthorityMismatch,
+        );
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "settle_shout_series",
+            arguments: { series_id: 1, final_mark_bps: -1, oracle_slot: 12, attestation_hash: 7 },
+            expected: OptionsFactoryError::InvalidMark,
+        );
+        oracle_ends_shout(1, 10800, 12);
+        // The result is final.
+        test::set_block_height(height: 13);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "settle_shout_series",
+            arguments: { series_id: 1, final_mark_bps: 30000, oracle_slot: 13, attestation_hash: 7 },
+            expected: OptionsFactoryError::SeriesInactive,
+        );
+        let collateral = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "series_collateral",
+            arguments: { series_id: 1 },
+        );
+        test::assert_eq(actual: collateral.0, expected: 3);
+        test::assert_eq(actual: collateral.1, expected: 0);
+        test::assert_eq(actual: collateral.4, expected: 10800);
+    }
+
+    // ---- Report 18: the cap of 64 bounds live series ----
+
+    #[test(fixture = "options_market")]
+    fn expired_series_without_positions_give_their_slots_back() {
+        open_factory();
+        for offset in range(64) {
+            sync(offset + 1, 1, 10);
+        }
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 64);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 65,
+                option_kind: 1,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: 100,
+                strike_bps: 10000,
+            },
+            expected: OptionsFactoryError::SeriesLimit,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "close_series",
+            arguments: { series_id: 1 },
+            expected: OptionsFactoryError::SeriesNotExpired,
+        );
+        test::set_block_height(height: 50);
+        keeper_closes(1);
+        test::assert_eq(actual: status_of(1), expected: 0);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 63);
+        let live = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "live_series_count",
+            arguments: {},
+        );
+        test::assert_eq(actual: live, expected: 63);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "close_series",
+            arguments: { series_id: 1 },
+            expected: OptionsFactoryError::SeriesInactive,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "close_series",
+            arguments: { series_id: 99 },
+            expected: OptionsFactoryError::SeriesMissing,
+        );
+        sync(65, 1, 100);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 64);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 66,
+                option_kind: 1,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: 100,
+                strike_bps: 10000,
+            },
+            expected: OptionsFactoryError::SeriesLimit,
+        );
+        // A closed series takes a slot again when it is synced again, and a
+        // live one is synced again in place.
+        keeper_closes(2);
+        sync(1, 1, 100);
+        sync(1, 2, 120);
+        test::assert_eq(actual: status_of(1), expected: 1);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 64);
+        assert_live_count();
+        assert_custody();
+    }
+
+    fn enable_lifecycle(int max_items_per_tick) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: { cadence_slots: 1, max_items_per_tick: max_items_per_tick, enabled: 1 },
+        );
+    }
+
+    fn tick() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+    }
+
+    // sync_series takes any series id; the lifecycle tick must reach every
+    // live series, whatever its id, and mark it expired once its expiry passes.
+    #[test(fixture = "options_market")]
+    fn lifecycle_tick_reaches_every_live_series_whatever_its_id() {
+        open_factory();
+        enable_lifecycle(64);
+        sync(1, 1, 10);
+        sync(1000, 1, 10);
+        sync(2000000, 2, 10);
+        sync(0, 1, 10);
+        sync(-7, 2, 10);
+        test::set_block_height(height: 10);
+        tick();
+        test::assert_eq(actual: status_of(1), expected: 2);
+        test::assert_eq(actual: status_of(1000), expected: 2);
+        test::assert_eq(actual: status_of(2000000), expected: 2);
+        test::assert_eq(actual: status_of(0), expected: 2);
+        test::assert_eq(actual: status_of(-7), expected: 2);
+        test::assert_eq(actual: OptFactoryLifecycleLastProcessed, expected: 5);
+        // Each of them still settles and gives its slot back.
+        oracle_ends_shout(1000, 10500, 11);
+        oracle_ends_outperformance(2000000, 100, 12);
+        keeper_closes(1000);
+        keeper_closes(2000000);
+        test::assert_eq(actual: status_of(1000), expected: 0);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 3);
+    }
+
+    // With fewer items per tick than live series, consecutive ticks still
+    // reach all of them, including after a series in the middle is closed.
+    #[test(fixture = "options_market")]
+    fn lifecycle_tick_walks_live_series_in_bounded_steps() {
+        open_factory();
+        enable_lifecycle(2);
+        sync(5, 1, 10);
+        sync(500, 1, 10);
+        sync(50000, 1, 10);
+        sync(7, 1, 100);
+        test::set_block_height(height: 10);
+        keeper_closes(500);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 3);
+        tick();
+        test::set_block_height(height: 11);
+        tick();
+        test::assert_eq(actual: status_of(5), expected: 2);
+        test::assert_eq(actual: status_of(50000), expected: 2);
+        test::assert_eq(actual: status_of(7), expected: 1);
+        test::assert_eq(actual: status_of(500), expected: 0);
+    }
+
+    #[test(fixture = "options_market")]
+    fn dust_position_does_not_pin_a_series() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        // The smallest position whose premium is one unit.
+        let dust = buyer_buys_shout(1, 20);
+        test::set_block_height(height: 50);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "close_series",
+            arguments: { series_id: 1 },
+            expected: OptionsFactoryError::SeriesCapacity,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 1,
+                option_kind: 1,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: 100,
+                strike_bps: 10000,
+            },
+            expected: OptionsFactoryError::SeriesCapacity,
+        );
+        oracle_ends_shout(1, 10000, 50);
+        test::assert_eq(actual: keeper_settles(dust), expected: 0);
+        // The writer's balance still holds the slot.
+        test::assert_eq(actual: status_of(1), expected: 3);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 1);
+        writer_takes(1, 1001);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 10001);
+        test::assert_eq(actual: status_of(1), expected: 0);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 0);
+        test::assert(!OptFactorySeriesWriter.contains(1));
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn writer_dust_does_not_pin_a_series() {
+        open_factory();
+        sync(1, 1, 10);
+        writer_funds(1, 1000);
+        let position = buyer_buys_shout(1, 1000);
+        writer_takes(1, 49);
+        oracle_ends_shout(1, 10300, 50);
+        test::assert_eq(actual: keeper_settles(position), expected: 30);
+        // The writer leaves 971 behind; anyone can send it home.
+        test::assert_eq(actual: free_of(1), expected: 971);
+        keeper_closes(1);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 10020);
+        test::assert_eq(actual: held(test::actor_account("keeper")), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        test::assert_eq(actual: status_of(1), expected: 0);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 0);
+        assert_custody();
+    }
+
+    #[test(fixture = "options_market")]
+    fn last_settlement_after_expiry_frees_a_slot_with_nothing_left_to_withdraw() {
+        open_factory();
+        sync(2, 2, 10);
+        writer_funds(2, 1000);
+        let position = buyer_buys_outperformance(2, 1000);
+        writer_takes(2, 50);
+        // 100% outperformance takes the whole collateral.
+        oracle_ends_outperformance(2, 10000, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 1000);
+        test::assert_eq(actual: status_of(2), expected: 0);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 0);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        assert_custody();
+    }
+
+    // ---- Custody across a mixed sequence ----
+
+    #[test(fixture = "options_market")]
+    fn custody_holds_across_fund_buy_exercise_settle_withdraw() {
+        open_factory();
+        sync(1, 1, 20);
+        sync(2, 2, 20);
+        assert_custody();
+        writer_funds(1, 3000);
+        assert_custody();
+        rival_funds(2, 2000);
+        assert_custody();
+        let early = buyer_buys_shout(1, 1000);
+        assert_custody();
+        let held_to_expiry = buyer_buys_shout(1, 1500);
+        assert_custody();
+        let relative = buyer_buys_outperformance(2, 2000);
+        assert_custody();
+        writer_takes(1, 300);
+        assert_custody();
+        oracle_marks(early, 10700, 5);
+        oracle_marks(held_to_expiry, 10100, 6);
+        test::assert_eq(actual: buyer_exercises_shout(early), expected: 70);
+        assert_custody();
+        writer_funds(1, 100);
+        assert_custody();
+        oracle_ends_shout(1, 12000, 20);
+        assert_custody();
+        test::assert_eq(actual: keeper_settles(held_to_expiry), expected: 300);
+        assert_custody();
+        oracle_ends_outperformance(2, 4000, 21);
+        test::assert_eq(actual: keeper_settles(relative), expected: 800);
+        assert_custody();
+        // Writer of series 1: 3_000 - 300 + 100 in, premiums 50 + 75, payouts 70 + 300.
+        test::assert_eq(actual: free_of(1), expected: 2555);
+        // Writer of series 2: 2_000 in, premium 100, payout 800.
+        test::assert_eq(actual: free_of(2), expected: 1300);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 1 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        writer_takes(1, 2555);
+        assert_custody();
+        keeper_closes(2);
+        assert_custody();
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
+        test::assert_eq(actual: held(test::actor_account("writer")), expected: 9755);
+        test::assert_eq(actual: held(test::actor_account("rival")), expected: 9300);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5945);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 1000);
+        test::assert_eq(actual: OptFactorySeriesCount, expected: 0);
+        test::assert_eq(actual: OptFactoryPremiumAccrued, expected: 225);
+        test::assert_eq(actual: OptFactorySettledPayouts, expected: 1170);
+    }
+}

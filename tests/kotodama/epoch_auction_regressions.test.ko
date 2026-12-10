@@ -16,6 +16,12 @@ module EpochAuctionRegressions {
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_permission("guardian", "Admin");
         grant_seiyaku_permission("guardian", "AssetOps");
+        // The guardian account doubles as custody in these tests and holds the
+        // escrow that `prior_epoch_order_uses_stored_clearing_snapshot` pays out.
+        set_balance("guardian", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5);
+        set_balance("guardian", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 5);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
     }
 
     fn seed_initialized_auction(AccountId owner, AccountId guardian) {
@@ -341,7 +347,6 @@ module EpochAuctionRegressions {
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
-        AuctionContractId = owner;
         EpochId = 2;
         EpochStatus = 1;
         EpochStatusById[1] = 2;

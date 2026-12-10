@@ -127,11 +127,17 @@ module DlmmRouterV1Regressions {
             },
             expected: DlmmRouterError::InvalidDirection,
         );
+        test::expect_reject_as(actor: "owner", kotoage: "quote_direct",
+            arguments: { amount_in: 1, input_is_base: 2, min_out: 0 },
+            expected: DlmmRouterError::InvalidDirection);
+        test::expect_reject_as(actor: "owner", kotoage: "quote_direct",
+            arguments: { amount_in: 0, input_is_base: 1, min_out: 0 },
+            expected: DlmmRouterError::InvalidAmount);
         test::assert(SwapHistoryHead == 0);
     }
 
     #[test(fixture = "router_actors")]
-    fn direct_quote_uses_quantity_ratio_without_integer_product_overflow() {
+    fn direct_quote_respects_router_pause() {
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "hajimari",
@@ -143,18 +149,9 @@ module DlmmRouterV1Regressions {
                 guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
             },
         );
-        let output = test::invoke_kotoage_as(
-            actor: "owner",
-            kotoage: "quote_direct",
-            arguments: {
-                reserve_in: 10000,
-                reserve_out: 10000,
-                amount_in: 1000,
-                fee_pips: 3000,
-            },
-        );
-        test::assert(output > 900);
-        test::assert(output < 1000);
+        test::expect_reject_as(actor: "owner", kotoage: "quote_direct",
+            arguments: { amount_in: 1000, input_is_base: 1, min_out: 0 },
+            expected: DlmmRouterError::RouterPaused);
     }
 
     #[test(fixture = "router_actors")]
@@ -183,13 +180,26 @@ module DlmmRouterV1Regressions {
                 input_is_base: 1,
                 min_reserve_base: 10,
                 min_reserve_quote: 25,
+                bin_liquidity_cap: 0,
             },
         );
         test::assert(output == 75);
+        let limited = test::invoke_kotoage_as(actor: "owner", kotoage: "quote_bin", arguments: {
+            reserve_base: 99, reserve_quote: 100, amount_in: 20, fee_pips: 0,
+            bin_id: 0, bin_step: 1, input_is_base: 1, min_reserve_base: 0,
+            min_reserve_quote: 0, bin_liquidity_cap: 100,
+        });
+        test::assert(limited == 1);
+        let geometric = test::invoke_kotoage_as(actor: "owner", kotoage: "quote_bin", arguments: {
+            reserve_base: 10, reserve_quote: 200, amount_in: 100, fee_pips: 0,
+            bin_id: 2, bin_step: 100_000, input_is_base: 1, min_reserve_base: 0,
+            min_reserve_quote: 0, bin_liquidity_cap: 0,
+        });
+        test::assert(geometric == 121);
     }
 
     #[test(fixture = "router_actors")]
-    fn invalid_reserve_floor_is_rejected() {
+    fn subfloor_reserve_quotes_zero() {
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "hajimari",
@@ -201,7 +211,7 @@ module DlmmRouterV1Regressions {
                 guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
             },
         );
-        test::expect_reject_as(
+        let output = test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "quote_bin",
             arguments: {
@@ -214,9 +224,10 @@ module DlmmRouterV1Regressions {
                 input_is_base: 1,
                 min_reserve_base: 0,
                 min_reserve_quote: 11,
+                bin_liquidity_cap: 0,
             },
-            expected: DlmmRouterError::InvalidReserve,
         );
+        test::assert(output == 0);
     }
 
     #[test(fixture = "router_actors")]

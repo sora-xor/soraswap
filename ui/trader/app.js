@@ -9,6 +9,10 @@ const LIVE_EVENT_REFRESH_DEBOUNCE_MS = 1500;
 const LIVE_RECONNECT_DELAY_MS = 2500;
 const DEFAULT_TRANSACTION_POLL_INTERVAL_MS = 1000;
 const DEFAULT_TRANSACTION_POLL_TIMEOUT_MS = 45000;
+// A TWAMM order must start at or after the block that includes it and at most the hook
+// manager's maximum wait (7200 slots by default) after it. The default start slot is this many
+// blocks past the last committed height, which covers the blocks committed before inclusion.
+const TWAMM_START_LEAD_SLOTS = 12;
 const STORAGE_KEYS = {
   selectedEnvironment: "soraswap.trader.selectedEnvironment.v1",
   authorityByEnvironment: "soraswap.trader.authorityByEnvironment.v1",
@@ -145,7 +149,7 @@ const ACTION_RAILS = {
   },
   n3x: {
     title: "n3x Rails",
-    copy: "Mint and redeem the stable basket from the same cockpit used for wallet-level trader activity.",
+    copy: "Mint and redeem the stable basket from the same cockpit used for wallet-level trader activity. A mint must not move the basket further from its target weights, so the default deposit follows the 3334 / 3333 / 3333 bps targets.",
     actions: [
       {
         key: "n3x_mint",
@@ -153,9 +157,9 @@ const ACTION_RAILS = {
         submitLabel: "Submit Mint",
         entrypoint: "deposit_and_mint",
         fields: [
-          { key: "usdt_in", label: "USDT In", type: "number", min: 0, step: 1, defaultValue: 160 },
-          { key: "usdc_in", label: "USDC In", type: "number", min: 0, step: 1, defaultValue: 40 },
-          { key: "kusd_in", label: "KUSD In", type: "number", min: 0, step: 1, defaultValue: 20 },
+          { key: "usdt_in", label: "USDT In", type: "number", min: 0, step: 1, defaultValue: 3334 },
+          { key: "usdc_in", label: "USDC In", type: "number", min: 0, step: 1, defaultValue: 3333 },
+          { key: "kusd_in", label: "KUSD In", type: "number", min: 0, step: 1, defaultValue: 3333 },
         ],
         buildPayload: (draft) => ({
           usdt_in: normalizeInteger(draft.usdt_in),
@@ -189,7 +193,7 @@ const ACTION_RAILS = {
         fields: [
           { key: "market_id", label: "Market ID", type: "number", min: 1, step: 1, defaultValue: 1 },
           { key: "size", label: "Signed Size", type: "number", signed: true, nonzero: true, step: 1, defaultValue: 520 },
-          { key: "margin", label: "Margin", type: "number", min: 1, step: 1, defaultValue: 120 },
+          { key: "margin", label: "Margin", type: "number", min: 1, step: 1, defaultValue: 140 },
           { key: "requested_leverage_bps", label: "Requested Leverage (bps)", type: "number", min: 0, step: 1, defaultValue: 40000 },
         ],
         buildPayload: (draft) => ({
@@ -307,7 +311,7 @@ const ACTION_RAILS = {
   },
   launchpad: {
     title: "Launchpad Rails",
-    copy: "Contribute, claim, or unwind a launchpad allocation from the same wallet-focused cockpit.",
+    copy: "Contribute, claim, or unwind a launchpad allocation from the same wallet-focused cockpit. Anyone can close a sale from its claim start slot, so buyers of a failed sale reach their refund without the sale owner.",
     actions: [
       {
         key: "launchpad_contribute",
@@ -349,11 +353,23 @@ const ACTION_RAILS = {
           allocation: String(draft.allocation || "").trim(),
         }),
       },
+      {
+        key: "launchpad_close_due",
+        label: "Close Due",
+        submitLabel: "Close Due Sale",
+        entrypoint: "close_due_sale",
+        fields: [
+          { key: "sale", label: "Sale", type: "text", defaultValue: "seed-alpha" },
+        ],
+        buildPayload: (draft) => ({
+          sale: String(draft.sale || "").trim(),
+        }),
+      },
     ],
   },
   options: {
     title: "Options Rails",
-    copy: "Buy and exercise from the self-contained options factory. Oracle marks are published by the configured oracle account.",
+    copy: "Write, buy, exercise and settle from the self-contained options factory. A series' writer funds its collateral and earns the premiums; a buyer pays the premium only. Oracle marks and final results are published by the configured oracle account.",
     actions: [
       {
         key: "options_buy_shout",
@@ -407,11 +423,63 @@ const ACTION_RAILS = {
           position_id: normalizeInteger(draft.position_id),
         }),
       },
+      {
+        key: "options_settle_expired",
+        label: "Settle Expired",
+        submitLabel: "Settle Expired Position",
+        entrypoint: "settle_expired_position",
+        fields: [
+          { key: "position_id", label: "Position ID", type: "number", min: 1, step: 1, defaultValue: 77 },
+        ],
+        buildPayload: (draft) => ({
+          position_id: normalizeInteger(draft.position_id),
+        }),
+      },
+      {
+        key: "options_fund_collateral",
+        label: "Write",
+        submitLabel: "Fund Series Collateral",
+        entrypoint: "fund_series_collateral",
+        fields: [
+          { key: "series_id", label: "Series ID", type: "number", min: 1, step: 1, defaultValue: 12 },
+          { key: "amount", label: "Collateral Amount", type: "number", min: 1, step: 1, defaultValue: 1000 },
+        ],
+        buildPayload: (draft) => ({
+          series_id: normalizeInteger(draft.series_id),
+          amount: normalizeInteger(draft.amount),
+        }),
+      },
+      {
+        key: "options_withdraw_collateral",
+        label: "Withdraw Collateral",
+        submitLabel: "Withdraw Series Collateral",
+        entrypoint: "withdraw_series_collateral",
+        fields: [
+          { key: "series_id", label: "Series ID", type: "number", min: 1, step: 1, defaultValue: 12 },
+          { key: "amount", label: "Withdraw Amount", type: "number", min: 1, step: 1, defaultValue: 100 },
+        ],
+        buildPayload: (draft) => ({
+          series_id: normalizeInteger(draft.series_id),
+          amount: normalizeInteger(draft.amount),
+        }),
+      },
+      {
+        key: "options_close_series",
+        label: "Close Series",
+        submitLabel: "Close Series",
+        entrypoint: "close_series",
+        fields: [
+          { key: "series_id", label: "Series ID", type: "number", min: 1, step: 1, defaultValue: 12 },
+        ],
+        buildPayload: (draft) => ({
+          series_id: normalizeInteger(draft.series_id),
+        }),
+      },
     ],
   },
   cover: {
     title: "Cover Rails",
-    copy: "Open policies and route claims from the same trader frame used for market activity.",
+    copy: "Open policies and route claims from the same trader frame used for market activity. A breach may start within the term and must last the breach duration; the premium must reach the owner's minimum rate of the payout.",
     actions: [
       {
         key: "cover_register",
@@ -422,7 +490,8 @@ const ACTION_RAILS = {
           { key: "lower_bound", label: "Lower Bound", type: "number", min: 0, step: 1, defaultValue: 9000 },
           { key: "upper_bound", label: "Upper Bound", type: "number", min: 1, step: 1, defaultValue: 11000 },
           { key: "payout_amount", label: "Payout Amount", type: "number", min: 1, step: 1, defaultValue: 260 },
-          { key: "monitoring_window_slots", label: "Monitoring Window", type: "number", min: 1, step: 1, defaultValue: 3 },
+          { key: "term_slots", label: "Term (slots)", type: "number", min: 1, step: 1, defaultValue: 7200 },
+          { key: "breach_duration_slots", label: "Breach Duration (slots)", type: "number", min: 1, step: 1, defaultValue: 10 },
           { key: "required_observations", label: "Required Observations", type: "number", min: 1, step: 1, defaultValue: 2 },
           { key: "covered_notional", label: "Covered Notional", type: "number", min: 1, step: 1, defaultValue: 1100 },
           { key: "premium_paid", label: "Premium Paid", type: "number", min: 1, step: 1, defaultValue: 32 },
@@ -431,7 +500,8 @@ const ACTION_RAILS = {
           lower_bound: normalizeInteger(draft.lower_bound),
           upper_bound: normalizeInteger(draft.upper_bound),
           payout_amount: normalizeInteger(draft.payout_amount),
-          monitoring_window_slots: normalizeInteger(draft.monitoring_window_slots),
+          term_slots: normalizeInteger(draft.term_slots),
+          breach_duration_slots: normalizeInteger(draft.breach_duration_slots),
           required_observations: normalizeInteger(draft.required_observations),
           covered_notional: normalizeInteger(draft.covered_notional),
           premium_paid: normalizeInteger(draft.premium_paid),
@@ -495,7 +565,7 @@ const ACTION_RAILS = {
   },
   vaults: {
     title: "Vault Rails",
-    copy: "Register vaults, deposit, and claim async redemptions.",
+    copy: "Deposit for vault share tokens, burn them for a redemption, and claim it from the claim slot the vault sets.",
     actions: [
       {
         key: "vault_deposit",
@@ -504,12 +574,10 @@ const ACTION_RAILS = {
         entrypoint: "deposit",
         fields: [
           { key: "vault_id", label: "Vault ID", type: "text", defaultValue: "n3x-savings" },
-          { key: "position_id", label: "Position ID", type: "text", defaultValue: "pos-1" },
           { key: "amount", label: "Amount", type: "number", min: 1, step: 1, defaultValue: 250 },
         ],
         buildPayload: (draft) => ({
           vault_id: String(draft.vault_id || "n3x-savings"),
-          position_id: String(draft.position_id || "pos-1"),
           amount: normalizeInteger(draft.amount),
         }),
       },
@@ -521,15 +589,24 @@ const ACTION_RAILS = {
         fields: [
           { key: "vault_id", label: "Vault ID", type: "text", defaultValue: "n3x-savings" },
           { key: "request_id", label: "Request ID", type: "text", defaultValue: "redeem-1" },
-          { key: "position_id", label: "Position ID", type: "text", defaultValue: "pos-1" },
           { key: "shares", label: "Shares", type: "number", min: 1, step: 1, defaultValue: 40 },
         ],
         buildPayload: (draft) => ({
           vault_id: String(draft.vault_id || "n3x-savings"),
           request_id: String(draft.request_id || "redeem-1"),
-          position_id: String(draft.position_id || "pos-1"),
           shares: normalizeInteger(draft.shares),
-          claim_slot: 1,
+        }),
+      },
+      {
+        key: "vault_claim",
+        label: "Claim",
+        submitLabel: "Claim Redemption",
+        entrypoint: "claim_redeem",
+        fields: [
+          { key: "request_id", label: "Request ID", type: "text", defaultValue: "redeem-1" },
+        ],
+        buildPayload: (draft) => ({
+          request_id: String(draft.request_id || "redeem-1"),
         }),
       },
     ],
@@ -637,7 +714,7 @@ const ACTION_RAILS = {
   },
   margin: {
     title: "Margin Rails",
-    copy: "Deposit collateral, lock exposure, and route liquidation checks.",
+    copy: "Deposit collateral, approve the exposure your market's owner may lock, and route liquidation checks.",
     actions: [
       {
         key: "margin_deposit",
@@ -653,6 +730,22 @@ const ACTION_RAILS = {
           market_id: String(draft.market_id || "perps-btc"),
           account_key: String(draft.account_key || "alice"),
           amount: normalizeInteger(draft.amount),
+        }),
+      },
+      {
+        key: "margin_approve",
+        label: "Approve",
+        submitLabel: "Approve Exposure",
+        entrypoint: "approve_exposure",
+        fields: [
+          { key: "market_id", label: "Market ID", type: "text", defaultValue: "perps-btc" },
+          { key: "account_key", label: "Account Key", type: "text", defaultValue: "alice" },
+          { key: "max_exposure", label: "Max Exposure", type: "number", min: 0, step: 1, defaultValue: 300 },
+        ],
+        buildPayload: (draft) => ({
+          market_id: String(draft.market_id || "perps-btc"),
+          account_key: String(draft.account_key || "alice"),
+          max_exposure: normalizeInteger(draft.max_exposure),
         }),
       },
       {
@@ -711,7 +804,7 @@ const ACTION_RAILS = {
   },
   dlmmHooks: {
     title: "DLMM Hook Rails",
-    copy: "Configure hooks and place limit/TWAMM orders for the DLMM surface.",
+    copy: "Place limit and TWAMM orders for the DLMM surface. A TWAMM order skipped more often than the skip limit can be removed by anyone; its unrouted input returns to its owner.",
     actions: [
       {
         key: "hook_limit",
@@ -743,7 +836,15 @@ const ACTION_RAILS = {
           { key: "slice_in", label: "Slice In", type: "number", min: 1, step: 1, defaultValue: 100 },
           { key: "min_total_out", label: "Min Total Out", type: "number", min: 0, step: 1, defaultValue: 950 },
           { key: "interval_slots", label: "Interval Slots", type: "number", min: 1, step: 1, defaultValue: 2 },
-          { key: "start_slot", label: "Start Slot", type: "number", min: 0, step: 1, defaultValue: 1 },
+          {
+            key: "start_slot",
+            label: "Start Slot",
+            type: "number",
+            min: 0,
+            step: 1,
+            defaultValue: "",
+            help: `Follows the chain: ${TWAMM_START_LEAD_SLOTS} blocks after the current height until edited.`,
+          },
         ],
         buildPayload: (draft) => ({
           order_id: String(draft.order_id || "twamm-1").trim(),
@@ -779,6 +880,18 @@ const ACTION_RAILS = {
           order_id: String(draft.order_id || "twamm-1").trim(),
         }),
       },
+      {
+        key: "hook_twamm_remove_stale",
+        label: "Remove Stale",
+        submitLabel: "Remove Stale TWAMM",
+        entrypoint: "remove_stale_twamm",
+        fields: [
+          { key: "order_id", label: "Order ID", type: "text", defaultValue: "twamm-1" },
+        ],
+        buildPayload: (draft) => ({
+          order_id: String(draft.order_id || "twamm-1").trim(),
+        }),
+      },
     ],
   },
 };
@@ -797,6 +910,10 @@ const state = {
   lastRefreshMs: null,
   refreshToken: 0,
   workspace: null,
+  // The last committed height read for an environment, and the start slot the TWAMM draft was
+  // last given from it.
+  chainHeight: { environment: "", height: null },
+  autoTwammStartSlot: "",
   local: {
     selectedEnvironment: loadStorage(STORAGE_KEYS.selectedEnvironment, ""),
     authorityByEnvironment: loadStorage(STORAGE_KEYS.authorityByEnvironment, {}),
@@ -1873,9 +1990,19 @@ function humanizeEntrypoint(entrypoint) {
     exercise: "Exercised option",
     register_policy: "Opened cover",
     claim_policy: "Claimed cover",
+    fund_series_collateral: "Funded series collateral",
+    withdraw_series_collateral: "Withdrew series collateral",
+    settle_expired_position: "Settled expired option",
+    close_series: "Closed option series",
+    close_due_sale: "Closed due sale",
+    deposit: "Deposited to vault",
+    request_redeem: "Requested vault redemption",
+    claim_redeem: "Claimed vault redemption",
+    approve_exposure: "Approved margin exposure",
     schedule_twamm: "Scheduled TWAMM",
     cancel_twamm: "Cancelled TWAMM",
     claim_twamm: "Claimed TWAMM",
+    remove_stale_twamm: "Removed stale TWAMM",
     open_escrow: "Opened escrow",
     accept_escrow: "Accepted escrow",
     cancel_escrow: "Cancelled escrow",
@@ -2202,6 +2329,55 @@ function selectedTradeModule() {
   return currentSelectedModule() || workspaceModules().find((module) => module.key === "swaps") || null;
 }
 
+function currentChainHeight() {
+  return state.chainHeight.environment === (state.currentEnvironment?.name || "")
+    ? state.chainHeight.height
+    : null;
+}
+
+async function refreshChainHeight() {
+  const environmentName = state.currentEnvironment?.name || "";
+  if (!environmentName) {
+    return null;
+  }
+  try {
+    const result = await fetchProxyGet("/api/status/blocks", { environment: environmentName });
+    const height = result?.ok ? result.block_height : null;
+    if (Number.isSafeInteger(height) && height > 0 && state.currentEnvironment?.name === environmentName) {
+      state.chainHeight = { environment: environmentName, height };
+      return height;
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  return null;
+}
+
+// Gives the TWAMM draft a start slot past the current height, unless the trader has entered
+// one. Returns whether the draft changed.
+function applyTwammStartSlotDefault() {
+  const height = currentChainHeight();
+  const draft = state.tradeDrafts.hook_twamm;
+  if (height === null || !draft) {
+    return false;
+  }
+  const current = String(draft.start_slot ?? "");
+  if (current !== "" && current !== state.autoTwammStartSlot) {
+    return false;
+  }
+  const suggested = String(height + TWAMM_START_LEAD_SLOTS);
+  draft.start_slot = suggested;
+  state.autoTwammStartSlot = suggested;
+  return current !== suggested;
+}
+
+async function refreshTwammStartSlot() {
+  await refreshChainHeight();
+  if (applyTwammStartSlotDefault()) {
+    syncTradeControls();
+  }
+}
+
 function buildTradePreview() {
   const environment = state.currentEnvironment;
   const module = selectedTradeModule();
@@ -2265,6 +2441,13 @@ function tradeValidationError() {
   }
   if (tradeGasLimitInput.value && (!Number.isSafeInteger(gasLimit) || gasLimit <= 0)) {
     return "Gas limit must be a positive integer.";
+  }
+  const chainHeight = currentChainHeight();
+  if (action.key === "hook_twamm" && chainHeight !== null) {
+    const startSlot = normalizeInteger(actionDraftFor(action).start_slot);
+    if (startSlot !== null && startSlot <= chainHeight) {
+      return `Start Slot must be after the current height ${chainHeight}: the order starts at or after the block that includes it.`;
+    }
   }
   for (const field of action.fields) {
     const value = preview.payload[field.key];
@@ -2344,6 +2527,9 @@ function syncTradeControls() {
       }
       state.selectedActionKey = item.key;
       syncTradeControls();
+      if (item.key === "hook_twamm") {
+        refreshTwammStartSlot();
+      }
     });
     tradeModeBar.append(button);
   });
@@ -3182,10 +3368,12 @@ function describeContractActivity(module, activity) {
       const seriesId = findPayloadInteger(payload, ["series_id", "seriesId"]);
       const positionId = findPayloadInteger(payload, ["position_id", "positionId"]);
       const notional = findPayloadInteger(payload, ["notional"]);
+      const collateral = findPayloadInteger(payload, ["amount"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
           notional !== null ? `${formatAmount(notional)} notional` : null,
+          collateral !== null ? `${formatAmount(collateral)} collateral` : null,
         ]) || "Option action",
         context: joinCompact([
           seriesId !== null ? `Series #${seriesId}` : null,
@@ -3221,12 +3409,12 @@ function describeContractActivity(module, activity) {
     }
     case "vaults": {
       const vaultId = findPayloadString(payload, ["vault_id", "vaultId"]);
-      const positionId = findPayloadString(payload, ["position_id", "positionId"]);
+      const requestId = findPayloadString(payload, ["request_id", "requestId"]);
       const amount = findPayloadInteger(payload, ["amount", "shares"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: amount !== null ? formatAmount(amount) : "Vault action",
-        context: joinCompact([vaultId, positionId]) || "Vault position",
+        context: joinCompact([vaultId, requestId]) || "Vault shares",
       };
     }
     case "escrow": {
@@ -3258,7 +3446,7 @@ function describeContractActivity(module, activity) {
     case "margin": {
       const marketId = findPayloadString(payload, ["market_id", "marketId"]);
       const accountKey = findPayloadString(payload, ["account_key", "accountKey"]);
-      const amount = findPayloadInteger(payload, ["amount", "exposure_delta", "exposureDelta"]);
+      const amount = findPayloadInteger(payload, ["amount", "exposure_delta", "exposureDelta", "max_exposure"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: amount !== null ? formatAmount(amount) : "Margin action",
@@ -4244,6 +4432,9 @@ async function waitForTransaction(environmentName, txHashHex) {
 }
 
 async function submitTrade() {
+  if (currentActionDefinition()?.key === "hook_twamm") {
+    await refreshTwammStartSlot();
+  }
   const validationError = tradeValidationError();
   if (validationError) {
     setBanner(tradeResult, validationError, "error");

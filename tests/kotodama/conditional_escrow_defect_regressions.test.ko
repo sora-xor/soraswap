@@ -1,0 +1,82 @@
+module ConditionalEscrowDefectRegressions {
+    koto_test { target: "../../contracts/escrow/conditional_escrow.ko" }
+
+    // Custody is its own account and holds a real maker's escrow of 100.
+    fixture escrow_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("maker", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("taker", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        caller("owner");
+        grant_permission("owner", "read_assets:maker");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("custody", "AssetOps");
+        grant_seiyaku_permission("maker", "AssetOps");
+        grant_seiyaku_permission("taker", "AssetOps");
+        set_balance("maker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn open_with_one_real_escrow() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: { escrow_account: test::actor_account("custody") },
+        );
+        test::invoke_kotoage_as(
+            actor: "maker",
+            kotoage: "open_escrow",
+            arguments: {
+                escrow_id: Name::parse("real"),
+                taker: test::actor_account("taker"),
+                asset: asset(),
+                amount: 100,
+                expiry_slot: 0,
+                condition_code: 7,
+            },
+        );
+    }
+
+    // An escrow opened by the custody account would move nothing, and its
+    // taker would be paid with the real maker's 100.
+    #[test(fixture = "escrow_market")]
+    fn custody_account_cannot_open_an_escrow() {
+        open_with_one_real_escrow();
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "open_escrow",
+            arguments: {
+                escrow_id: Name::parse("unbacked"),
+                taker: test::actor_account("taker"),
+                asset: asset(),
+                amount: 100,
+                expiry_slot: 0,
+                condition_code: 7,
+            },
+            expected: EscrowError::SelfTransfer,
+        );
+        test::assert(!EscrowMaker.contains(Name::parse("unbacked")));
+        let refunded = test::invoke_kotoage_as(
+            actor: "maker",
+            kotoage: "cancel_escrow",
+            arguments: { escrow_id: Name::parse("real") },
+        );
+        test::assert_eq(actual: refunded, expected: 100);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("maker"),
+                asset_definition: asset(),
+            ),
+            expected: 100,
+        );
+    }
+}

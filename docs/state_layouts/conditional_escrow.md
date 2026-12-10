@@ -14,6 +14,8 @@ Escrow maps:
 - `EscrowAcceptedSlot`
 - `EscrowRefundedSlot`
 
+Every open escrow's `EscrowAmount` was transferred into `EscrowContractId` when it was opened: a maker equal to the custody account is refused with `SelfTransfer`.
+
 Status values:
 - `1=open`
 - `2=accepted`

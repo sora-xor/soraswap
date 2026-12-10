@@ -19,89 +19,173 @@ def ceil28(value):
 
 
 def bin_price(bin_id, step):
-    offset = abs(bin_id) * step
-    return (PPM + offset) / PPM if bin_id >= 0 else floor28(PPM / (PPM + offset))
+    if not 1 <= step <= 100_000 or abs(bin_id) > 200_000:
+        raise ValueError("DLMM bin id or step out of range")
+    n, power, acc = abs(bin_id), Decimal(1), (PPM + step) / PPM
+    while n:
+        if n & 1:
+            power = floor28(power * acc)
+            if power > 20000:
+                raise ValueError("DLMM bin power exceeds 20000")
+        n >>= 1
+        if n:
+            acc = floor28(acc * acc)
+            if acc > 20000:
+                raise ValueError("DLMM bin power exceeds 20000")
+    return power if bin_id >= 0 else floor28(1 / power)
+
+
+def asset_units(args):
+    if not 0 <= args.base_scale <= 28 or not 0 <= args.quote_scale <= 28:
+        raise ValueError("invalid asset scale")
+    return tuple(Decimal(1).scaleb(-scale) for scale in (args.base_scale, args.quote_scale))
+
+
+def deposit_amounts(price, reserves, supply, amounts, fee, units):
+    if not 0 <= fee < PPM:
+        raise ValueError("invalid fee pips")
+    if any(a < 0 or a != a.quantize(u, rounding=ROUND_FLOOR) for a, u in zip(amounts, units)):
+        raise ValueError("invalid deposit amount or asset precision")
+    value = amounts[0] * price + amounts[1]
+    total = reserves[0] * price + reserves[1]
+    fees = [Decimal(0), Decimal(0)]
+    if not supply:
+        return floor28(value), fees
+    minted = floor28(supply * value / total)
+    claims = [((r + a) * minted / (supply + minted)).quantize(u, rounding=ROUND_FLOOR)
+              for r, a, u in zip(reserves, amounts, units)]
+    for i in range(2):
+        if claims[1-i] > amounts[1-i]:
+            implicit = amounts[i] - claims[i]
+            fees[i] = min(amounts[i], (implicit * fee / (PPM - fee)).quantize(units[i], rounding=ROUND_CEILING))
+    net_value = (amounts[0] - fees[0]) * price + amounts[1] - fees[1]
+    return floor28(supply * net_value / total), fees
 
 
 def seed_shares(args):
-    def liquidity(bin_id, amounts):
-        base, quote = amounts
-        return quote + floor28(base * bin_price(bin_id, args.step))
-
-    initial = liquidity(args.active, args.initial)
-    deposit = liquidity(args.active, args.position)
-    # A new bin mints one share per unit of deposit value.
-    return (initial + deposit, deposit, liquidity(args.active + args.step, args.next),
-            liquidity(args.active + 2 * args.step, args.far))
+    price = bin_price(args.active, args.step)
+    units = asset_units(args)
+    initial, _ = deposit_amounts(price, (0, 0), 0, args.initial, args.fee, units)
+    minted, fees = deposit_amounts(price, args.initial, initial, args.position, args.fee, units)
+    if not initial or not minted:
+        raise ValueError("active seeds must mint shares")
+    if args.next[0] or args.far[1]:
+        raise ValueError("the lower seed takes quote and the upper seed takes base")
+    adjacent = [deposit_amounts(bin_price(args.active + offset, args.step), (0, 0), 0,
+                                amounts, args.fee, units)[0]
+                for offset, amounts in [(-1, args.next), (1, args.far)]]
+    if not all(adjacent):
+        raise ValueError("adjacent seeds must mint shares")
+    reserves = [r + a - f for r, a, f in zip(args.initial, args.position, fees)]
+    if args.cap and any(x > args.cap for pair in (args.initial, reserves, args.next, args.far) for x in pair):
+        raise ValueError("seed reserve exceeds the bin cap")
+    if minted < args.min_shares:
+        raise ValueError("seed position mints fewer than its minimum shares")
+    growth = [floor28(f / initial) for f in fees]
+    return initial + minted, minted, *adjacent, *reserves, *growth, *fees
 
 
 def route_topup(args):
     base, quote = args.reserves
-    if args.cap and base + args.amount > args.cap:
-        raise ValueError("active bin base reserve would exceed the liquidity cap")
-    output_unit = Decimal(1).scaleb(-args.quote_scale)
-    effective = floor28(args.amount * (PPM - args.fee) / PPM)
-    output = (effective * bin_price(args.active, args.step)).quantize(output_unit, rounding=ROUND_FLOOR)
+    units = asset_units(args)
+    if args.amount <= 0 or args.amount != args.amount.quantize(units[0], rounding=ROUND_FLOOR):
+        raise ValueError("invalid swap input")
+    if not 0 <= args.fee < PPM or args.cap and base + args.amount > args.cap:
+        raise ValueError("invalid fee or insufficient input headroom")
+    price = bin_price(args.active, args.step)
+    output = (floor28(args.amount * (PPM - args.fee) / PPM) * price).quantize(units[1], rounding=ROUND_FLOOR)
     if output <= 0:
         raise ValueError("swap would return zero quote units")
-    # Keep one additional transferable unit available after the public smoke swap.
-    required = output + output_unit
-    topup = max(0, required + args.min_quote - quote)
-    if topup and args.cap and quote + topup > args.cap:
+    required = output + units[1]
+    shortfall = (required + args.min_quote - quote).quantize(units[1], rounding=ROUND_CEILING)
+    if shortfall <= 0:
+        return required, 0
+
+    # Bracket the target in whole atoms, accounting for the composition fee
+    # on a quote-only top-up. The final candidate must also fit the reserve cap.
+    def net(atoms):
+        amount = atoms * units[1]
+        minted, fees = deposit_amounts(price, args.reserves, args.supply, (Decimal(0), amount), args.fee, units)
+        return amount - fees[1] if minted else Decimal(0)
+    lo, hi = 0, int(shortfall / units[1])
+    while net(hi) < shortfall:
+        lo, hi = hi, 2 * hi
+    while hi > lo + 1:
+        mid = (lo + hi) // 2
+        if net(mid) < shortfall:
+            lo = mid
+        else:
+            hi = mid
+    if args.cap and quote + net(hi) > args.cap:
         raise ValueError("active bin quote reserve would exceed the liquidity cap")
-    return required, topup
+    return required, hi * units[1]
 
 
 def route_swap(args):
     bins = json.load(sys.stdin, parse_float=Decimal, parse_int=Decimal)
-    bins = [(int(row["bin_id"]), *map(Decimal, row["result"][:3])) for row in bins]
-    indexed = [row for row in bins if row[0] >= args.active and row[3] > 0]
-    start = next((i for i, row in enumerate(indexed) if row[2] > args.min_quote), None)
-    if start is None:
-        raise ValueError("no indexed quote liquidity is present in the pre-swap snapshot")
-    start_price = bin_price(indexed[start][0], args.step)
-    base_unit = Decimal(1).scaleb(-args.base_scale)
-    quote_unit = Decimal(1).scaleb(-args.quote_scale)
-    if args.amount.quantize(base_unit, rounding=ROUND_FLOOR) != args.amount:
-        raise ValueError("swap input exceeds its asset definition precision")
+    indexed = sorted(((int(row["bin_id"]), *map(Decimal, row["result"][:3])) for row in bins
+                      if int(row["bin_id"]) <= args.active), reverse=True)
+    start_price = bin_price(args.active, args.step)
+    base_unit, quote_unit = units = asset_units(args)
+    if (not 0 <= args.fee < PPM or args.amount <= 0
+            or args.amount.quantize(base_unit, rounding=ROUND_FLOOR) != args.amount):
+        raise ValueError("invalid fee or swap input")
     remaining, received = args.amount, Decimal(0)
     multiplier = (PPM - args.fee) / PPM
-    for bin_id, base, quote, supply in indexed[start : start + args.max_bins]:
+    for bin_id, base, quote, supply in indexed[:args.max_bins]:
         price = bin_price(bin_id, args.step)
         impact = ((abs(price - start_price) / start_price)
                   .quantize(Decimal("1e-12"), rounding=ROUND_CEILING) * 10000)
         if args.impact_cap and impact.to_integral_value(rounding=ROUND_CEILING) > args.impact_cap:
             break
-        gross = min(remaining, max(0, args.cap - base)) if args.cap else remaining
-        available = max(0, quote - args.min_quote)
+        available = max(Decimal(0), quote - args.min_quote).quantize(quote_unit, rounding=ROUND_FLOOR)
+        if not available:
+            continue
+        gross = min(remaining, max(Decimal(0), args.cap - base)) if args.cap else remaining
         gross = gross.quantize(base_unit, rounding=ROUND_FLOOR)
         out = (floor28(gross * multiplier) * price).quantize(quote_unit, rounding=ROUND_FLOOR)
-        if out > available > 0:
-            gross = min(gross, ceil28(ceil28(available / price) / multiplier).quantize(base_unit, rounding=ROUND_CEILING))
-            out = (floor28(gross * multiplier) * price).quantize(quote_unit, rounding=ROUND_FLOOR)
-        out = min(out, available).quantize(quote_unit, rounding=ROUND_FLOOR)
-        if gross > 0 and out > 0:
-            base += gross
-            quote -= out
-            received += out
-            remaining -= gross
-        if not remaining:
+        if out >= available:
+            needed = ceil28(ceil28(available / price) / multiplier)
+            gross = min(gross, needed.quantize(base_unit, rounding=ROUND_CEILING))
+            out = min(available, (floor28(gross * multiplier) * price).quantize(quote_unit, rounding=ROUND_FLOOR))
+        if not out:
+            break
+        base += floor28(gross * multiplier)
+        quote -= out
+        received += out
+        remaining -= gross
+        if not remaining or out < available:
             break
     if remaining:
         raise ValueError("the pre-swap snapshot cannot fully execute the recorded route")
-    if bin_id == args.position_bin:
-        base -= min(args.collected[0], max(0, base - args.min_base))
-        quote -= min(args.collected[1], max(0, quote - args.min_quote))
-        if args.removed:
-            base -= (base * args.removed / supply).quantize(base_unit, rounding=ROUND_FLOOR)
-            quote -= (quote * args.removed / supply).quantize(quote_unit, rounding=ROUND_FLOOR)
-            supply -= args.removed
+    if bin_id == args.position_bin and args.removed:
+        base -= (base * args.removed / supply).quantize(base_unit, rounding=ROUND_FLOOR)
+        quote -= (quote * args.removed / supply).quantize(quote_unit, rounding=ROUND_FLOOR)
+        supply -= args.removed
     seed_bin, seed_base, seed_quote, seed_supply = args.launchpad
-    if bin_id == seed_bin:
-        base += seed_base
-        quote += seed_quote
-        supply += seed_supply
+    if seed_base or seed_quote:
+        if seed_bin < bin_id and seed_base or seed_bin > bin_id and seed_quote:
+            raise ValueError("launchpad seed violates placement at the post-swap active bin")
+        if bin_id == seed_bin:
+            minted, fees = deposit_amounts(price, (base, quote), supply, (seed_base, seed_quote), args.fee, units)
+            if args.cap and (base + seed_base - fees[0] > args.cap or quote + seed_quote - fees[1] > args.cap):
+                raise ValueError("launchpad seed exceeds the bin cap")
+            if not minted or minted != seed_supply:
+                raise ValueError("launchpad activation shares differ from the deposit quote")
+            base += seed_base - fees[0]
+            quote += seed_quote - fees[1]
+            supply += minted
     return bin_id, received, base, quote, supply, base + quote
+
+
+def custody_shortfall(args):
+    rows = json.load(sys.stdin, parse_float=Decimal, parse_int=Decimal)
+    custody = [Decimal(0), Decimal(0)]
+    for row in rows:
+        base, quote, _, _, _, pot_base, pot_quote = map(Decimal, row["result"])
+        custody[0] += base + pot_base
+        custody[1] += quote + pot_quote
+    return [max(0, value - balance) for value, balance in zip(custody, args.balances)]
 
 
 def split_amount(args):
@@ -141,6 +225,27 @@ def farm_rewards(args):
             args.total_stake - args.unstake, remaining, args.distributed + paid)
 
 
+# The n3x hub's MAX_BASKET_TOTAL: the hub refuses a deposit that would take the
+# three coins together past this many whole units (BasketCapExceeded).
+N3X_MAX_BASKET_TOTAL = Decimal(10) ** 46
+
+
+def deposit_on_target(basket, deposits, targets, tolerance):
+    """The n3x hub's deposit_on_target: the largest coin deviation after the
+    deposit is within the tolerance, or no larger than before it. Deviations
+    are |10000 * coin - target * total|, compared cross-multiplied."""
+    def largest_gap(coins):
+        total = sum(coins)
+        return max(abs(10000 * coin - target * total) for coin, target in zip(coins, targets))
+    after = [balance + added for balance, added in zip(basket, deposits)]
+    total_before, total_after = sum(basket), sum(after)
+    if largest_gap(after) <= tolerance * total_after:
+        return True
+    if total_before == 0:
+        return False
+    return largest_gap(after) * total_before <= largest_gap(basket) * total_after
+
+
 def basket_roundtrip(args):
     units = [Decimal(1).scaleb(-scale) for scale in args.scales[:3]]
     if any(value != value.quantize(unit, rounding=ROUND_FLOOR) for value, unit in zip(args.deposits, units)):
@@ -150,6 +255,10 @@ def basket_roundtrip(args):
                 for amount, unit in zip(amounts, units)]
     mint_fees = fees(args.deposits, args.mint_bps)
     deposits = [amount - fee for amount, fee in zip(args.deposits, mint_fees)]
+    if sum(args.basket) + sum(deposits) > N3X_MAX_BASKET_TOTAL:
+        raise ValueError("n3x deposit takes the basket past its cap")
+    if not deposit_on_target(args.basket, deposits, args.targets, args.tolerance):
+        raise ValueError("n3x deposit is off the basket target")
     minted = sum(deposits).quantize(Decimal(1).scaleb(-args.scales[3]), rounding=ROUND_FLOOR)
     backed = [balance + added for balance, added in zip(args.basket, deposits)]
     gross = [(balance * minted / (args.supply + minted)).quantize(unit, rounding=ROUND_FLOOR)
@@ -166,21 +275,26 @@ def main():
     seed = cmds.add_parser("seed")
     seed.add_argument("--active", type=int, required=True)
     seed.add_argument("--step", type=int, required=True)
+    for name in ("fee", "base-scale", "quote-scale"):
+        seed.add_argument("--" + name, type=int, required=True)
+    seed.add_argument("--cap", type=Decimal, default=Decimal(0))
+    seed.add_argument("--min-shares", type=Decimal, default=Decimal(0))
     for name in ("initial", "position", "next", "far"):
         seed.add_argument("--" + name, type=Decimal, nargs=2, required=True)
     topup = cmds.add_parser("topup")
-    for name in ("active", "step", "quote-scale"):
+    for name in ("active", "step", "base-scale", "quote-scale"):
         topup.add_argument("--" + name, type=int, required=True)
-    for name in ("amount", "fee", "min-quote", "cap"):
+    for name in ("amount", "fee", "min-quote", "cap", "supply"):
         topup.add_argument("--" + name, type=Decimal, required=True)
     topup.add_argument("--reserves", type=Decimal, nargs=2, required=True)
     swap = cmds.add_parser("swap")
     for name in ("active", "step", "max-bins", "position-bin", "impact-cap", "base-scale", "quote-scale"):
         swap.add_argument("--" + name, type=int, required=True)
-    for name in ("amount", "min-quote", "min-base", "fee", "cap", "removed"):
+    for name in ("amount", "min-quote", "fee", "cap", "removed"):
         swap.add_argument("--" + name, type=Decimal, required=True)
-    swap.add_argument("--collected", type=Decimal, nargs=2, required=True)
     swap.add_argument("--launchpad", type=Decimal, nargs=4, required=True)
+    custody = cmds.add_parser("custody-shortfall")
+    custody.add_argument("--balances", type=Decimal, nargs=2, required=True)
     split = cmds.add_parser("split")
     split.add_argument("--amount", type=Decimal, required=True)
     split.add_argument("--bps", type=int, required=True)
@@ -197,10 +311,11 @@ def main():
     basket.add_argument("--scales", type=int, nargs=4, required=True)
     for name, count in (("deposits", 3), ("basket", 3), ("fees", 2)):
         basket.add_argument("--" + name, type=Decimal, nargs=count, required=True)
-    for name in ("supply", "mint-bps", "redeem-bps"):
+    for name in ("supply", "mint-bps", "redeem-bps", "tolerance"):
         basket.add_argument("--" + name, type=Decimal, required=True)
+    basket.add_argument("--targets", type=Decimal, nargs=3, required=True)
     args = parser.parse_args()
-    results = {"seed": seed_shares, "topup": route_topup, "swap": route_swap, "basket": basket_roundtrip,
+    results = {"custody-shortfall": custody_shortfall, "seed": seed_shares, "topup": route_topup, "swap": route_swap, "basket": basket_roundtrip,
                "split": split_amount, "farm": farm_rewards, "farm-claim-delay": farm_claim_delay}[args.command](args)
     print(" ".join(format(Decimal(value).normalize(), "f") for value in results))
 

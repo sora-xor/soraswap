@@ -1,0 +1,182 @@
+module OptionsFactoryDefectRegressions {
+    koto_test { target: "../../contracts/options/factory.ko" }
+
+    // The factory is driven through its public entry points with real
+    // balances. Owner, guardian, oracle, custody, buyer and writer are six
+    // accounts.
+    fixture options_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("factory", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("oracle", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        actor("buyer", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("writer");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("oracle", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("writer", "AssetOps");
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        set_balance("writer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_permission("buyer", "read_assets:factory");
+    }
+
+    fn open_factory() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
+                stale_slots: 4,
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+    }
+
+    // Outperformance series 1: premium 5%, collateral 100% of notional.
+    fn sync_round(int expiry_slot) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 1,
+                option_kind: 2,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: expiry_slot,
+                strike_bps: 10000,
+            },
+        );
+    }
+
+    // The round's writer posts the collateral for one position of 1_000.
+    fn writer_funds() {
+        test::invoke_kotoage_as(
+            actor: "writer",
+            kotoage: "fund_series_collateral",
+            arguments: { series_id: 1, amount: 1000 },
+        );
+    }
+
+    fn buy() -> int {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "buy_outperformance",
+            arguments: { series_id: 1, notional: 1000 },
+        );
+    }
+
+    fn settle_round(int slot, int base_return_bps) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "settle_outperformance_series",
+            arguments: {
+                series_id: 1,
+                final_mark: 1.5,
+                final_quote_mark: 1.0,
+                base_return_bps: base_return_bps,
+                quote_return_bps: 0,
+                oracle_slot: slot,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    // Round 1 expires at slot 10 with 50% outperformance and its only
+    // position is exercised for 500, so the series can be synced again.
+    fn finish_first_round() {
+        open_factory();
+        sync_round(10);
+        writer_funds();
+        let first = buy();
+        settle_round(10, 5000);
+        let payout = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "exercise_outperformance_position",
+            arguments: { position_id: first },
+        );
+        test::assert_eq(actual: payout, expected: 500);
+    }
+
+    #[test(fixture = "options_market")]
+    fn resynced_series_position_waits_for_its_own_round_result() {
+        finish_first_round();
+        sync_round(30);
+        writer_funds();
+        let second = buy();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "exercise_outperformance_position",
+            arguments: { position_id: second },
+            expected: OptionsFactoryError::SeriesNotExpired,
+        );
+        settle_round(30, 0);
+        let payout = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "exercise_outperformance_position",
+            arguments: { position_id: second },
+        );
+        test::assert_eq(actual: payout, expected: 0);
+    }
+
+    #[test(fixture = "options_market")]
+    fn resync_clears_the_previous_round_settlement() {
+        finish_first_round();
+        sync_round(30);
+        let settlement = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "series_settlement",
+            arguments: { series_id: 1 },
+        );
+        test::assert_eq(actual: settlement.0, expected: 0);
+        test::assert_eq(actual: settlement.1, expected: 0);
+        // The oracle slot is kept: the next result must be observed after it.
+        test::assert_eq(actual: settlement.2, expected: 10);
+        test::assert_eq(actual: settlement.3, expected: 0);
+        test::assert_eq(actual: settlement.4, expected: 0);
+        let returns = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "series_returns",
+            arguments: { series_id: 1 },
+        );
+        test::assert_eq(actual: returns.0, expected: 0);
+        test::assert_eq(actual: returns.1, expected: 0);
+    }
+
+    // Already enforced before the fix: an open position keeps the series'
+    // open notional above zero, which blocks a re-sync.
+    #[test(fixture = "options_market")]
+    fn series_with_an_open_position_cannot_be_resynced() {
+        open_factory();
+        sync_round(10);
+        writer_funds();
+        buy();
+        settle_round(10, 5000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 1,
+                option_kind: 2,
+                max_notional: 10000,
+                premium_bps: 500,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: 30,
+                strike_bps: 10000,
+            },
+            expected: OptionsFactoryError::SeriesCapacity,
+        );
+    }
+}

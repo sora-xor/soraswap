@@ -65,18 +65,23 @@ ensure_asset_definition_alias "$config" \
   n3x \
   n3x#soraswap.universal \
   0 "$domain_id"
+# The launch vault's share token. Only the vault mints it, so it has no seed balance.
+ensure_asset_definition_alias "$config" \
+  "$SORASWAP_VN3X_ASSET_DEFINITION_ID" \
+  vn3x \
+  vn3x#soraswap.universal \
+  0 "$domain_id"
 
 ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" usdt#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" usdc#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" kusd#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" n3x#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
-if [[ "$treasury_account" != "$SORASWAP_AUTHORITY" ]]; then
-  ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$treasury_account" "$treasury_seed_balance"
-  ensure_asset_balance_min "$config" usdt#soraswap.universal "$treasury_account" "$treasury_seed_balance"
-  ensure_asset_balance_min "$config" usdc#soraswap.universal "$treasury_account" "$treasury_seed_balance"
-  ensure_asset_balance_min "$config" kusd#soraswap.universal "$treasury_account" "$treasury_seed_balance"
-fi
+# The treasury is never the signer (treasury_account_for_mode refuses that).
+ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$treasury_account" "$treasury_seed_balance"
+ensure_asset_balance_min "$config" usdt#soraswap.universal "$treasury_account" "$treasury_seed_balance"
+ensure_asset_balance_min "$config" usdc#soraswap.universal "$treasury_account" "$treasury_seed_balance"
+ensure_asset_balance_min "$config" kusd#soraswap.universal "$treasury_account" "$treasury_seed_balance"
 
 echo "expected DEX base asset alias: $SORASWAP_BASE_ASSET_ALIAS"
 echo "treasury account: $treasury_account"

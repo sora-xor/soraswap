@@ -1,0 +1,112 @@
+module ReferralDefectRegressions {
+    koto_test { target: "../../contracts/referral/registry.ko" }
+
+    // The treasury is its own account and already holds 500 of the reward asset.
+    fixture referral_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("treasury", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("member", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("payer", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        caller("owner");
+        grant_permission("owner", "read_assets:member");
+        grant_permission("owner", "read_assets:treasury");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("member", "Entry");
+        grant_seiyaku_permission("member", "AssetOps");
+        grant_seiyaku_permission("payer", "AssetOps");
+        grant_seiyaku_permission("treasury", "Entry");
+        grant_seiyaku_permission("treasury", "AssetOps");
+        set_balance("payer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        set_balance("treasury", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 500);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn reward_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn open_registry() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                reward_asset: reward_asset(),
+                treasury: test::actor_account("treasury"),
+                claim_threshold: 3,
+                direct_share_bps: 7000,
+                parent_share_bps: 3000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "member",
+            kotoage: "bind_member",
+            arguments: { member: Name::parse("alice") },
+        );
+    }
+
+    // An accrual by the treasury account would credit the member without any
+    // payment, and the member would claim tokens the treasury holds for others.
+    #[test(fixture = "referral_market")]
+    fn treasury_account_cannot_accrue() {
+        open_registry();
+        test::expect_reject_as(
+            actor: "treasury",
+            kotoage: "accrue",
+            arguments: { member: Name::parse("alice"), amount: 100 },
+            expected: ReferralError::SelfTransfer,
+        );
+        test::assert_eq(actual: Accrued.get(Name::parse("alice")).unwrap_or(0), expected: 0);
+        test::invoke_kotoage_as(
+            actor: "payer",
+            kotoage: "accrue",
+            arguments: { member: Name::parse("alice"), amount: 100 },
+        );
+        test::invoke_kotoage_as(
+            actor: "member",
+            kotoage: "claim",
+            arguments: { member: Name::parse("alice") },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("member"),
+                asset_definition: reward_asset(),
+            ),
+            expected: 100,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("treasury"),
+                asset_definition: reward_asset(),
+            ),
+            expected: 500,
+        );
+    }
+
+    // A claim by a member the treasury account owns would zero the credit
+    // while the tokens stayed in the treasury.
+    #[test(fixture = "referral_market")]
+    fn treasury_account_cannot_claim() {
+        open_registry();
+        test::invoke_kotoage_as(
+            actor: "treasury",
+            kotoage: "bind_member",
+            arguments: { member: Name::parse("house") },
+        );
+        test::invoke_kotoage_as(
+            actor: "payer",
+            kotoage: "accrue",
+            arguments: { member: Name::parse("house"), amount: 100 },
+        );
+        test::expect_reject_as(
+            actor: "treasury",
+            kotoage: "claim",
+            arguments: { member: Name::parse("house") },
+            expected: ReferralError::SelfTransfer,
+        );
+        test::assert_eq(actual: Accrued.get(Name::parse("house")).unwrap_or(0), expected: 100);
+    }
+}

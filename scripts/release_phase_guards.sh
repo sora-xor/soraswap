@@ -2577,7 +2577,8 @@ release_phase_guard_require_smoke_primitive_mutations() {
 
       has_tx("intent_open")
       and has_tx("intent_fill")
-      and has_tx("vault_register")
+      and ((.rejection_evidence.vault_share_asset_already_bound // "") | length > 0)
+      and ((.rejection_evidence.vault_share_asset_is_underlying // "") | length > 0)
       and has_tx("vault_deposit")
       and has_tx("vault_request_redeem")
       and has_tx("vault_claim_redeem")
@@ -2601,7 +2602,12 @@ release_phase_guard_require_smoke_primitive_mutations() {
       and (.view_results.intent_state[0:5] == [1,2,10,9,30])
       and ((.view_results.intent_state[5] // null) | positive_number)
       and (.view_results.intent_state[6:] == [1,1,10,0.03])
-      and (.view_results.vault_state == [1,1,1,15,15])
+      and (.view_results.vault_state_before as $before | .view_results.vault_state as $after
+        | ($before | type == "array" and length == 5 and .[0] == 1)
+        and ($after | type == "array" and length == 5)
+        and $after[0:3] == $before[0:3]
+        and $after[3] == $before[3] + 15
+        and $after[4] == $before[4] + 15)
       and (.view_results.operator_state == [1,100,125,8000,11,0,0])
       and (.view_results.margin_account_health == [1,0,0,10000,1])
       and (if rwa_release_enabled then rwa_completed else rwa_not_launched end)

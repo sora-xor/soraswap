@@ -79,7 +79,7 @@ SORASWAP_AUTHORITY=authority
 client_config_or_default() { print selected.toml; }
 ensure_client() { :; }
 ensure_authority() { :; }
-treasury_account_for_mode() { print authority; }
+treasury_account_for_mode() { print treasury; }
 public_env_for_config() { return 1; }
 ensure_domain_sns_lease() { :; }
 ensure_account_registered() { :; }

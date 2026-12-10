@@ -499,6 +499,182 @@ class TraderUiBackendTests(unittest.TestCase):
                 )
                 self.assertEqual(response, {"error": "invalid_payload_schema"})
 
+    def test_fixture_enforces_current_payloads_of_fixed_contracts(self) -> None:
+        state = trader_fixture_server.MockToriiState()
+        canonical_calls = [
+            (trader_fixture_server.FIXTURE_VAULTS_ADDRESS, "deposit", {"vault_id": "n3x-savings", "amount": "250"}),
+            (
+                trader_fixture_server.FIXTURE_VAULTS_ADDRESS,
+                "request_redeem",
+                {"vault_id": "n3x-savings", "request_id": "redeem-1", "shares": "40"},
+            ),
+            (trader_fixture_server.FIXTURE_VAULTS_ADDRESS, "claim_redeem", {"request_id": "redeem-1"}),
+            (
+                trader_fixture_server.FIXTURE_COVER_ADDRESS,
+                "register_policy",
+                {
+                    "lower_bound": "9000",
+                    "upper_bound": "11000",
+                    "payout_amount": "260",
+                    "term_slots": "7200",
+                    "breach_duration_slots": "10",
+                    "required_observations": "2",
+                    "covered_notional": "1100",
+                    "premium_paid": "32",
+                },
+            ),
+            (
+                trader_fixture_server.FIXTURE_N3X_ADDRESS,
+                "deposit_and_mint",
+                {"usdt_in": "3334", "usdc_in": "3333", "kusd_in": "3333"},
+            ),
+            (
+                trader_fixture_server.FIXTURE_MARGIN_ADDRESS,
+                "approve_exposure",
+                {"market_id": "perps-btc", "account_key": "alice", "max_exposure": "300"},
+            ),
+            (
+                trader_fixture_server.FIXTURE_OPTIONS_FACTORY_ADDRESS,
+                "fund_series_collateral",
+                {"series_id": "12", "amount": "1000"},
+            ),
+            (
+                trader_fixture_server.FIXTURE_OPTIONS_FACTORY_ADDRESS,
+                "withdraw_series_collateral",
+                {"series_id": "12", "amount": "100"},
+            ),
+            (trader_fixture_server.FIXTURE_OPTIONS_FACTORY_ADDRESS, "settle_expired_position", {"position_id": "77"}),
+            (trader_fixture_server.FIXTURE_OPTIONS_FACTORY_ADDRESS, "close_series", {"series_id": "12"}),
+            (trader_fixture_server.FIXTURE_LAUNCHPAD_ADDRESS, "close_due_sale", {"sale": "seed-alpha"}),
+            (trader_fixture_server.FIXTURE_DLMM_HOOKS_ADDRESS, "remove_stale_twamm", {"order_id": "twamm-1"}),
+        ]
+        for contract_address, entrypoint, payload in canonical_calls:
+            with self.subTest(entrypoint=entrypoint, payload="canonical"):
+                response = state.submit_call(
+                    {
+                        "authority": trader_fixture_server.FIXTURE_AUTHORITY,
+                        "contract_address": contract_address,
+                        "entrypoint": entrypoint,
+                        "payload": payload,
+                    }
+                )
+                self.assertNotIn("error", response)
+                self.assertEqual(state.activities[-1]["contract_entrypoint"], entrypoint)
+
+        retired_calls = [
+            (
+                trader_fixture_server.FIXTURE_VAULTS_ADDRESS,
+                "deposit",
+                {"vault_id": "n3x-savings", "position_id": "pos-1", "amount": "250"},
+            ),
+            (
+                trader_fixture_server.FIXTURE_VAULTS_ADDRESS,
+                "request_redeem",
+                {
+                    "vault_id": "n3x-savings",
+                    "request_id": "redeem-1",
+                    "position_id": "pos-1",
+                    "shares": "40",
+                    "claim_slot": "1",
+                },
+            ),
+            (
+                trader_fixture_server.FIXTURE_COVER_ADDRESS,
+                "register_policy",
+                {
+                    "lower_bound": "9000",
+                    "upper_bound": "11000",
+                    "payout_amount": "260",
+                    "monitoring_window_slots": "3",
+                    "required_observations": "2",
+                    "covered_notional": "1100",
+                    "premium_paid": "32",
+                },
+            ),
+        ]
+        for contract_address, entrypoint, payload in retired_calls:
+            with self.subTest(entrypoint=entrypoint, payload="retired"):
+                response = state.submit_call(
+                    {
+                        "authority": trader_fixture_server.FIXTURE_AUTHORITY,
+                        "contract_address": contract_address,
+                        "entrypoint": entrypoint,
+                        "payload": payload,
+                    }
+                )
+                self.assertEqual(response, {"error": "invalid_payload_schema"})
+
+    def test_fixture_enforces_the_twamm_start_slot_rule_above_height_one(self) -> None:
+        state = trader_fixture_server.MockToriiState()
+        height = state.current_height()
+        self.assertGreater(height, 1)
+
+        def schedule(order_id: str, start_slot: int) -> dict:
+            return state.submit_call(
+                {
+                    "authority": trader_fixture_server.FIXTURE_AUTHORITY,
+                    "contract_address": trader_fixture_server.FIXTURE_DLMM_HOOKS_ADDRESS,
+                    "entrypoint": "schedule_twamm",
+                    "payload": {
+                        "order_id": order_id,
+                        "input_is_base": "1",
+                        "total_in": "1000",
+                        "slice_in": "100",
+                        "min_total_out": "950",
+                        "interval_slots": "2",
+                        "start_slot": str(start_slot),
+                    },
+                }
+            )
+
+        # The call lands in the next block, so the start slot must be at least that block and
+        # at most the maximum wait after it.
+        self.assertEqual(schedule("twamm-stale", 1), {"error": "InvalidStartSlot"})
+        self.assertEqual(schedule("twamm-now", height), {"error": "InvalidStartSlot"})
+        self.assertEqual(
+            schedule("twamm-far", height + 1 + trader_fixture_server.TWAMM_MAX_WAIT_SLOTS + 1),
+            {"error": "InvalidStartSlot"},
+        )
+        self.assertEqual(state.current_height(), height)
+        accepted = schedule("twamm-next", height + 12)
+        self.assertNotIn("error", accepted)
+        self.assertEqual(state.current_height(), height + 1)
+        self.assertEqual(state.contract_events[-1]["block_height"], height + 1)
+
+    def test_chain_height_proxy_reads_status_blocks(self) -> None:
+        signer = make_signer()
+        state = trader_ui.TraderUiState(self.fixture.root, {"testnet": signer})
+        upstream_bodies = iter(["4321", "0", '"4321"'])
+
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+            self.assertEqual(path, "/status/blocks")
+            self.assertEqual(method, "GET")
+            self.assertEqual(query, {})
+            return 200, next(upstream_bodies), "application/json"
+
+        with mock.patch.object(contract_console, "proxy_torii_request", side_effect=fake_proxy) as proxy:
+            with RunningTraderServer(state) as server:
+                ok_status, ok_payload = request_json(
+                    f"{server.base_url}/api/status/blocks?environment=testnet&private_key=drop-me"
+                )
+                zero_status, zero_payload = request_json(f"{server.base_url}/api/status/blocks?environment=testnet")
+                text_status, text_payload = request_json(f"{server.base_url}/api/status/blocks?environment=testnet")
+                missing_status, missing_payload = request_json(f"{server.base_url}/api/status/blocks")
+
+        self.assertEqual(ok_status, 200)
+        self.assertTrue(ok_payload["ok"])
+        self.assertEqual(ok_payload["block_height"], 4321)
+        self.assertEqual(ok_payload["query"], {})
+        for status, payload in ((zero_status, zero_payload), (text_status, text_payload)):
+            self.assertEqual(status, 502)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["error_code"], "invalid_upstream_block_height")
+            self.assertNotIn("block_height", payload)
+        self.assertEqual(missing_status, 400)
+        self.assertFalse(missing_payload["ok"])
+        self.assertIn("environment is required", missing_payload["error"])
+        self.assertEqual(proxy.call_count, 3)
+
     def test_fixture_enforces_exact_perps_payloads_and_current_views(self) -> None:
         state = trader_fixture_server.MockToriiState()
         canonical_payloads = {

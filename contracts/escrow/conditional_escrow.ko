@@ -17,6 +17,7 @@ seiyaku ConditionalEscrow {
         NoExpiry = 12,
         EscrowStillLive = 13,
         InvalidTriggerPayload = 14,
+        SelfTransfer = 15,
     }
 
     state AccountId EscrowContractId;
@@ -52,7 +53,8 @@ seiyaku ConditionalEscrow {
         AssetDefinitionId asset,
         quantity amount,
     ) {
-        if amount > 0 && source != destination {
+        if amount > 0 {
+            require(source != destination, EscrowError::SelfTransfer);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,

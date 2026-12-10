@@ -8,6 +8,10 @@ seiyaku N3xHub {
     error enum N3xHubError {
         AssetDefinitionMissing = 1,
         InvalidAssetPrecision = 2,
+        SelfTransfer = 3,
+        DepositOffTarget = 4,
+        InvalidTargetTolerance = 5,
+        BasketCapExceeded = 6,
         EmptyHub = 1141175724,
         HubInitialized = 2935749696,
         HubNotInitialized = 621750500,
@@ -48,6 +52,16 @@ seiyaku N3xHub {
     state int TargetUsdtBps;
     state int TargetUsdcBps;
     state int TargetKusdBps;
+    state int TargetToleranceBps;
+
+    // The largest basket the hub holds, in whole units of the three coins
+    // together. The target rule below measures balances in steps of 10^-28,
+    // so a basket at this cap is 10^74 steps and the largest product it forms,
+    // a deviation (at most 10^4 times the total) times a total, is 10^152:
+    // inside the 512-bit `int` range (about 6.7 * 10^153). A deposit that
+    // would take the basket past the cap is refused with BasketCapExceeded
+    // before anything is computed from it.
+    const quantity MAX_BASKET_TOTAL = 10_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000;
 
     fn validate_fee_bps(int fee_bps) {
         require(fee_bps >= 0, N3xHubError::InvalidFee);
@@ -59,6 +73,10 @@ seiyaku N3xHub {
         require(usdc_bps >= 0, N3xHubError::InvalidUsdcTarget);
         require(kusd_bps >= 0, N3xHubError::InvalidKusdTarget);
         require(usdt_bps + usdc_bps + kusd_bps == 10_000, N3xHubError::InvalidTargetSum);
+    }
+
+    fn validate_target_tolerance(int tolerance_bps) {
+        require(tolerance_bps >= 0 && tolerance_bps <= 10_000, N3xHubError::InvalidTargetTolerance);
     }
 
     fn asset_scale(AssetDefinitionId _ asset) -> int {
@@ -91,6 +109,62 @@ seiyaku N3xHub {
         require(HubOwner == context::authority(), N3xHubError::HubOwnerMismatch);
     }
 
+    // The vault is custody only. A transfer between the vault and itself moves
+    // nothing, so the vault can never be the depositor, redeemer or fee recipient.
+    fn assert_not_vault(AccountId account) {
+        require(account != VaultAccount, N3xHubError::SelfTransfer);
+    }
+
+    // Basket balances are compared as whole numbers of 10^-28, the finest step
+    // a quantity can hold, so the conversion never rounds.
+    fn weight_units(quantity _ amount) -> int {
+        return decimal::to_int_exact(
+            decimal::from_quantity(value: amount) * 10000000000000000000000000000,
+        );
+    }
+
+    // Distance of one coin from its target in basis points, times the basket
+    // total: |10_000 * coin / total - target| * total, without the division.
+    fn target_gap(int _ units, int _ total, int _ target_bps) -> int {
+        return math::abs(10_000 * units - target_bps * total);
+    }
+
+    fn largest_target_gap(int _ usdt, int _ usdc, int _ kusd) -> int {
+        let total = usdt + usdc + kusd;
+        return math::max(
+            math::max(
+                target_gap(usdt, total, TargetUsdtBps),
+                target_gap(usdc, total, TargetUsdcBps),
+            ),
+            target_gap(kusd, total, TargetKusdBps),
+        );
+    }
+
+    // A deposit is on target when the largest deviation after it is within
+    // the tolerance, or no larger than the largest deviation before it. Both
+    // comparisons are cross-multiplied, so nothing is divided or rounded. An
+    // empty basket has no deviation to compare with: its first deposit has to
+    // be within the tolerance.
+    fn deposit_on_target(quantity _ net_usdt, quantity _ net_usdc, quantity _ net_kusd) -> bool {
+        let usdt_before = weight_units(BasketUsdt);
+        let usdc_before = weight_units(BasketUsdc);
+        let kusd_before = weight_units(BasketKusd);
+        let total_before = usdt_before + usdc_before + kusd_before;
+        let usdt_after = usdt_before + weight_units(net_usdt);
+        let usdc_after = usdc_before + weight_units(net_usdc);
+        let kusd_after = kusd_before + weight_units(net_kusd);
+        let total_after = usdt_after + usdc_after + kusd_after;
+        let gap_after = largest_target_gap(usdt_after, usdc_after, kusd_after);
+        if gap_after <= TargetToleranceBps * total_after {
+            return true;
+        }
+        if total_before == 0 {
+            return false;
+        }
+        return gap_after * total_before
+            <= largest_target_gap(usdt_before, usdc_before, kusd_before) * total_after;
+    }
+
     fn init_owner() -> AccountId {
         return context::authority();
     }
@@ -103,7 +177,21 @@ seiyaku N3xHub {
         let usdt_fee = deposit_fee(usdt_in, UsdtAsset);
         let usdc_fee = deposit_fee(usdc_in, UsdcAsset);
         let kusd_fee = deposit_fee(kusd_in, KusdAsset);
-        let net = (usdt_in - usdt_fee) + (usdc_in - usdc_fee) + (kusd_in - kusd_fee);
+        let net_usdt = usdt_in - usdt_fee;
+        let net_usdc = usdc_in - usdc_fee;
+        let net_kusd = kusd_in - kusd_fee;
+        // Each input is compared on its own first, so the sum below stays
+        // inside the quantity range whatever a caller passes.
+        require(
+            usdt_in <= MAX_BASKET_TOTAL && usdc_in <= MAX_BASKET_TOTAL && kusd_in <= MAX_BASKET_TOTAL,
+            N3xHubError::BasketCapExceeded,
+        );
+        require(
+            BasketUsdt + BasketUsdc + BasketKusd + net_usdt + net_usdc + net_kusd <= MAX_BASKET_TOTAL,
+            N3xHubError::BasketCapExceeded,
+        );
+        require(deposit_on_target(net_usdt, net_usdc, net_kusd), N3xHubError::DepositOffTarget);
+        let net = net_usdt + net_usdc + net_kusd;
         return (floor_at_scale(net, asset_scale(N3xAsset)), usdt_fee, usdc_fee, kusd_fee);
     }
 
@@ -176,6 +264,7 @@ seiyaku N3xHub {
         TargetUsdtBps = target_usdt_bps;
         TargetUsdcBps = target_usdc_bps;
         TargetKusdBps = target_kusd_bps;
+        TargetToleranceBps = 0;
         HubInitialized = 1;
     }
 
@@ -196,6 +285,11 @@ seiyaku N3xHub {
     view fn assert_initialized() authorize(anyone) -> quantity {
         assert_initialized_impl();
         return TotalN3x;
+    }
+
+    view fn target_tolerance_bps() authorize(anyone) -> int {
+        assert_initialized_impl();
+        return TargetToleranceBps;
     }
 
     view fn hub_config() authorize(anyone) -> (
@@ -273,6 +367,7 @@ seiyaku N3xHub {
         quantity kusd_in,
     ) authorize(AssetOps) -> quantity {
         let user = context::authority();
+        assert_not_vault(user);
         let terms = mint_terms(usdt_in, usdc_in, kusd_in);
         let minted = terms.0;
         let usdt_fee = terms.1;
@@ -285,34 +380,28 @@ seiyaku N3xHub {
         require(minted > 0, N3xHubError::ZeroMint);
 
         if usdt_in > 0 {
-            if user != VaultAccount {
-                ledger::asset::transfer(
-                    source: user,
-                    destination: VaultAccount,
-                    asset_definition: UsdtAsset,
-                    amount: usdt_in,
-                );
-            }
+            ledger::asset::transfer(
+                source: user,
+                destination: VaultAccount,
+                asset_definition: UsdtAsset,
+                amount: usdt_in,
+            );
         }
         if usdc_in > 0 {
-            if user != VaultAccount {
-                ledger::asset::transfer(
-                    source: user,
-                    destination: VaultAccount,
-                    asset_definition: UsdcAsset,
-                    amount: usdc_in,
-                );
-            }
+            ledger::asset::transfer(
+                source: user,
+                destination: VaultAccount,
+                asset_definition: UsdcAsset,
+                amount: usdc_in,
+            );
         }
         if kusd_in > 0 {
-            if user != VaultAccount {
-                ledger::asset::transfer(
-                    source: user,
-                    destination: VaultAccount,
-                    asset_definition: KusdAsset,
-                    amount: kusd_in,
-                );
-            }
+            ledger::asset::transfer(
+                source: user,
+                destination: VaultAccount,
+                asset_definition: KusdAsset,
+                amount: kusd_in,
+            );
         }
         ledger::asset::mint(account: user, asset_definition: N3xAsset, amount: minted);
 
@@ -329,6 +418,7 @@ seiyaku N3xHub {
 
     kotoage fn burn_and_redeem(quantity n3x_amount) authorize(AssetOps) -> quantity {
         let user = context::authority();
+        assert_not_vault(user);
         let terms = redemption_terms(n3x_amount);
         let usdt_out = terms.0;
         let usdc_out = terms.1;
@@ -341,34 +431,28 @@ seiyaku N3xHub {
 
         ledger::asset::burn(account: user, asset_definition: N3xAsset, amount: n3x_amount);
         if usdt_out > 0 {
-            if VaultAccount != user {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: user,
-                    asset_definition: UsdtAsset,
-                    amount: usdt_out,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: user,
+                asset_definition: UsdtAsset,
+                amount: usdt_out,
+            );
         }
         if usdc_out > 0 {
-            if VaultAccount != user {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: user,
-                    asset_definition: UsdcAsset,
-                    amount: usdc_out,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: user,
+                asset_definition: UsdcAsset,
+                amount: usdc_out,
+            );
         }
         if kusd_out > 0 {
-            if VaultAccount != user {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: user,
-                    asset_definition: KusdAsset,
-                    amount: kusd_out,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: user,
+                asset_definition: KusdAsset,
+                amount: kusd_out,
+            );
         }
 
         BasketUsdt = BasketUsdt - (usdt_out + usdt_fee);
@@ -382,9 +466,17 @@ seiyaku N3xHub {
         return redeemed;
     }
 
+    kotoage fn set_target_tolerance_bps(int tolerance_bps) authorize(AssetOps) {
+        assert_initialized_impl();
+        assert_owner();
+        validate_target_tolerance(tolerance_bps);
+        TargetToleranceBps = tolerance_bps;
+    }
+
     kotoage fn claim_fees(AccountId recipient) authorize(AssetOps) -> quantity {
         assert_initialized_impl();
         assert_owner();
+        assert_not_vault(recipient);
         let usdt_amount = FeeReserveUsdt;
         let usdc_amount = FeeReserveUsdc;
         let kusd_amount = FeeReserveKusd;
@@ -395,34 +487,28 @@ seiyaku N3xHub {
         FeeReserveUsdc = 0;
         FeeReserveKusd = 0;
         if usdt_amount > 0 {
-            if VaultAccount != recipient {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: recipient,
-                    asset_definition: UsdtAsset,
-                    amount: usdt_amount,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: recipient,
+                asset_definition: UsdtAsset,
+                amount: usdt_amount,
+            );
         }
         if usdc_amount > 0 {
-            if VaultAccount != recipient {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: recipient,
-                    asset_definition: UsdcAsset,
-                    amount: usdc_amount,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: recipient,
+                asset_definition: UsdcAsset,
+                amount: usdc_amount,
+            );
         }
         if kusd_amount > 0 {
-            if VaultAccount != recipient {
-                ledger::asset::transfer(
-                    source: VaultAccount,
-                    destination: recipient,
-                    asset_definition: KusdAsset,
-                    amount: kusd_amount,
-                );
-            }
+            ledger::asset::transfer(
+                source: VaultAccount,
+                destination: recipient,
+                asset_definition: KusdAsset,
+                amount: kusd_amount,
+            );
         }
         return total_claimed;
     }

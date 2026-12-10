@@ -19,17 +19,28 @@ seiyaku PortfolioMargin {
         MarginUnhealthy = 13,
         AccountHealthy = 14,
         IncompleteMarketConfiguration = 15,
+        ExposureNotApproved = 16,
+        ApprovalBelowLockedExposure = 17,
+        InvalidLiquidationPenalty = 18,
+        SelfTransfer = 19,
     }
+
+    // Penalty added to the locked exposure on liquidation while a market sets none.
+    const decimal DEFAULT_LIQUIDATION_PENALTY_BPS = 500;
+    // No market owner can set a penalty above this.
+    const decimal MAX_LIQUIDATION_PENALTY_BPS = 2_000;
 
     state StateMap<Name, AccountId> MarketOwner;
     state StateMap<Name, AssetDefinitionId> MarketCollateralAsset;
     state StateMap<Name, AccountId> MarketCollateralVault;
     state StateMap<Name, decimal> MarketRiskWeightBps;
     state StateMap<Name, decimal> MarketLiquidationThresholdBps;
+    state StateMap<Name, decimal> MarketLiquidationPenaltyBps;
     state StateMap<Name, AccountId> AccountOwner;
     state StateMap<Name, Name> AccountMarket;
     state StateMap<Name, quantity> AccountCollateral;
     state StateMap<Name, quantity> AccountExposure;
+    state StateMap<Name, quantity> AccountExposureApproval;
     state StateMap<Name, decimal> AccountHealthBps;
     state StateMap<Name, int> LiquidationCount;
     fn assert_market_exists(Name market_id) {
@@ -94,6 +105,33 @@ seiyaku PortfolioMargin {
         }
     }
 
+    fn liquidation_penalty(Name market_id) -> decimal {
+        return MarketLiquidationPenaltyBps
+            .get(key: market_id)
+            .unwrap_or(default: DEFAULT_LIQUIDATION_PENALTY_BPS);
+    }
+
+    // The locked exposure plus the market's penalty, at the collateral asset's
+    // precision, never more than the account's collateral.
+    fn liquidation_seizure(Name market_id, quantity exposure, quantity collateral) -> quantity {
+        let collateral_asset = MarketCollateralAsset
+            .get(key: market_id)
+            .expect(MarginError::IncompleteMarketConfiguration);
+        let definition = ledger::query::asset_definition(collateral_asset).expect(
+            MarginError::IncompleteMarketConfiguration,
+        );
+        let owed = exposure.mul_div_round(
+            multiplier: 10_000 + liquidation_penalty(market_id: market_id),
+            divisor: 10_000,
+            scale: definition.numeric_scale.unwrap_or(28),
+            mode: Rounding::floor,
+        );
+        if owed > collateral {
+            return collateral;
+        }
+        return owed;
+    }
+
     fn recalc(Name account_key) {
         let market_id = account_market(account_key: account_key);
         let collateral = AccountCollateral.get(key: account_key).unwrap_or(default: 0);
@@ -136,6 +174,15 @@ seiyaku PortfolioMargin {
         MarketLiquidationThresholdBps[market_id] = liquidation_threshold_bps;
     }
 
+    kotoage fn set_liquidation_penalty(Name market_id, decimal penalty_bps) authorize(Admin) {
+        assert_market_owner(market_id: market_id);
+        require(
+            penalty_bps >= 0 && penalty_bps <= MAX_LIQUIDATION_PENALTY_BPS,
+            MarginError::InvalidLiquidationPenalty,
+        );
+        MarketLiquidationPenaltyBps[market_id] = penalty_bps;
+    }
+
     kotoage fn deposit_collateral(
         Name market_id,
         Name account_key,
@@ -157,6 +204,9 @@ seiyaku PortfolioMargin {
         let collateral_vault = MarketCollateralVault
             .get(key: market_id)
             .unwrap_or(default: context::authority());
+        // The ledger accepts a transfer from an account to itself and moves
+        // nothing, so the vault account would be credited collateral it never paid.
+        require(context::authority() != collateral_vault, MarginError::SelfTransfer);
         move_market_collateral(
             market_id: market_id,
             source: context::authority(),
@@ -196,6 +246,22 @@ seiyaku PortfolioMargin {
         );
     }
 
+    // The account owner's consent to exposure: the most the owner of the
+    // account's market may lock. It can be lowered to the exposure already locked.
+    kotoage fn approve_exposure(
+        Name market_id,
+        Name account_key,
+        quantity max_exposure,
+    ) authorize(AssetOps) {
+        assert_account_owner(account_key: account_key);
+        assert_account_market(market_id: market_id, account_key: account_key);
+        require(
+            max_exposure >= AccountExposure.get(key: account_key).unwrap_or(default: 0),
+            MarginError::ApprovalBelowLockedExposure,
+        );
+        AccountExposureApproval[account_key] = max_exposure;
+    }
+
     kotoage fn lock_exposure(
         Name market_id,
         Name account_key,
@@ -205,8 +271,12 @@ seiyaku PortfolioMargin {
         assert_account_exists(account_key: account_key);
         assert_account_market(market_id: market_id, account_key: account_key);
         require(exposure_delta > 0, MarginError::InvalidExposure);
-        AccountExposure[account_key] = AccountExposure.get(key: account_key).unwrap_or(default: 0)
-            + exposure_delta;
+        let exposure = AccountExposure.get(key: account_key).unwrap_or(default: 0) + exposure_delta;
+        require(
+            exposure <= AccountExposureApproval.get(key: account_key).unwrap_or(default: 0),
+            MarginError::ExposureNotApproved,
+        );
+        AccountExposure[account_key] = exposure;
         recalc(account_key: account_key);
     }
 
@@ -234,21 +304,30 @@ seiyaku PortfolioMargin {
             .unwrap_or(default: 10_000);
         require(health < threshold, MarginError::AccountHealthy);
         let collateral = AccountCollateral.get(key: account_key).unwrap_or(default: 0);
-        AccountCollateral[account_key] = 0;
+        let seized = liquidation_seizure(
+            market_id: market_id,
+            exposure: AccountExposure.get(key: account_key).unwrap_or(default: 0),
+            collateral: collateral,
+        );
+        AccountCollateral[account_key] = collateral - seized;
         AccountExposure[account_key] = 0;
         AccountHealthBps[account_key] = 10_000;
         LiquidationCount[account_key] = LiquidationCount.get(key: account_key).unwrap_or(default: 0)
             + 1;
-        let collateral_vault = MarketCollateralVault
-            .get(key: market_id)
-            .unwrap_or(default: context::authority());
-        move_market_collateral(
-            market_id: market_id,
-            source: collateral_vault,
-            destination: market_owner(market_id: market_id),
-            amount: collateral,
-        );
-        return collateral;
+        // A node's ledger refuses a transfer of zero; the exposure of an
+        // account without collateral must still clear.
+        if seized > 0 {
+            let collateral_vault = MarketCollateralVault
+                .get(key: market_id)
+                .unwrap_or(default: context::authority());
+            move_market_collateral(
+                market_id: market_id,
+                source: collateral_vault,
+                destination: market_owner(market_id: market_id),
+                amount: seized,
+            );
+        }
+        return seized;
     }
 
     view fn market_state(Name market_id) authorize(anyone) -> (int, decimal, decimal) {
@@ -261,6 +340,14 @@ seiyaku PortfolioMargin {
             MarketRiskWeightBps.get(key: market_id).unwrap_or(default: 0),
             MarketLiquidationThresholdBps.get(key: market_id).unwrap_or(default: 0)
         );
+    }
+
+    view fn liquidation_penalty_bps(Name market_id) authorize(anyone) -> decimal {
+        return liquidation_penalty(market_id: market_id);
+    }
+
+    view fn exposure_approval(Name account_key) authorize(anyone) -> quantity {
+        return AccountExposureApproval.get(key: account_key).unwrap_or(default: 0);
     }
 
     view fn account_health(

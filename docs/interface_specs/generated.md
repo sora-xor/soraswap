@@ -5,8 +5,8 @@ Manifest: `./iroha.contracts.toml`
 ## n3x.n3x_hub
 
 - Manifest: `./artifacts/compiled/n3x/n3x_hub.manifest.json`
-- Public entries: `11`
-- State keys: `21`
+- Public entries: `13`
+- State keys: `22`
 
 ### main
 
@@ -75,6 +75,16 @@ Manifest: `./iroha.contracts.toml`
 {}
 ```
 
+### target_tolerance_bps
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{}
+```
+
 ### hub_config
 
 - Kind: `view`
@@ -131,6 +141,18 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### set_target_tolerance_bps
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "tolerance_bps": "0"
+}
+```
+
 ### claim_fees
 
 - Kind: `kotoage`
@@ -146,8 +168,8 @@ Manifest: `./iroha.contracts.toml`
 ## dlmm.dlmm_pool
 
 - Manifest: `./artifacts/compiled/dlmm/dlmm_pool.manifest.json`
-- Public entries: `28`
-- State keys: `42`
+- Public entries: `29`
+- State keys: `36`
 
 ### hajimari
 
@@ -301,6 +323,21 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### quote_exact_in
+
+- Kind: `view`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "amount_in": "0",
+  "input_is_base": "0",
+  "min_out": "0",
+  "require_full_fill": false
+}
+```
+
 ### renounce_admin
 
 - Kind: `kotoage`
@@ -420,7 +457,7 @@ Manifest: `./iroha.contracts.toml`
 ### mirror_bin
 
 - Kind: `view`
-- Return: `(quantity, quantity, quantity, decimal, decimal)`
+- Return: `(quantity, quantity, quantity, decimal, decimal, quantity, quantity)`
 - Sample payload:
 
 ```json
@@ -645,9 +682,8 @@ Manifest: `./iroha.contracts.toml`
 ```json
 {
   "amount_in": "0",
-  "fee_pips": "0",
-  "reserve_in": "0",
-  "reserve_out": "0"
+  "input_is_base": "0",
+  "min_out": "0"
 }
 ```
 
@@ -661,6 +697,7 @@ Manifest: `./iroha.contracts.toml`
 {
   "amount_in": "0",
   "bin_id": "0",
+  "bin_liquidity_cap": "0",
   "bin_step": "0",
   "fee_pips": "0",
   "input_is_base": "0",
@@ -728,7 +765,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/batch_amm/epoch_auction.manifest.json`
 - Public entries: `13`
-- State keys: `40`
+- State keys: `43`
 
 ### hajimari
 
@@ -997,8 +1034,8 @@ Manifest: `./iroha.contracts.toml`
 ## launchpad.sale_factory
 
 - Manifest: `./artifacts/compiled/launchpad/sale_factory.manifest.json`
-- Public entries: `26`
-- State keys: `47`
+- Public entries: `32`
+- State keys: `53`
 
 ### hajimari
 
@@ -1054,6 +1091,30 @@ Manifest: `./iroha.contracts.toml`
 
 ```json
 {}
+```
+
+### set_seed_grace_slots
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "slots": "0"
+}
+```
+
+### set_max_sale_duration_slots
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "slots": "0"
+}
 ```
 
 ### configure_trigger_lifecycle
@@ -1129,6 +1190,18 @@ Manifest: `./iroha.contracts.toml`
 ```
 
 ### close_sale
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "sale": "sample"
+}
+```
+
+### close_due_sale
 
 - Kind: `kotoage`
 - Return: `()`
@@ -1229,6 +1302,18 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### withdraw_inventory
+
+- Kind: `kotoage`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "sale": "sample"
+}
+```
+
 ### native_lifecycle_tick
 
 - Kind: `kotoage`
@@ -1313,6 +1398,28 @@ Manifest: `./iroha.contracts.toml`
 
 - Kind: `view`
 - Return: `(int, quantity)`
+- Sample payload:
+
+```json
+{
+  "sale": "sample"
+}
+```
+
+### max_sale_duration_slots
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{}
+```
+
+### seed_window
+
+- Kind: `view`
+- Return: `(int, int)`
 - Sample payload:
 
 ```json
@@ -1739,8 +1846,8 @@ Manifest: `./iroha.contracts.toml`
 ## perps.perps_engine
 
 - Manifest: `./artifacts/compiled/perps/perps_engine.manifest.json`
-- Public entries: `31`
-- State keys: `67`
+- Public entries: `39`
+- State keys: `82`
 
 ### main
 
@@ -1885,6 +1992,76 @@ Manifest: `./iroha.contracts.toml`
 {}
 ```
 
+### market_pending_state
+
+- Kind: `view`
+- Return: `(int, int, int, int, int, int, int)`
+- Sample payload:
+
+```json
+{
+  "market_id": "0"
+}
+```
+
+### market_funding_state
+
+- Kind: `view`
+- Return: `(int, int, int, int)`
+- Sample payload:
+
+```json
+{
+  "market_id": "0"
+}
+```
+
+### funding_balance_state
+
+- Kind: `view`
+- Return: `(int, int)`
+- Sample payload:
+
+```json
+{}
+```
+
+### position_funding_state
+
+- Kind: `view`
+- Return: `(int, int, int)`
+- Sample payload:
+
+```json
+{
+  "position_id": "0"
+}
+```
+
+### position_funding_owed
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{
+  "position_id": "0"
+}
+```
+
+### funding_owed_state
+
+- Kind: `view`
+- Return: `(int, int, int)`
+- Sample payload:
+
+```json
+{
+  "market_id": "0"
+}
+```
+
 ### position_liquidation_state
 
 - Kind: `view`
@@ -1962,6 +2139,18 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### claim_funding_owed
+
+- Kind: `kotoage`
+- Return: `int`
+- Sample payload:
+
+```json
+{
+  "position_id": "0"
+}
+```
+
 ### configure_oracle_account
 
 - Kind: `kotoage`
@@ -1971,6 +2160,18 @@ Manifest: `./iroha.contracts.toml`
 ```json
 {
   "oracle_account": "<account-address>"
+}
+```
+
+### configure_market_change_delay
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "delay_slots": "0"
 }
 ```
 
@@ -2150,8 +2351,8 @@ Manifest: `./iroha.contracts.toml`
 ## options.factory
 
 - Manifest: `./artifacts/compiled/options/factory.manifest.json`
-- Public entries: `29`
-- State keys: `60`
+- Public entries: `36`
+- State keys: `66`
 
 ### hajimari
 
@@ -2313,6 +2514,44 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### fund_series_collateral
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "amount": "0",
+  "series_id": "0"
+}
+```
+
+### withdraw_series_collateral
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "amount": "0",
+  "series_id": "0"
+}
+```
+
+### close_series
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "series_id": "0"
+}
+```
+
 ### buy_shout
 
 - Kind: `kotoage`
@@ -2357,6 +2596,21 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### settle_shout_series
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "attestation_hash": "0",
+  "final_mark_bps": "0",
+  "oracle_slot": "0",
+  "series_id": "0"
+}
+```
+
 ### publish_shout_mark
 
 - Kind: `kotoage`
@@ -2385,6 +2639,18 @@ Manifest: `./iroha.contracts.toml`
 ```
 
 ### exercise_outperformance_position
+
+- Kind: `kotoage`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "position_id": "0"
+}
+```
+
+### settle_expired_position
 
 - Kind: `kotoage`
 - Return: `quantity`
@@ -2446,6 +2712,28 @@ Manifest: `./iroha.contracts.toml`
 {
   "series_id": "0"
 }
+```
+
+### series_collateral
+
+- Kind: `view`
+- Return: `(int, int, AccountId, quantity, int)`
+- Sample payload:
+
+```json
+{
+  "series_id": "0"
+}
+```
+
+### live_series_count
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{}
 ```
 
 ### series_terms
@@ -2519,8 +2807,8 @@ Manifest: `./iroha.contracts.toml`
 ## cover.policy_manager
 
 - Manifest: `./artifacts/compiled/cover/policy_manager.manifest.json`
-- Public entries: `23`
-- State keys: `43`
+- Public entries: `29`
+- State keys: `57`
 
 ### hajimari
 
@@ -2590,6 +2878,24 @@ Manifest: `./iroha.contracts.toml`
 ```json
 {
   "stale_slots": "0"
+}
+```
+
+### configure_product_terms
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "max_term_slots": "0",
+  "min_breach_duration_slots": "0",
+  "min_payout": "0",
+  "min_premium_rate_bps": "0",
+  "min_range_width_bps": "0",
+  "min_required_observations": "0",
+  "min_term_slots": "0"
 }
 ```
 
@@ -2669,12 +2975,13 @@ Manifest: `./iroha.contracts.toml`
 
 ```json
 {
+  "breach_duration_slots": "0",
   "covered_notional": "0",
   "lower_bound": "0",
-  "monitoring_window_slots": "0",
   "payout_amount": "0",
   "premium_paid": "0",
   "required_observations": "0",
+  "term_slots": "0",
   "upper_bound": "0"
 }
 ```
@@ -2696,6 +3003,18 @@ Manifest: `./iroha.contracts.toml`
 ```
 
 ### route_claim
+
+- Kind: `kotoage`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "policy_id": "0"
+}
+```
+
+### push_claim
 
 - Kind: `kotoage`
 - Return: `quantity`
@@ -2773,7 +3092,51 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### policy_schedule
+
+- Kind: `view`
+- Return: `(int, int, int, int, int)`
+- Sample payload:
+
+```json
+{
+  "policy_id": "0"
+}
+```
+
+### policy_claim_window
+
+- Kind: `view`
+- Return: `(int, int)`
+- Sample payload:
+
+```json
+{
+  "policy_id": "0"
+}
+```
+
+### product_terms
+
+- Kind: `view`
+- Return: `(int, int, int, int, int, int, quantity, int)`
+- Sample payload:
+
+```json
+{}
+```
+
 ### next_policy_id
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{}
+```
+
+### live_policy_count
 
 - Kind: `view`
 - Return: `int`
@@ -2806,8 +3169,8 @@ Manifest: `./iroha.contracts.toml`
 ## bridge.sccp_bridge
 
 - Manifest: `./artifacts/compiled/bridge/sccp_bridge.manifest.json`
-- Public entries: `25`
-- State keys: `30`
+- Public entries: `27`
+- State keys: `32`
 
 ### hajimari
 
@@ -2928,7 +3291,7 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
-### emergency_pause_route
+### emergency_pause_asset
 
 - Kind: `kotoage`
 - Return: `()`
@@ -2936,7 +3299,19 @@ Manifest: `./iroha.contracts.toml`
 
 ```json
 {
-  "route": "sample"
+  "asset_key": "sample"
+}
+```
+
+### lift_asset_pause
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "asset_key": "sample"
 }
 ```
 
@@ -3042,6 +3417,18 @@ Manifest: `./iroha.contracts.toml`
 
 - Kind: `view`
 - Return: `AccountId`
+- Sample payload:
+
+```json
+{
+  "asset_key": "sample"
+}
+```
+
+### asset_custody
+
+- Kind: `view`
+- Return: `(int, quantity)`
 - Sample payload:
 
 ```json
@@ -3220,8 +3607,8 @@ Manifest: `./iroha.contracts.toml`
 ## vaults.manager
 
 - Manifest: `./artifacts/compiled/vaults/manager.manifest.json`
-- Public entries: `12`
-- State keys: `25`
+- Public entries: `16`
+- State keys: `26`
 
 ### hajimari
 
@@ -3274,6 +3661,19 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### set_redeem_delay
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "delay_slots": "0",
+  "vault_id": "sample"
+}
+```
+
 ### deposit
 
 - Kind: `kotoage`
@@ -3283,7 +3683,6 @@ Manifest: `./iroha.contracts.toml`
 ```json
 {
   "amount": "0",
-  "position_id": "sample",
   "vault_id": "sample"
 }
 ```
@@ -3296,8 +3695,6 @@ Manifest: `./iroha.contracts.toml`
 
 ```json
 {
-  "claim_slot": "0",
-  "position_id": "sample",
   "request_id": "sample",
   "shares": "0",
   "vault_id": "sample"
@@ -3338,7 +3735,19 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
-### position_state
+### vault_binding
+
+- Kind: `view`
+- Return: `(AssetDefinitionId, AssetDefinitionId, AccountId)`
+- Sample payload:
+
+```json
+{
+  "vault_id": "sample"
+}
+```
+
+### vault_pending_assets
 
 - Kind: `view`
 - Return: `quantity`
@@ -3346,7 +3755,31 @@ Manifest: `./iroha.contracts.toml`
 
 ```json
 {
-  "position_id": "sample"
+  "vault_id": "sample"
+}
+```
+
+### redeem_delay_slots
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{
+  "vault_id": "sample"
+}
+```
+
+### request_claim_slot
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{
+  "request_id": "sample"
 }
 ```
 
@@ -3375,8 +3808,8 @@ Manifest: `./iroha.contracts.toml`
 ## operators.registry
 
 - Manifest: `./artifacts/compiled/operators/registry.manifest.json`
-- Public entries: `7`
-- State keys: `11`
+- Public entries: `11`
+- State keys: `14`
 
 ### main
 
@@ -3416,6 +3849,43 @@ Manifest: `./iroha.contracts.toml`
 {
   "amount": "0",
   "service": "sample"
+}
+```
+
+### request_unbond
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "amount": "0",
+  "service": "sample"
+}
+```
+
+### withdraw_bond
+
+- Kind: `kotoage`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "service": "sample"
+}
+```
+
+### set_unbond_delay
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "slots": "0"
 }
 ```
 
@@ -3470,11 +3940,23 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### unbond_state
+
+- Kind: `view`
+- Return: `(quantity, int, int)`
+- Sample payload:
+
+```json
+{
+  "service": "sample"
+}
+```
+
 ## margin.portfolio_margin
 
 - Manifest: `./artifacts/compiled/margin/portfolio_margin.manifest.json`
-- Public entries: `9`
-- State keys: `11`
+- Public entries: `13`
+- State keys: `13`
 
 ### main
 
@@ -3502,6 +3984,19 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### set_liquidation_penalty
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "market_id": "sample",
+  "penalty_bps": "0"
+}
+```
+
 ### deposit_collateral
 
 - Kind: `kotoage`
@@ -3526,6 +4021,20 @@ Manifest: `./iroha.contracts.toml`
 {
   "account_key": "sample",
   "amount": "0"
+}
+```
+
+### approve_exposure
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "account_key": "sample",
+  "market_id": "sample",
+  "max_exposure": "0"
 }
 ```
 
@@ -3581,6 +4090,30 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### liquidation_penalty_bps
+
+- Kind: `view`
+- Return: `decimal`
+- Sample payload:
+
+```json
+{
+  "market_id": "sample"
+}
+```
+
+### exposure_approval
+
+- Kind: `view`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "account_key": "sample"
+}
+```
+
 ### account_health
 
 - Kind: `view`
@@ -3596,13 +4129,23 @@ Manifest: `./iroha.contracts.toml`
 ## rwa.market
 
 - Manifest: `./artifacts/compiled/rwa/market.manifest.json`
-- Public entries: `8`
-- State keys: `12`
+- Public entries: `12`
+- State keys: `15`
 
 ### main
 
 - Kind: `view`
 - Return: `int`
+- Sample payload:
+
+```json
+{}
+```
+
+### execution_account
+
+- Kind: `view`
+- Return: `AccountId`
 - Sample payload:
 
 ```json
@@ -3637,6 +4180,19 @@ Manifest: `./iroha.contracts.toml`
   "nav_per_share": "0",
   "status": "0",
   "total_shares": "0"
+}
+```
+
+### set_settlement_window
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "market_id": "sample",
+  "window_slots": "0"
 }
 ```
 
@@ -3690,6 +4246,30 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### settlement_window_slots
+
+- Kind: `view`
+- Return: `int`
+- Sample payload:
+
+```json
+{
+  "market_id": "sample"
+}
+```
+
+### redemption_terms
+
+- Kind: `view`
+- Return: `(decimal, quantity, int)`
+- Sample payload:
+
+```json
+{
+  "redemption_id": "sample"
+}
+```
+
 ### redemption_state
 
 - Kind: `view`
@@ -3705,8 +4285,8 @@ Manifest: `./iroha.contracts.toml`
 ## dlmm_hooks.hook_manager
 
 - Manifest: `./artifacts/compiled/dlmm_hooks/hook_manager.manifest.json`
-- Public entries: `17`
-- State keys: `39`
+- Public entries: `21`
+- State keys: `45`
 
 ### hajimari
 
@@ -3773,6 +4353,21 @@ Manifest: `./iroha.contracts.toml`
   "cadence_slots": "0",
   "enabled": "0",
   "max_orders_per_tick": "0"
+}
+```
+
+### configure_twamm_limits
+
+- Kind: `kotoage`
+- Return: `()`
+- Sample payload:
+
+```json
+{
+  "max_consecutive_skips": "0",
+  "max_wait_slots": "0",
+  "min_slice_base": "0",
+  "min_slice_quote": "0"
 }
 ```
 
@@ -3855,6 +4450,18 @@ Manifest: `./iroha.contracts.toml`
 }
 ```
 
+### remove_stale_twamm
+
+- Kind: `kotoage`
+- Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "order_id": "sample"
+}
+```
+
 ### claim_twamm
 
 - Kind: `kotoage`
@@ -3911,6 +4518,28 @@ Manifest: `./iroha.contracts.toml`
 {
   "order_id": "sample"
 }
+```
+
+### twamm_order_skips
+
+- Kind: `view`
+- Return: `(int, int)`
+- Sample payload:
+
+```json
+{
+  "order_id": "sample"
+}
+```
+
+### twamm_limits
+
+- Kind: `view`
+- Return: `(quantity, quantity, int, int)`
+- Sample payload:
+
+```json
+{}
 ```
 
 ### twamm_trigger_state

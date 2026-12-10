@@ -1,0 +1,2654 @@
+module PerpsDefectRegressions {
+    koto_test { target: "../../contracts/perps/perps_engine.ko" }
+
+    // The tests drive the engine through its real entry points: `hajimari`, market
+    // registration, oracle publication, pool funding, and the trading calls. Collateral moves
+    // on the test ledger, so balances are read back from it. Contract state is read directly
+    // only to assert on it, never seeded. `pnl_rounds_against_the_trader` alone calls the
+    // internal `unrealized_pnl` helper, next to `close_charges_a_fractional_loss`, which shows
+    // the same rounding through `close_position`. The host does not advance slots or fire the
+    // lifecycle trigger: the tests set the block height and call `native_lifecycle_tick`.
+    fixture perps_trading {
+        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        actor("oracle", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
+        actor("alice", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("bob", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("oracle", "Oracle");
+        grant_seiyaku_permission("custody", "AssetOps");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("bob", "AssetOps");
+        grant_permission("read_assets:owner");
+        grant_permission("read_assets:custody");
+        grant_permission("read_assets:alice");
+        grant_permission("read_assets:bob");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        set_balance("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V\"}",
+            ),
+        );
+    }
+
+    fn collateral() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn held(AccountId account) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: account, asset_definition: collateral()),
+            ),
+        );
+    }
+
+    fn held_by_alice() -> int {
+        return held(test::actor_account("alice"));
+    }
+
+    fn held_by_bob() -> int {
+        return held(test::actor_account("bob"));
+    }
+
+    fn held_in_custody() -> int {
+        return held(test::actor_account("custody"));
+    }
+
+    // One market with a 10x leverage cap, a 5% maintenance margin, a 5% liquidation fee and
+    // no funding.
+    fn boot_engine() {
+        boot_engine_with_funding(0, 0);
+    }
+
+    fn boot_engine_with_funding(int funding_bps, int funding_interval_slots) {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                collateral_asset: collateral(),
+                custody_account: test::actor_account("custody"),
+                oracle_account: test::actor_account("oracle"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: funding_bps,
+                funding_interval_slots: funding_interval_slots,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+        );
+    }
+
+    fn fund_pool(int amount) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "fund_collateral_pool",
+            arguments: { amount: amount },
+        );
+    }
+
+    fn publish_prices(int slot, int mark_price_bps, int index_price_bps) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "publish_market_oracle",
+            arguments: {
+                market_id: 1,
+                mark_price_bps: mark_price_bps,
+                index_price_bps: index_price_bps,
+                confidence_bps: 0,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn publish_mark(int slot, int mark_price_bps) {
+        publish_prices(slot, mark_price_bps, mark_price_bps);
+    }
+
+    // Replaces the terms of market 1 that open positions depend on. The settings that only
+    // gate new risk stay as registered, apart from the guard flags.
+    fn update_terms(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+        int funding_bps,
+        int funding_interval_slots,
+        int guard_flags,
+    ) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: funding_bps,
+                funding_interval_slots: funding_interval_slots,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: guard_flags,
+                active: 1,
+            },
+        );
+    }
+
+    fn expect_maintenance_margin_rejected(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+    ) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidMaintenanceMargin,
+        );
+    }
+
+    fn expect_liquidation_fee_rejected(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+    ) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidLiquidationFee,
+        );
+    }
+
+    fn market_max_leverage() -> int {
+        return PerpsMarketMaxLeverageBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    fn market_maintenance() -> int {
+        return PerpsMarketMaintenanceMarginBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    fn market_liquidation_fee() -> int {
+        return PerpsMarketLiquidationFeeBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    // The keeper path, run by the owner: returns the number of positions liquidated.
+    fn liquidation_pass() -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "run_liquidation_pass",
+            arguments: {
+                market_id: 1,
+                max_positions: 4,
+            },
+        );
+    }
+
+    fn last_pass_queued() -> int {
+        return PerpsMarketLastPassQueued.get(key: 1).unwrap_or(default: 0);
+    }
+
+    // The lifecycle tick advances the funding index. It is enabled without a cadence, so
+    // every call runs.
+    fn enable_tick() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 0,
+                max_items_per_tick: 4,
+                enabled: 1,
+            },
+        );
+    }
+
+    fn tick() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+    }
+
+    fn alice_opens(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn bob_opens(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn alice_modifies(int position_id, int size_delta, int margin_delta) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: position_id,
+                size_delta: size_delta,
+                margin_delta: margin_delta,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn bob_modifies(int position_id, int size_delta, int margin_delta) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: position_id,
+                size_delta: size_delta,
+                margin_delta: margin_delta,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn alice_closes(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "close_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn bob_closes(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "close_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn alice_adds_margin(int position_id, int amount) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: position_id,
+                amount: amount,
+            },
+        );
+    }
+
+    fn bob_adds_margin(int position_id, int amount) {
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: position_id,
+                amount: amount,
+            },
+        );
+    }
+
+    fn position_size(int position_id) -> int {
+        return PerpsPositionSize.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_margin(int position_id) -> int {
+        return PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_entry(int position_id) -> int {
+        return PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_realized(int position_id) -> int {
+        return PerpsPositionRealizedPnl.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // Funding settled against the margin so far: receipts positive, payments negative.
+    fn position_funding(int position_id) -> int {
+        return PerpsPositionFundingAccrued.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // Funding the position has earned and not been paid (positive) or owes (negative), as
+    // `position_funding_state` reports it.
+    fn pending_funding_of(int position_id) -> int {
+        let funding = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "position_funding_state",
+            arguments: { position_id: position_id },
+        );
+        return funding.2;
+    }
+
+    fn funding_owed_to(int position_id) -> int {
+        return PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn alice_claims_funding_owed(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn bob_claims_funding_owed(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn funding_balance_of(int market_id) -> int {
+        return PerpsMarketFundingBalance.get(key: market_id).unwrap_or(default: 0);
+    }
+
+    fn market_funding_balance() -> int {
+        return funding_balance_of(1);
+    }
+
+    // A second market on the terms of the first, for the tests that need two.
+    fn register_second_market() -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 1000,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+        );
+    }
+
+    fn publish_second_market(int slot, int mark_price_bps, int index_price_bps) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "publish_market_oracle",
+            arguments: {
+                market_id: 2,
+                mark_price_bps: mark_price_bps,
+                index_price_bps: index_price_bps,
+                confidence_bps: 0,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn bob_opens_in_second_market(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 2,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn owner_enters_withdrawal_only() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+    }
+
+    fn owner_withdraws(int amount) -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_collateral_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: amount,
+            },
+        );
+    }
+
+    fn expect_withdrawal_refused(int amount) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_collateral_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: amount,
+            },
+            expected: PerpsEngineError::CollateralPoolSettle,
+        );
+    }
+
+    fn position_status(int position_id) -> int {
+        return PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // The funding balances are part of the surplus, the collateral the pool holds beyond the
+    // margins. No test registers more than two markets.
+    fn assert_funding_balances_backed() {
+        test::assert_eq(
+            actual: PerpsFundingBalanceTotal,
+            expected: funding_balance_of(1) + funding_balance_of(2),
+            message: "the total is the sum of the market funding balances",
+        );
+        test::assert(
+            funding_balance_of(1) >= 0 && funding_balance_of(2) >= 0,
+            message: "a funding balance is not negative",
+        );
+        test::assert(
+            PerpsFundingBalanceTotal <= PerpsCollateralPoolBalance - PerpsReservedMargin,
+            message: "the surplus covers the funding balances",
+        );
+    }
+
+    // The engine's custody invariant: the collateral the custody account holds is the recorded
+    // pool balance, the recorded reserve is the sum of the margins of all positions, the
+    // surplus covers the funding balances, and the fixture's total supply of 30_000_000 is
+    // only ever moved between the four accounts.
+    fn assert_custody_conserved() {
+        assert_funding_balances_backed();
+        var margins = 0;
+        var owed = 0;
+        for offset in range(8) {
+            margins = margins + position_margin(offset + 1);
+            owed = owed + funding_owed_to(offset + 1);
+        }
+        test::assert_eq(
+            actual: PerpsFundingOwedTotal,
+            expected: owed,
+            message: "the owed total is the sum of the receipts owed to positions",
+        );
+        test::assert_eq(
+            actual: PerpsFundingOwedTotal,
+            expected: PerpsMarketFundingOwed.get(key: 1).unwrap_or(default: 0)
+                + PerpsMarketFundingOwed.get(key: 2).unwrap_or(default: 0),
+            message: "the owed total is the sum over the markets",
+        );
+        test::assert_eq(
+            actual: PerpsReservedMargin,
+            expected: margins,
+            message: "reserved margin equals the sum of recorded position margins",
+        );
+        test::assert_eq(
+            actual: held_in_custody(),
+            expected: PerpsCollateralPoolBalance,
+            message: "custody holds exactly the recorded pool balance",
+        );
+        test::assert(
+            PerpsCollateralPoolBalance >= PerpsReservedMargin,
+            message: "pool balance covers the reserved margin",
+        );
+        test::assert_eq(
+            actual: held(test::actor_account("owner"))
+                + held_by_alice()
+                + held_by_bob()
+                + held_in_custody(),
+            expected: 30000000,
+            message: "collateral is neither created nor destroyed",
+        );
+    }
+
+    // ---- Finding 1: a size change must realise or re-average, never inherit the old entry ----
+
+    #[test(fixture = "perps_trading")]
+    fn size_increase_reaverages_entry_and_earns_nothing_without_a_price_move() {
+        boot_engine();
+        fund_pool(500000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1, 1), expected: 1);
+        publish_mark(12, 11000);
+        // The report's sequence with the margin the notional rule asks for at mark 11_000.
+        test::assert_eq(actual: alice_modifies(1, 999999, 109999), expected: 110000);
+        test::assert_eq(
+            actual: alice_closes(1),
+            expected: 110000,
+            message: "close pays the margin back",
+        );
+        test::assert_eq(
+            actual: held_by_alice(),
+            expected: 10000000,
+            message: "no profit without a price move after the increase",
+        );
+        test::assert_eq(
+            actual: position_entry(1),
+            expected: 11000,
+            message: "entry is the size-weighted average, rounded up for a long",
+        );
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 500000);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn size_increase_rounds_the_entry_against_the_trader() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(3, 10), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 3, 10), expected: 2);
+        publish_mark(12, 10001);
+        // (3 * 10_000 + 4 * 10_001) / 7 = 10_000.57...
+        alice_modifies(1, 4, 0);
+        bob_modifies(2, 0 - 4, 0);
+        test::assert_eq(
+            actual: position_entry(1),
+            expected: 10001,
+            message: "long entry rounds up",
+        );
+        test::assert_eq(
+            actual: position_entry(2),
+            expected: 10000,
+            message: "short entry rounds down",
+        );
+        test::assert_eq(actual: position_size(1), expected: 7);
+        test::assert_eq(actual: position_size(2), expected: 0 - 7);
+        test::assert_eq(
+            actual: PerpsMarketOpenInterest.get(key: 1).unwrap_or(default: 0),
+            expected: 14,
+        );
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn size_reduction_charges_the_loss_on_the_closed_part() {
+        boot_engine();
+        fund_pool(500000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000000, 100000), expected: 1);
+        publish_mark(12, 9500);
+        // The closed 999_999 lose 49_999.95, charged as 50_000. Margin 50_000 remains, of which
+        // 49_997 is withdrawn and 3 stay behind the last unit of size.
+        test::assert_eq(actual: alice_modifies(1, 0 - 999999, 0 - 49997), expected: 3);
+        test::assert_eq(actual: position_entry(1), expected: 10000, message: "entry is unchanged");
+        test::assert_eq(actual: position_realized(1), expected: 0 - 50000);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 3);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 550003);
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_closes(1), expected: 2);
+        test::assert_eq(
+            actual: held_by_alice(),
+            expected: 9949999,
+            message: "the trader bears the 50_000 loss plus one unit of rounding",
+        );
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 550001);
+        test::assert_eq(actual: position_realized(1), expected: 0 - 50001);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn loss_escape_call_of_the_report_is_refused() {
+        boot_engine();
+        fund_pool(500000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000000, 100000), expected: 1);
+        publish_mark(12, 9500);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 999999,
+                margin_delta: 0 - 99999,
+                requested_leverage_bps: 100000,
+            },
+            expected: PerpsEngineError::InvalidResultingMargin,
+        );
+        test::assert_eq(actual: position_size(1), expected: 1000000);
+        test::assert_eq(actual: position_margin(1), expected: 100000);
+        test::assert_eq(actual: position_realized(1), expected: 0);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 100000);
+        test::assert_eq(actual: held_by_alice(), expected: 9900000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn size_reduction_pays_the_profit_on_the_closed_part() {
+        boot_engine();
+        fund_pool(500000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        publish_mark(12, 11000);
+        test::assert_eq(actual: alice_modifies(1, 0 - 400, 0), expected: 100);
+        test::assert_eq(
+            actual: held_by_alice(),
+            expected: 9999940,
+            message: "the 40 earned on the closed 400 is paid out",
+        );
+        test::assert_eq(actual: position_size(1), expected: 600);
+        test::assert_eq(actual: position_margin(1), expected: 100);
+        test::assert_eq(actual: position_entry(1), expected: 10000, message: "entry is unchanged");
+        test::assert_eq(actual: position_realized(1), expected: 40);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 500060);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 100);
+        test::assert_eq(
+            actual: PerpsMarketOpenInterest.get(key: 1).unwrap_or(default: 0),
+            expected: 600,
+        );
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_closes(1), expected: 160);
+        test::assert_eq(actual: held_by_alice(), expected: 10000100);
+        test::assert_eq(actual: position_realized(1), expected: 100);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn short_reduction_realises_profit_and_loss() {
+        boot_engine();
+        fund_pool(500000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: bob_opens(0 - 1000, 100), expected: 1);
+        publish_mark(12, 9000);
+        // Covering 400 at 9_000 earns 40.
+        test::assert_eq(actual: bob_modifies(1, 400, 0), expected: 100);
+        test::assert_eq(actual: held_by_bob(), expected: 9999940);
+        test::assert_eq(actual: position_size(1), expected: 0 - 600);
+        test::assert_eq(actual: position_realized(1), expected: 40);
+        assert_custody_conserved();
+        publish_mark(13, 10500);
+        // Covering 300 at 10_500 costs 15, taken out of the margin.
+        test::assert_eq(actual: bob_modifies(1, 300, 0), expected: 85);
+        test::assert_eq(actual: held_by_bob(), expected: 9999940);
+        test::assert_eq(actual: position_entry(1), expected: 10000, message: "entry is unchanged");
+        test::assert_eq(actual: position_realized(1), expected: 25);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 85);
+        assert_custody_conserved();
+        test::assert_eq(actual: bob_closes(1), expected: 70);
+        test::assert_eq(actual: held_by_bob(), expected: 10000010);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 499990);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn reduction_profit_is_bounded_by_the_pool_surplus_like_a_close() {
+        boot_engine();
+        fund_pool(10);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        publish_mark(12, 11000);
+        alice_modifies(1, 0 - 400, 0);
+        test::assert_eq(
+            actual: held_by_alice(),
+            expected: 9999910,
+            message: "only the surplus of 10 can pay the profit of 40",
+        );
+        test::assert_eq(actual: position_realized(1), expected: 10);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 100);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 100);
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_closes(1), expected: 100);
+        test::assert_eq(actual: held_by_alice(), expected: 10000010);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn modify_refuses_to_close_or_flip_a_position() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 1000, 100), expected: 2);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 1000,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::UseClosePosition,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 1500,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::UseClosePosition,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 2,
+                size_delta: 1500,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::UseClosePosition,
+        );
+        test::assert_eq(actual: position_size(1), expected: 1000);
+        test::assert_eq(actual: position_size(2), expected: 0 - 1000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn reduction_whose_loss_exceeds_the_margin_is_refused() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        publish_mark(12, 8900);
+        // Closing 999 at a 1_100 bps loss costs 109.89, charged as 110, against a margin of 100.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 999,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientMargin,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 999,
+                margin_delta: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientMargin,
+        );
+        test::assert_eq(actual: position_size(1), expected: 1000);
+        test::assert_eq(actual: position_margin(1), expected: 100);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn reduction_must_leave_the_rest_above_maintenance() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        publish_mark(12, 9100);
+        // Closing 500 charges 45 and leaves margin 55 with an open loss of 45: equity 10 against
+        // a maintenance requirement of 5% of the 455 notional, 23.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 500,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::MaintenanceMargin,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 500,
+                margin_delta: 12,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::MaintenanceMargin,
+        );
+        // A top-up in the same call that lifts equity to 23 is accepted.
+        test::assert_eq(actual: alice_modifies(1, 0 - 500, 13), expected: 68);
+        test::assert_eq(actual: position_size(1), expected: 500);
+        test::assert_eq(actual: position_realized(1), expected: 0 - 45);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 68);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 113);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn margin_withdrawal_through_modify_needs_initial_margin_and_a_pure_reduction_does_not() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 200), expected: 1);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0,
+                margin_delta: 0 - 101,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        test::assert_eq(actual: alice_modifies(1, 0, 0 - 100), expected: 100);
+        test::assert_eq(actual: held_by_alice(), expected: 9999900);
+        // Reducing to 900 at a requested 2x would need 450 of initial margin. A reduction that
+        // withdraws nothing only has to stay above maintenance.
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 100,
+                margin_delta: 0,
+                requested_leverage_bps: 20000,
+            },
+        );
+        test::assert_eq(actual: position_size(1), expected: 900);
+        // Reducing to 400 while withdrawing 61 would leave 39 against an initial margin of 40.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 500,
+                margin_delta: 0 - 61,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        test::assert_eq(actual: alice_modifies(1, 0 - 500, 0 - 60), expected: 40);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn custody_matches_recorded_margins_and_pool_over_trading_sequences() {
+        boot_engine();
+        fund_pool(500000);
+        assert_custody_conserved();
+
+        // Sequence 1, the report's unearned profit: open 1 at 10_000, then add 999_999 at 11_000.
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1, 1), expected: 1);
+        assert_custody_conserved();
+        publish_mark(12, 11000);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 999999,
+                margin_delta: 99999,
+                requested_leverage_bps: 100000,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        assert_custody_conserved();
+        alice_modifies(1, 999999, 109999);
+        assert_custody_conserved();
+        alice_closes(1);
+        assert_custody_conserved();
+        test::assert_eq(actual: held_by_alice(), expected: 10000000);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 500000);
+
+        // Sequence 2, the report's escaped loss: long 1_000_000 at 10_000, cut to 1 at 9_500.
+        publish_mark(13, 10000);
+        test::assert_eq(actual: bob_opens(1000000, 100000), expected: 2);
+        assert_custody_conserved();
+        publish_mark(14, 9500);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 2,
+                size_delta: 0 - 999999,
+                margin_delta: 0 - 99999,
+                requested_leverage_bps: 100000,
+            },
+            expected: PerpsEngineError::InvalidResultingMargin,
+        );
+        assert_custody_conserved();
+        bob_modifies(2, 0 - 999999, 0 - 49997);
+        assert_custody_conserved();
+        bob_closes(2);
+        assert_custody_conserved();
+        test::assert_eq(actual: held_by_bob(), expected: 9949999);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 550001);
+
+        // Sequence 3: a long and a short trade both ways across two price moves.
+        publish_mark(15, 10000);
+        test::assert_eq(actual: alice_opens(2000, 300), expected: 3);
+        test::assert_eq(actual: bob_opens(0 - 1000, 200), expected: 4);
+        assert_custody_conserved();
+        publish_mark(16, 10400);
+        // Alice takes 20 of profit on 500, then adds 1_000 at the mark: entry becomes 10_160.
+        test::assert_eq(actual: alice_modifies(3, 0 - 500, 0), expected: 300);
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_modifies(3, 1000, 100), expected: 400);
+        test::assert_eq(actual: position_entry(3), expected: 10160);
+        assert_custody_conserved();
+        // Bob covers 600 of his short at a loss of 24.
+        test::assert_eq(actual: bob_modifies(4, 600, 0), expected: 176);
+        assert_custody_conserved();
+        publish_mark(17, 9900);
+        // Alice: 400 + floor(2_500 * -260 / 10_000) = 335.
+        test::assert_eq(actual: alice_closes(3), expected: 335);
+        assert_custody_conserved();
+        // Bob sells 200 more at 9_900: entry floor((400 * 10_000 + 200 * 9_900) / 600) = 9_966.
+        test::assert_eq(actual: bob_modifies(4, 0 - 200, 0), expected: 176);
+        test::assert_eq(actual: position_entry(4), expected: 9966);
+        assert_custody_conserved();
+        // Bob: 176 + floor(-600 * (9_900 - 9_966) / 10_000) = 179.
+        test::assert_eq(actual: bob_closes(4), expected: 179);
+        assert_custody_conserved();
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        test::assert_eq(actual: held_by_alice(), expected: 9999955);
+        test::assert_eq(actual: held_by_bob(), expected: 9949978);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 550067);
+    }
+
+    // ---- Finding 6: margin requirements are fractions of the notional at the mark ----
+
+    #[test(fixture = "perps_trading")]
+    fn initial_margin_scales_with_the_mark_price() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 500000);
+        // Size 1_000 at a mark of 50.0 is a notional of 50_000: 5_000 at the 10x cap.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 1000,
+                margin: 100,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientInitialMargin,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 1000,
+                margin: 4999,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientInitialMargin,
+        );
+        test::assert_eq(actual: alice_opens(1000, 5000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 1000, 5000), expected: 2);
+        // Doubling the size needs 10_000.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 1000,
+                margin_delta: 4999,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        // The report's two-sided sequence: after a 1% fall the short's 500 is the long's 500.
+        publish_mark(12, 495000);
+        test::assert_eq(actual: bob_closes(2), expected: 5500);
+        test::assert_eq(actual: alice_closes(1), expected: 4500);
+        test::assert_eq(
+            actual: PerpsCollateralPoolBalance,
+            expected: 1000,
+            message: "the pool pays nothing for a move the margins cover",
+        );
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn maintenance_margin_scales_with_the_mark_price() {
+        boot_engine();
+        publish_mark(11, 500000);
+        test::assert_eq(actual: alice_opens(1000, 5000), expected: 1);
+        // Maintenance is 5% of the notional at the mark. At 47.369 the loss of 2_631 leaves an
+        // equity of 2_369 against a requirement of 2_369.
+        publish_mark(12, 473690);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: position_status(1), expected: 1, message: "at the requirement");
+        // One step lower it is 2_368 against 2_369.
+        publish_mark(13, 473680);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: position_status(1), expected: 3, message: "position is queued");
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "close_position",
+            arguments: { position_id: 1 },
+            expected: PerpsEngineError::PositionQueued,
+        );
+        test::set_block_height(height: 14);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: position_status(1), expected: 4, message: "position is liquidated");
+        // Keeper reward 5% of the margin, the rest of the 2_368 equity to the owner.
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 10000250);
+        test::assert_eq(actual: held_by_alice(), expected: 9997118);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 2632);
+        assert_custody_conserved();
+    }
+
+    // ---- Finding 9: emergency modes block new risk only ----
+
+    #[test(fixture = "perps_trading")]
+    fn withdrawal_only_mode_keeps_exits_open() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 200), expected: 1);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+        // New risk is refused.
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 100,
+                margin: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::WithdrawalOnly,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 100,
+                margin_delta: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::WithdrawalOnly,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0,
+                margin_delta: 0 - 10,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::WithdrawalOnly,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 100,
+                margin_delta: 0 - 10,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::WithdrawalOnly,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 1,
+                amount: 10,
+            },
+            expected: PerpsEngineError::WithdrawalOnly,
+        );
+        // Topping up, reducing and closing stay available, and liquidation keeps running.
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: 1,
+                amount: 10,
+            },
+        );
+        test::assert_eq(actual: position_margin(1), expected: 210);
+        test::assert_eq(actual: alice_modifies(1, 0 - 100, 0), expected: 210);
+        test::assert_eq(actual: alice_modifies(1, 0, 5), expected: 215);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "run_liquidation_pass",
+                arguments: {
+                    market_id: 1,
+                    max_positions: 4,
+                },
+            ),
+            expected: 0,
+        );
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_closes(1), expected: 215);
+        test::assert_eq(actual: held_by_alice(), expected: 10000000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn trader_can_top_up_and_leave_while_liquidation_runs_in_withdrawal_only_mode() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::assert_eq(actual: bob_opens(1000, 100), expected: 2);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+        // Both longs fall to an equity of 40 against a maintenance requirement of 47.
+        publish_mark(12, 9400);
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: 1,
+                amount: 10,
+            },
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "run_liquidation_pass",
+                arguments: {
+                    market_id: 1,
+                    max_positions: 4,
+                },
+            ),
+            expected: 0,
+        );
+        test::assert_eq(actual: position_status(1), expected: 1, message: "topped up, not queued");
+        test::assert_eq(actual: position_status(2), expected: 3, message: "queued");
+        test::assert_eq(actual: alice_closes(1), expected: 50);
+        test::assert_eq(actual: held_by_alice(), expected: 9999940);
+        // The queued trader tops up as well, is recovered by the next pass, and leaves.
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: 2,
+                amount: 10,
+            },
+        );
+        test::set_block_height(height: 13);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "run_liquidation_pass",
+                arguments: {
+                    market_id: 1,
+                    max_positions: 4,
+                },
+            ),
+            expected: 0,
+        );
+        test::assert_eq(actual: position_status(2), expected: 1, message: "recovered");
+        test::assert_eq(actual: bob_closes(2), expected: 50);
+        test::assert_eq(actual: held_by_bob(), expected: 9999940);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1120);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn safe_mode_keeps_exits_open() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: bob_opens(0 - 1000, 200), expected: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "heartbeat",
+            arguments: {
+                market_id: 1,
+                current_backlog: 0,
+                safe_mode: 1,
+            },
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 100,
+                margin: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::AutomationSafeMode,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 100,
+                margin_delta: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::AutomationSafeMode,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0,
+                margin_delta: 0 - 10,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::AutomationSafeMode,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 1,
+                amount: 10,
+            },
+            expected: PerpsEngineError::AutomationSafeMode,
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: 1,
+                amount: 10,
+            },
+        );
+        test::assert_eq(actual: bob_modifies(1, 100, 0), expected: 210);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "run_liquidation_pass",
+                arguments: {
+                    market_id: 1,
+                    max_positions: 4,
+                },
+            ),
+            expected: 0,
+        );
+        test::assert_eq(actual: bob_closes(1), expected: 210);
+        test::assert_eq(actual: held_by_bob(), expected: 10000000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn market_risk_guards_apply_to_increases_and_not_to_reductions() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 200), expected: 1);
+        // The owner pauses the market and raises a guard flag.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 1,
+                active: 0,
+            },
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 100,
+                margin_delta: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::MarketPaused,
+        );
+        test::assert_eq(actual: alice_modifies(1, 0 - 100, 0), expected: 200);
+        test::assert_eq(actual: position_size(1), expected: 900);
+        test::assert_eq(actual: alice_closes(1), expected: 200);
+        assert_custody_conserved();
+    }
+
+    // ---- Finding 22: PnL rounds toward minus infinity ----
+
+    #[test(fixture = "perps_trading")]
+    fn pnl_rounds_against_the_trader() {
+        test::assert_eq(
+            actual: unrealized_pnl(size: 1, entry_price_bps: 10000, mark_price_bps: 9999),
+            expected: 0 - 1,
+            message: "a long's fractional loss rounds to a full unit",
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 0 - 1, entry_price_bps: 10000, mark_price_bps: 10001),
+            expected: 0 - 1,
+            message: "a short's fractional loss rounds to a full unit",
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 3, entry_price_bps: 10000, mark_price_bps: 5000),
+            expected: 0 - 2,
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 10000, entry_price_bps: 10000, mark_price_bps: 9999),
+            expected: 0 - 1,
+            message: "an exact loss is not rounded further",
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 1, entry_price_bps: 10000, mark_price_bps: 10001),
+            expected: 0,
+            message: "a long's fractional profit rounds down",
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 0 - 1, entry_price_bps: 10000, mark_price_bps: 9999),
+            expected: 0,
+            message: "a short's fractional profit rounds down",
+        );
+        test::assert_eq(
+            actual: unrealized_pnl(size: 19999, entry_price_bps: 10000, mark_price_bps: 10001),
+            expected: 1,
+        );
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn close_charges_a_fractional_loss() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1, 10), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 1, 10), expected: 2);
+        publish_mark(12, 9999);
+        test::assert_eq(
+            actual: alice_closes(1),
+            expected: 9,
+            message: "long loses a unit below entry",
+        );
+        publish_mark(13, 10001);
+        test::assert_eq(
+            actual: bob_closes(2),
+            expected: 9,
+            message: "short loses a unit above entry",
+        );
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 2);
+        assert_custody_conserved();
+    }
+
+    // ---- Finding 14: the owner cannot reprice open positions at once ----
+
+    // The report's sequence: positions open at 10x, maintenance margin and liquidation fee
+    // set to 100%, then a liquidation pass.
+    #[test(fixture = "perps_trading")]
+    fn report_repricing_call_is_refused_and_liquidates_nothing() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 1000, 100), expected: 2);
+        expect_maintenance_margin_rejected(100000, 10000, 10000);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 0, message: "nothing is queued");
+        test::set_block_height(height: 12);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: position_status(1), expected: 1);
+        test::assert_eq(actual: position_status(2), expected: 1);
+        test::assert_eq(actual: alice_closes(1), expected: 100);
+        test::assert_eq(actual: bob_closes(2), expected: 100);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 9999000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn market_terms_are_bounded_at_registration_and_update() {
+        boot_engine();
+        // A 10x cap implies an initial margin of 10%: maintenance must stay strictly below it.
+        expect_maintenance_margin_rejected(100000, 1000, 500);
+        expect_maintenance_margin_rejected(50000, 2000, 500);
+        // The liquidation fee is at most the maintenance margin.
+        expect_liquidation_fee_rejected(100000, 500, 501);
+        expect_liquidation_fee_rejected(100000, 999, 1000);
+        // The same bounds apply where a market is created. A 2x cap implies 50%.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 20000,
+                maintenance_margin_bps: 5000,
+                liquidation_fee_bps: 0,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+            expected: PerpsEngineError::InvalidMaintenanceMargin,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 20000,
+                maintenance_margin_bps: 4999,
+                liquidation_fee_bps: 5000,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+            expected: PerpsEngineError::InvalidLiquidationFee,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "register_market",
+                arguments: {
+                    asset: collateral(),
+                    max_leverage_bps: 20000,
+                    maintenance_margin_bps: 4999,
+                    liquidation_fee_bps: 4999,
+                    open_interest_cap: 1000000000,
+                    funding_bps: 0,
+                    funding_interval_slots: 0,
+                    oracle_stale_slots: 1000,
+                    backlog_limit: 0,
+                    utilisation_clamp_bps: 0,
+                    liquidation_stress_limit: 0,
+                },
+            ),
+            expected: 2,
+            message: "terms inside the bounds are accepted",
+        );
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn funding_rate_is_bounded_at_registration_and_update() {
+        boot_engine();
+        // The rate is at most the whole premium for each interval, and never negative.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 10001,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidFundingRate,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 0 - 1,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidFundingRate,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 10001,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+            expected: PerpsEngineError::InvalidFundingRate,
+        );
+    }
+
+    // The strongest tightening the bounds allow, requested while positions are open at 10x.
+    #[test(fixture = "perps_trading")]
+    fn tightening_liquidates_nothing_before_its_activation_slot() {
+        boot_engine();
+        fund_pool(1000);
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::assert_eq(actual: bob_opens(1000, 100), expected: 2);
+        update_terms(10001, 9999, 9999, 0, 0, 0);
+        test::assert_eq(
+            actual: market_maintenance(),
+            expected: 500,
+            message: "the old maintenance margin stays in force",
+        );
+        test::assert_eq(actual: market_liquidation_fee(), expected: 500);
+        test::assert_eq(actual: market_max_leverage(), expected: 100000);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 0);
+        // The last slot before activation, 11 + 7_200 - 1.
+        publish_mark(7210, 10000);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 0);
+        test::assert_eq(actual: position_status(1), expected: 1);
+        test::assert_eq(actual: position_status(2), expected: 1);
+        test::assert_eq(actual: market_maintenance(), expected: 500);
+        // Alice uses the notice to leave. Bob stays.
+        test::assert_eq(actual: alice_closes(1), expected: 100);
+        // The activation slot: the first call applies the new terms.
+        publish_mark(7211, 10000);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: market_maintenance(), expected: 9999);
+        test::assert_eq(actual: market_liquidation_fee(), expected: 9999);
+        test::assert_eq(actual: market_max_leverage(), expected: 10001);
+        test::assert_eq(actual: last_pass_queued(), expected: 1);
+        test::assert_eq(actual: position_status(2), expected: 3, message: "queued");
+        test::set_block_height(height: 7212);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: position_status(2), expected: 4, message: "liquidated");
+        // The keeper takes 99.99% of the margin of 100, rounded down.
+        test::assert_eq(actual: held_by_bob(), expected: 9999901);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 9999099);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn tightening_request_is_held_back_whole_and_restating_it_keeps_its_slot() {
+        boot_engine();
+        publish_mark(11, 10000);
+        // A lower leverage cap and a higher maintenance margin wait. The guard flag only
+        // gates new risk and applies at once.
+        update_terms(50000, 600, 500, 0, 0, 1);
+        test::assert_eq(actual: market_max_leverage(), expected: 100000);
+        test::assert_eq(actual: market_maintenance(), expected: 500);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 1000,
+                margin: 100,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::MarketGuarded,
+        );
+        // Restating the pending terms while clearing the guard does not restart the delay.
+        publish_mark(5000, 10000);
+        update_terms(50000, 600, 500, 0, 0, 0);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1, message: "10x still open");
+        publish_mark(7210, 10000);
+        test::assert_eq(actual: bob_opens(1000, 100), expected: 2, message: "last slot at 10x");
+        publish_mark(7211, 10000);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 1000,
+                margin: 100,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientInitialMargin,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 1000,
+                margin: 200,
+                requested_leverage_bps: 100000,
+            },
+            expected: PerpsEngineError::LeverageExceedsMarketCap,
+        );
+        test::assert_eq(actual: alice_modifies(1, 0, 1), expected: 101);
+        test::assert_eq(actual: market_max_leverage(), expected: 50000);
+        test::assert_eq(actual: market_maintenance(), expected: 600);
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn loosening_applies_at_once_and_drops_a_pending_change() {
+        boot_engine();
+        publish_mark(11, 10000);
+        update_terms(100000, 600, 500, 0, 0, 0);
+        test::assert_eq(actual: market_maintenance(), expected: 500, message: "tightening waits");
+        // Looser on every term: 20x, 4% maintenance, 4% fee.
+        update_terms(200000, 400, 400, 0, 0, 0);
+        test::assert_eq(actual: market_max_leverage(), expected: 200000);
+        test::assert_eq(actual: market_maintenance(), expected: 400);
+        test::assert_eq(actual: market_liquidation_fee(), expected: 400);
+        publish_mark(7211, 10000);
+        test::assert_eq(actual: alice_opens(2000, 100), expected: 1);
+        test::assert_eq(
+            actual: market_maintenance(),
+            expected: 400,
+            message: "the dropped change never takes effect",
+        );
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn change_delay_has_a_floor_and_schedules_later_requests() {
+        boot_engine();
+        test::assert_eq(actual: PerpsMarketChangeDelaySlots, expected: 7200);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_market_change_delay",
+            arguments: { delay_slots: 3599 },
+            expected: PerpsEngineError::InvalidChangeDelay,
+        );
+        test::expect_any_reject_as(
+            actor: "alice",
+            kotoage: "configure_market_change_delay",
+            arguments: { delay_slots: 7200 },
+        );
+        publish_mark(11, 10000);
+        update_terms(100000, 600, 500, 0, 0, 0);
+        test::assert_eq(
+            actual: PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0),
+            expected: 7211,
+        );
+        // A shorter delay applies to requests made after it is set, not to the one pending.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_market_change_delay",
+            arguments: { delay_slots: 3600 },
+        );
+        test::assert_eq(
+            actual: PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0),
+            expected: 7211,
+        );
+        update_terms(100000, 700, 500, 0, 0, 0);
+        test::assert_eq(
+            actual: PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0),
+            expected: 3611,
+        );
+        test::assert_eq(
+            actual: PerpsMarketPendingMaintenanceMarginBps.get(key: 1).unwrap_or(default: 0),
+            expected: 700,
+        );
+        publish_mark(3610, 10000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::assert_eq(actual: market_maintenance(), expected: 500);
+        publish_mark(3611, 10000);
+        test::assert_eq(actual: alice_modifies(1, 0, 1), expected: 101);
+        test::assert_eq(actual: market_maintenance(), expected: 700);
+        test::assert_eq(
+            actual: PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0),
+            expected: 0,
+        );
+    }
+
+    // ---- Finding 19: funding is charged ----
+
+    #[test(fixture = "perps_trading")]
+    fn funding_moves_from_longs_to_shorts_through_the_pool() {
+        boot_engine_with_funding(1000, 10);
+        fund_pool(1000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        // The mark is 2% above the index. The rate is 10% of the premium of 200: 20 per
+        // 10_000 of size for each interval of 10 slots.
+        publish_prices(20, 10200, 10000);
+        tick();
+        // The long pays 20 out of its margin the next time the position is touched.
+        alice_adds_margin(1, 10);
+        test::assert_eq(actual: position_margin(1), expected: 990, message: "long paid 20");
+        test::assert_eq(actual: position_funding(1), expected: 0 - 20);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 1990);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 3010);
+        // The short receives 20 into its margin out of the pool surplus.
+        bob_adds_margin(2, 10);
+        test::assert_eq(actual: position_margin(2), expected: 1030, message: "short received 20");
+        test::assert_eq(actual: position_funding(2), expected: 20);
+        assert_custody_conserved();
+        // A second tick inside the interval charges nothing.
+        publish_prices(25, 10200, 10000);
+        tick();
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 991);
+        // The next interval charges 20 again, settled by the close.
+        publish_prices(30, 10200, 10000);
+        tick();
+        test::assert_eq(actual: alice_closes(1), expected: 1171);
+        test::assert_eq(actual: bob_closes(2), expected: 850);
+        test::assert_eq(actual: held_by_alice(), expected: 10000160);
+        test::assert_eq(actual: held_by_bob(), expected: 9999840);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1000);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn funding_rounds_against_the_trader_and_accrues_once_per_slot() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(100);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(3, 10), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 3, 10), expected: 2);
+        publish_prices(12, 10200, 10000);
+        tick();
+        tick();
+        // 3 units at 20 per 10_000 is 0.006, and only once for the two ticks of the slot: the
+        // long pays a whole unit and the short receives nothing.
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 10);
+        bob_adds_margin(2, 1);
+        test::assert_eq(actual: position_margin(2), expected: 11);
+        publish_prices(13, 10000, 10000);
+        tick();
+        test::assert_eq(actual: alice_closes(1), expected: 10);
+        test::assert_eq(actual: bob_closes(2), expected: 11);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 101);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn funding_receipt_the_pool_cannot_cover_stays_owed_until_paid() {
+        boot_engine_with_funding(1000, 0);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        publish_prices(12, 10200, 10000);
+        tick();
+        // The pool has no surplus and the long has not paid yet, so the short's 20 cannot be
+        // paid now. It stays owed to the short.
+        bob_adds_margin(2, 1);
+        test::assert_eq(actual: position_margin(2), expected: 1001);
+        test::assert_eq(actual: pending_funding_of(2), expected: 20, message: "the 20 stays owed");
+        // The long's payment goes to the market's funding balance and pays what the short is
+        // owed at its next settlement.
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 981);
+        test::assert_eq(actual: market_funding_balance(), expected: 20);
+        bob_adds_margin(2, 1);
+        test::assert_eq(actual: position_margin(2), expected: 1022, message: "the short is paid");
+        test::assert_eq(actual: position_funding(2), expected: 20);
+        test::assert_eq(actual: pending_funding_of(2), expected: 0);
+        test::assert_eq(actual: market_funding_balance(), expected: 0);
+        assert_custody_conserved();
+        publish_prices(13, 10000, 10000);
+        tick();
+        test::assert_eq(actual: alice_closes(1), expected: 981);
+        test::assert_eq(actual: bob_closes(2), expected: 1022);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 0);
+        test::assert_eq(actual: held_by_alice(), expected: 9999980);
+        test::assert_eq(actual: held_by_bob(), expected: 10000020);
+        assert_custody_conserved();
+    }
+
+    // Both sides at slot 13: the funding index has moved by 20 against the long at slot 12
+    // and the mark is back at the entry price, so neither side has PnL.
+    fn open_both_sides_and_accrue_20_of_funding() {
+        boot_engine_with_funding(1000, 0);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        publish_prices(12, 10200, 10000);
+        tick();
+        publish_prices(13, 10000, 10000);
+        tick();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn a_receipt_owed_at_a_close_is_paid_once_the_payer_settles() {
+        open_both_sides_and_accrue_20_of_funding();
+        // The short leaves first. The long has not paid and the pool has no surplus, so the
+        // close pays the margin only and the receipt of 20 stays owed to the closed position.
+        test::assert_eq(actual: bob_closes(2), expected: 1000);
+        test::assert_eq(actual: pending_funding_of(2), expected: 20, message: "still owed");
+        test::assert_eq(actual: funding_owed_to(2), expected: 20);
+        let owed = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "funding_owed_state",
+            arguments: { market_id: 1 },
+        );
+        test::assert_eq(actual: owed.0, expected: 20, message: "owed in total");
+        test::assert_eq(actual: owed.1, expected: 20, message: "owed in the market");
+        test::assert_eq(actual: owed.2, expected: 0, message: "nothing for the owner");
+        assert_custody_conserved();
+        // Nothing can pay it yet, and an open position is paid by its own settlements.
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: 2 },
+            expected: PerpsEngineError::FundingOwedUnfunded,
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: 1 },
+            expected: PerpsEngineError::PositionNotClosed,
+        );
+        // The long pays 20 at its close. The market is empty, but the balance is kept for the
+        // receipt still owed.
+        test::assert_eq(actual: alice_closes(1), expected: 980);
+        test::assert_eq(actual: market_funding_balance(), expected: 20, message: "kept");
+        assert_custody_conserved();
+        // Anyone may push the payment to the short's owner.
+        test::assert_eq(actual: alice_claims_funding_owed(2), expected: 20);
+        test::assert_eq(actual: funding_owed_to(2), expected: 0);
+        test::assert_eq(actual: position_funding(2), expected: 20);
+        test::assert_eq(actual: market_funding_balance(), expected: 0);
+        test::assert_eq(actual: held_by_bob(), expected: 10000020);
+        test::assert_eq(actual: held_by_alice(), expected: 9999980);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 0);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: 2 },
+            expected: PerpsEngineError::NoFundingOwed,
+        );
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn the_owner_cannot_withdraw_a_receipt_owed_to_a_position() {
+        open_both_sides_and_accrue_20_of_funding();
+        test::assert_eq(actual: bob_closes(2), expected: 1000);
+        test::assert_eq(actual: funding_owed_to(2), expected: 20);
+        // The owner adds 100 to the pool. 20 of it is owed to the short.
+        fund_pool(100);
+        owner_enters_withdrawal_only();
+        expect_withdrawal_refused(81);
+        test::assert_eq(actual: owner_withdraws(80), expected: 1020);
+        // The claim is paid out of the general surplus, in withdrawal-only mode.
+        test::assert_eq(actual: bob_claims_funding_owed(2), expected: 20);
+        test::assert_eq(actual: held_by_bob(), expected: 10000020);
+        // The long's payment replaces it when the long leaves, and the market is empty.
+        test::assert_eq(actual: alice_closes(1), expected: 980);
+        test::assert_eq(actual: market_funding_balance(), expected: 0);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 20);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn a_receipt_owed_at_a_liquidation_is_paid_out_of_the_loss_the_margin_covers() {
+        open_both_sides_and_accrue_20_of_funding();
+        // The mark rises to 10_960. The short's loss of 960 leaves 40 of its margin, plus the
+        // 20 it is owed: 60, below the 548 of maintenance.
+        publish_prices(14, 10960, 10960);
+        tick();
+        test::assert_eq(actual: position_status(2), expected: 3);
+        test::assert_eq(actual: pending_funding_of(2), expected: 20);
+        test::set_block_height(height: 15);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        // The pool has nothing to pay the receipt with, but the margin it keeps holds the loss:
+        // the keeper's 50 and the owner's residual of 10 are paid out of it, and nothing stays
+        // owed.
+        test::assert_eq(actual: position_status(2), expected: 4);
+        test::assert_eq(
+            actual: PerpsPositionLastKeeperReward.get(key: 2).unwrap_or(default: 0),
+            expected: 50,
+        );
+        test::assert_eq(
+            actual: PerpsPositionLastOwnerResidual.get(key: 2).unwrap_or(default: 0),
+            expected: 10,
+        );
+        test::assert_eq(actual: funding_owed_to(2), expected: 0);
+        test::assert_eq(actual: pending_funding_of(2), expected: 0);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: 2 },
+            expected: PerpsEngineError::NoFundingOwed,
+        );
+        assert_custody_conserved();
+    }
+
+    // ---- Liveness does not wait on the owner ----
+
+    // After setup the owner does nothing. The oracle keeps publishing, a bound executor runs
+    // the keeper pass, and the lifecycle tick (run here by a trader, as the trigger runs
+    // without the owner) accrues funding and liquidates. Neither path reads a heartbeat, and
+    // reporting one stays the owner's.
+    #[test(fixture = "perps_trading")]
+    fn liquidation_and_funding_keep_running_without_the_owner() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(1000);
+        enable_tick();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_automation",
+            arguments: {
+                executor: test::actor_account("bob"),
+                funding_job_id: 201,
+                liquidation_job_id: 202,
+                cadence_slots: 4,
+                backlog_cap: 6,
+                safe_mode: 0,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "heartbeat",
+            arguments: {
+                market_id: 1,
+                current_backlog: 0,
+                safe_mode: 0,
+            },
+        );
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 2);
+        // Thousands of slots later the mark is 550 below the entry and 100 above the index.
+        publish_prices(5000, 9450, 9350);
+        test::invoke_kotoage_as(actor: "bob", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: PerpsMarketFundingIndex.get(key: 1).unwrap_or(default: 0), expected: 10);
+        test::assert_eq(actual: position_status(1), expected: 3, message: "queued by the tick");
+        test::assert_eq(actual: position_status(2), expected: 3, message: "queued by the tick");
+        // The executor liquidates the first and is paid 5% of the 990 of margin left after
+        // funding.
+        test::set_block_height(height: 5001);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "bob",
+                kotoage: "run_liquidation_pass",
+                arguments: {
+                    market_id: 1,
+                    max_positions: 1,
+                },
+            ),
+            expected: 1,
+        );
+        test::assert_eq(actual: position_status(1), expected: 4);
+        test::assert_eq(
+            actual: PerpsPositionLastKeeperReward.get(key: 1).unwrap_or(default: 0),
+            expected: 49,
+        );
+        test::assert_eq(actual: held_by_bob(), expected: 10000049);
+        // The next tick accrues again and liquidates the second.
+        test::set_block_height(height: 5002);
+        test::invoke_kotoage_as(actor: "bob", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: PerpsMarketFundingIndex.get(key: 1).unwrap_or(default: 0), expected: 20);
+        test::assert_eq(actual: PerpsMarketFundingSlot.get(key: 1).unwrap_or(default: 0), expected: 5002);
+        test::assert_eq(actual: position_status(2), expected: 4);
+        test::assert_eq(
+            actual: PerpsPositionLastKeeperReward.get(key: 2).unwrap_or(default: 0),
+            expected: 0,
+        );
+        test::assert_eq(actual: held_by_alice(), expected: 9998821);
+        // The heartbeat and the automation settings stay the owner's.
+        test::expect_any_reject_as(
+            actor: "bob",
+            kotoage: "heartbeat",
+            arguments: {
+                market_id: 1,
+                current_backlog: 0,
+                safe_mode: 1,
+            },
+        );
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "sync_automation",
+            arguments: {
+                executor: test::actor_account("bob"),
+                funding_job_id: 201,
+                liquidation_job_id: 202,
+                cadence_slots: 4,
+                backlog_cap: 6,
+                safe_mode: 1,
+            },
+            expected: PerpsEngineError::EngineOwnerMismatch,
+        );
+        test::assert_eq(actual: PerpsAutomationSafeMode, expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn unpaid_funding_counts_toward_liquidation_and_is_settled_by_it() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(1000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        // The mark stands 6_000 above the index for one interval: the long owes 600, which
+        // leaves an equity of 400 against a maintenance requirement of 500.
+        publish_prices(12, 10000, 4000);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 3, message: "queued by the tick");
+        test::assert_eq(actual: position_margin(1), expected: 1000, message: "not settled yet");
+        test::set_block_height(height: 13);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: position_status(1), expected: 4);
+        test::assert_eq(actual: position_funding(1), expected: 0 - 600);
+        // The fee is 5% of the 400 of margin left after funding; the owner gets the other 380.
+        test::assert_eq(actual: held_by_alice(), expected: 9999380);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 9999020);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1600);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn funding_larger_than_the_margin_is_taken_at_exit() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(10000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(10000, 1000), expected: 2);
+        // Both longs are 3_000 up and owe 1_200 of funding, more than their margin of 1_000.
+        publish_prices(12, 13000, 1000);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 1, message: "equity is 2_800");
+        // The payment stays pending: no size change and no withdrawal before it is covered.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0 - 1000,
+                margin_delta: 0,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InsufficientMargin,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 1,
+                amount: 1,
+            },
+            expected: PerpsEngineError::InsufficientMargin,
+        );
+        // A close takes it out of the payout.
+        test::assert_eq(actual: alice_closes(1), expected: 2800);
+        // A top-up that covers it settles it.
+        bob_adds_margin(2, 300);
+        test::assert_eq(actual: position_margin(2), expected: 100);
+        test::assert_eq(actual: position_funding(2), expected: 0 - 1200);
+        test::assert_eq(actual: bob_closes(2), expected: 3100);
+        test::assert_eq(actual: held_by_alice(), expected: 10001800);
+        test::assert_eq(actual: held_by_bob(), expected: 10001800);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 6400);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn higher_funding_rate_waits_for_its_activation_slot() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(1000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        // Ten times the rate, requested at slot 11.
+        update_terms(100000, 500, 500, 10000, 0, 0);
+        publish_prices(12, 10200, 10000);
+        tick();
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 981, message: "old rate: 20");
+        publish_prices(7211, 10200, 10000);
+        tick();
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 782, message: "new rate: 200");
+        assert_custody_conserved();
+    }
+
+    // Every entry point that settles funding, with the custody invariant after each step.
+    #[test(fixture = "perps_trading")]
+    fn custody_is_conserved_while_funding_is_settled() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(5000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(20000, 3000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 2000), expected: 2);
+        assert_custody_conserved();
+        // Rate 20: longs pay.
+        publish_prices(12, 10200, 10000);
+        tick();
+        assert_custody_conserved();
+        // Alice halves her long: 40 of funding first, then 200 of profit on the closed half.
+        test::assert_eq(actual: alice_modifies(1, 0 - 10000, 0), expected: 2960);
+        test::assert_eq(actual: held_by_alice(), expected: 9997200);
+        assert_custody_conserved();
+        // Bob withdraws margin: he receives 20 first.
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "bob",
+                kotoage: "remove_margin",
+                arguments: {
+                    position_id: 2,
+                    amount: 500,
+                },
+            ),
+            expected: 1520,
+        );
+        assert_custody_conserved();
+        // Rate -10: shorts pay.
+        publish_prices(13, 9900, 10000);
+        tick();
+        assert_custody_conserved();
+        // Alice adds 5_000 at 9_900: she receives 10 first and her entry becomes 9_967.
+        test::assert_eq(actual: alice_modifies(1, 5000, 0), expected: 2970);
+        test::assert_eq(actual: position_entry(1), expected: 9967);
+        assert_custody_conserved();
+        // Bob tops up his short: he pays 10.
+        bob_adds_margin(2, 100);
+        test::assert_eq(actual: position_margin(2), expected: 1610);
+        assert_custody_conserved();
+        test::assert_eq(actual: bob_opens(10000, 990), expected: 3);
+        assert_custody_conserved();
+        // Rate -10 again while the mark falls to 9_300. Bob's new long is left with an equity
+        // of 990 - 600 + 10 = 400 against a requirement of 465, and the tick queues it.
+        publish_prices(14, 9300, 9400);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 1);
+        test::assert_eq(actual: position_status(2), expected: 1);
+        test::assert_eq(actual: position_status(3), expected: 3);
+        assert_custody_conserved();
+        test::set_block_height(height: 15);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: position_status(3), expected: 4);
+        assert_custody_conserved();
+        test::assert_eq(actual: alice_closes(1), expected: 1984);
+        assert_custody_conserved();
+        test::assert_eq(actual: bob_closes(2), expected: 2300);
+        assert_custody_conserved();
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        test::assert_eq(actual: held_by_alice(), expected: 9999184);
+        test::assert_eq(actual: held_by_bob(), expected: 10000060);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 9995050);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 5706);
+    }
+
+    // The views a trader reads to see what is scheduled and what a position owes.
+    #[test(fixture = "perps_trading")]
+    fn views_report_pending_terms_and_funding() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(1000);
+        enable_tick();
+        // A premium of 1_000 at a funding rate of 10%: 100 a tick.
+        publish_prices(11, 10000, 9000);
+        test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
+        test::set_block_height(height: 12);
+        tick();
+        let funding = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "market_funding_state",
+            arguments: { market_id: 1 },
+        );
+        test::assert_eq(actual: funding.0, expected: 100, message: "funding index");
+        test::assert_eq(actual: funding.1, expected: 12, message: "slot of the last advance");
+        test::assert_eq(actual: funding.2, expected: 100, message: "last rate");
+        let owed = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "position_funding_state",
+            arguments: { position_id: 1 },
+        );
+        test::assert_eq(actual: owed.0, expected: 0, message: "index at the last settlement");
+        test::assert_eq(actual: owed.1, expected: 0, message: "nothing settled yet");
+        test::assert_eq(actual: owed.2, expected: 0 - 10, message: "the long owes 10");
+        // A higher maintenance margin is scheduled 7_200 slots after slot 12.
+        update_terms(100000, 600, 500, 1000, 0, 0);
+        let pending = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "market_pending_state",
+            arguments: { market_id: 1 },
+        );
+        test::assert_eq(actual: pending.0, expected: 7200, message: "change delay");
+        test::assert_eq(actual: pending.1, expected: 7212, message: "activation slot");
+        test::assert_eq(actual: pending.2, expected: 100000);
+        test::assert_eq(actual: pending.3, expected: 600);
+        test::assert_eq(actual: pending.4, expected: 500);
+        test::assert_eq(actual: pending.5, expected: 1000);
+        test::assert_eq(actual: pending.6, expected: 0);
+        test::assert_eq(actual: market_maintenance(), expected: 500);
+    }
+
+    // ---- Funding paid in is kept for the receivers ----
+
+    #[test(fixture = "perps_trading")]
+    fn funding_paid_in_is_kept_for_the_receivers_when_the_owner_withdraws() {
+        boot_engine_with_funding(1000, 10);
+        fund_pool(1000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        publish_prices(20, 10200, 10000);
+        tick();
+        // The long pays 20. The surplus is the owner's 1_000 and the 20 owed to the short.
+        alice_adds_margin(1, 10);
+        test::assert_eq(actual: position_margin(1), expected: 990);
+        test::assert_eq(actual: PerpsCollateralPoolBalance - PerpsReservedMargin, expected: 1020);
+        owner_enters_withdrawal_only();
+        // The withdrawal names its amount, so asking for more than the owner's part is
+        // refused like any other over-ask.
+        expect_withdrawal_refused(1020);
+        expect_withdrawal_refused(1001);
+        test::assert_eq(actual: owner_withdraws(1000), expected: 2010);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 10000000);
+        // The short receives its 20 in full.
+        bob_adds_margin(2, 10);
+        test::assert_eq(actual: position_margin(2), expected: 1030, message: "short received 20");
+        test::assert_eq(actual: position_funding(2), expected: 20);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 2020);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 2020);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn a_profit_is_not_paid_out_of_funding_owed_to_the_other_side() {
+        boot_engine_with_funding(1000, 10);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        publish_prices(20, 10200, 10000);
+        tick();
+        // The long pays 20. The pool has nothing else beyond the margins.
+        alice_adds_margin(1, 10);
+        test::assert_eq(actual: position_margin(1), expected: 990);
+        // The long is 200 up. Its profit cannot be paid, and the 20 it paid is not a source.
+        test::assert_eq(actual: alice_closes(1), expected: 990);
+        // The short receives the 20 and pays its loss of 200.
+        test::assert_eq(actual: bob_closes(2), expected: 820);
+        test::assert_eq(actual: position_funding(2), expected: 20);
+        test::assert_eq(actual: held_by_alice(), expected: 9999980);
+        test::assert_eq(actual: held_by_bob(), expected: 9999820);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 200);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn funding_balance_pays_receipts_before_the_general_surplus() {
+        boot_engine_with_funding(1000, 10);
+        fund_pool(5);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        publish_prices(20, 10200, 10000);
+        tick();
+        alice_adds_margin(1, 10);
+        test::assert_eq(actual: market_funding_balance(), expected: 20, message: "long paid 20");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 20);
+        let market = test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "market_funding_state",
+            arguments: { market_id: 1 },
+        );
+        test::assert_eq(actual: market.3, expected: 20, message: "funding balance of the market");
+        let balances = test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "funding_balance_state",
+            arguments: {},
+        );
+        test::assert_eq(actual: balances.0, expected: 20, message: "sum of the funding balances");
+        test::assert_eq(actual: balances.1, expected: 5, message: "general surplus");
+        // A second interval: the short is owed 40. The balance pays 20 and the general
+        // surplus its 5; the other 15 are not owed later.
+        publish_prices(30, 10200, 10000);
+        tick();
+        bob_adds_margin(2, 1);
+        test::assert_eq(actual: position_margin(2), expected: 1026);
+        test::assert_eq(actual: position_funding(2), expected: 25);
+        test::assert_eq(actual: market_funding_balance(), expected: 0);
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 0);
+        test::assert_eq(actual: PerpsCollateralPoolBalance - PerpsReservedMargin, expected: 0);
+        // The long's second payment starts the balance again.
+        alice_adds_margin(1, 1);
+        test::assert_eq(actual: position_margin(1), expected: 971);
+        test::assert_eq(actual: market_funding_balance(), expected: 20);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn margin_kept_at_a_liquidation_with_unpaid_funding_goes_to_the_funding_balance() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(500);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
+        // A premium of 9_999 at 10%: 999 a tick. The long owes 999 after one tick and is
+        // queued, and 1_998 after two, more than its margin of 1_000.
+        publish_prices(12, 10000, 1);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 3, message: "queued");
+        test::set_block_height(height: 13);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 4, message: "liquidated");
+        test::assert_eq(actual: held_by_alice(), expected: 9999000);
+        test::assert_eq(actual: market_funding_balance(), expected: 1000, message: "the margin");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 1000);
+        test::assert_eq(actual: PerpsCollateralPoolBalance - PerpsReservedMargin, expected: 1500);
+        // The short is owed 1_998: 1_000 from the balance and the 500 of general surplus.
+        bob_adds_margin(2, 1);
+        test::assert_eq(actual: position_margin(2), expected: 2501);
+        test::assert_eq(actual: position_funding(2), expected: 1500);
+        test::assert_eq(actual: market_funding_balance(), expected: 0);
+        test::assert_eq(actual: bob_closes(2), expected: 2501);
+        test::assert_eq(actual: held_by_bob(), expected: 10001500);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 0);
+        assert_custody_conserved();
+    }
+
+    // ---- A funding balance nobody can claim returns to the general surplus ----
+
+    #[test(fixture = "perps_trading")]
+    fn funding_balance_returns_to_the_general_surplus_when_the_market_empties() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(10000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens(10000, 1000), expected: 2);
+        // Both longs owe 1_200 of funding and no short exists to receive it.
+        publish_prices(12, 13000, 1000);
+        tick();
+        test::assert_eq(actual: alice_closes(1), expected: 2800);
+        bob_adds_margin(2, 300);
+        test::assert_eq(
+            actual: market_funding_balance(),
+            expected: 1200,
+            message: "held while a position of the market is open",
+        );
+        owner_enters_withdrawal_only();
+        expect_withdrawal_refused(8201);
+        test::assert_eq(actual: bob_closes(2), expected: 3100);
+        // No position of the market is open, so nobody is owed the 1_200.
+        test::assert_eq(actual: market_funding_balance(), expected: 0, message: "returned");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 0);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 6400);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        test::assert_eq(actual: owner_withdraws(6400), expected: 0, message: "the whole surplus");
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn an_emptied_market_leaves_the_funding_balance_of_another_market_alone() {
+        boot_engine_with_funding(1000, 0);
+        test::assert_eq(actual: register_second_market(), expected: 2);
+        fund_pool(10000);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        publish_second_market(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        test::assert_eq(actual: bob_opens_in_second_market(10000, 1000), expected: 2);
+        publish_prices(12, 10200, 10000);
+        publish_second_market(12, 10200, 10000);
+        // One tick for each market: both longs owe 20.
+        tick();
+        tick();
+        alice_adds_margin(1, 10);
+        bob_adds_margin(2, 10);
+        test::assert_eq(actual: funding_balance_of(1), expected: 20);
+        test::assert_eq(actual: funding_balance_of(2), expected: 20);
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 40);
+        // The first market empties. The second still has an open position.
+        test::assert_eq(actual: alice_closes(1), expected: 1190);
+        test::assert_eq(actual: funding_balance_of(1), expected: 0, message: "returned");
+        test::assert_eq(actual: funding_balance_of(2), expected: 20, message: "still held");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 20);
+        owner_enters_withdrawal_only();
+        expect_withdrawal_refused(9821);
+        test::assert_eq(actual: owner_withdraws(9820), expected: 1010);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn liquidation_of_the_last_position_returns_the_funding_balance() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(500);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        // 999 of funding a tick: queued after one, and after two the long owes 1_998.
+        publish_prices(12, 10000, 1);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 3, message: "queued");
+        test::set_block_height(height: 13);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 4, message: "liquidated");
+        test::assert_eq(actual: held_by_alice(), expected: 9999000);
+        // The margin of 1_000 was kept as funding, and the market is empty.
+        test::assert_eq(actual: market_funding_balance(), expected: 0, message: "returned");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 0);
+        owner_enters_withdrawal_only();
+        test::assert_eq(actual: owner_withdraws(1500), expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn keeper_liquidation_of_the_last_position_returns_the_funding_balance() {
+        boot_engine_with_funding(1000, 0);
+        fund_pool(500);
+        enable_tick();
+        publish_prices(11, 10000, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        publish_prices(12, 10000, 1);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 3, message: "queued");
+        test::set_block_height(height: 13);
+        // The liquidation settles the 999 the long owes and returns the last unit to it.
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: position_status(1), expected: 4, message: "liquidated");
+        test::assert_eq(actual: position_funding(1), expected: 0 - 999);
+        test::assert_eq(actual: held_by_alice(), expected: 9999001);
+        test::assert_eq(actual: market_funding_balance(), expected: 0, message: "returned");
+        test::assert_eq(actual: PerpsFundingBalanceTotal, expected: 0);
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1499);
+        owner_enters_withdrawal_only();
+        test::assert_eq(actual: owner_withdraws(1499), expected: 0);
+        assert_custody_conserved();
+    }
+
+    // ---- Withdrawing margin needs the initial margin by either path ----
+
+    #[test(fixture = "perps_trading")]
+    fn margin_withdrawal_needs_the_initial_margin_by_either_path() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(1000, 200), expected: 1);
+        // A notional of 1_000 at the 10x cap needs 100.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 1,
+                amount: 101,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "alice",
+                kotoage: "remove_margin",
+                arguments: {
+                    position_id: 1,
+                    amount: 100,
+                },
+            ),
+            expected: 100,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: 1,
+                size_delta: 0,
+                margin_delta: 0 - 1,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        // The requirement follows the mark: at 2.0 the same size needs 200.
+        test::assert_eq(actual: bob_opens(1000, 300), expected: 2);
+        publish_mark(12, 20000);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 2,
+                amount: 101,
+            },
+            expected: PerpsEngineError::InitialMargin,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "bob",
+                kotoage: "remove_margin",
+                arguments: {
+                    position_id: 2,
+                    amount: 100,
+                },
+            ),
+            expected: 200,
+        );
+        // A position at a loss must also keep its equity above maintenance. At 0.5 Bob's long
+        // has lost 500; the notional of 500 needs 50 of initial and 25 of maintenance margin.
+        bob_adds_margin(2, 800);
+        publish_mark(13, 5000);
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "remove_margin",
+            arguments: {
+                position_id: 2,
+                amount: 476,
+            },
+            expected: PerpsEngineError::MaintenanceMargin,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "bob",
+                kotoage: "remove_margin",
+                arguments: {
+                    position_id: 2,
+                    amount: 475,
+                },
+            ),
+            expected: 525,
+        );
+        assert_custody_conserved();
+    }
+
+    // ---- Self-transfer rule: the custody account is refused, never skipped ----
+
+    #[test(fixture = "perps_trading")]
+    fn custody_account_cannot_fund_trade_or_be_paid() {
+        boot_engine();
+        publish_mark(11, 10000);
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "fund_collateral_pool",
+            arguments: { amount: 100 },
+            expected: PerpsEngineError::InvalidAuthoritySeparation,
+        );
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: 100,
+                margin: 50,
+                requested_leverage_bps: 0,
+            },
+            expected: PerpsEngineError::InvalidAuthoritySeparation,
+        );
+        fund_pool(100);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_collateral_surplus",
+            arguments: {
+                recipient: test::actor_account("custody"),
+                amount: 100,
+            },
+            expected: PerpsEngineError::InvalidAuthoritySeparation,
+        );
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 100);
+        test::assert_eq(actual: PerpsReservedMargin, expected: 0);
+        assert_custody_conserved();
+    }
+}

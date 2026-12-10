@@ -18,16 +18,28 @@ describe("Product-owned reserves", () => {
       expirySlot: 20,
       strikeBps: 10_000
     }, 1);
+    // The writer posts the collateral; the buyer pays the 100 premium only.
+    options.fundSeriesCollateral("writer", 1, 2_000, 1);
     options.buyShout("alice", 1, 2_000, 2);
 
     const cover = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4 });
     cover.syncAutomation(4, false);
     cover.exitWithdrawalOnly();
+    cover.configureProductTerms({
+      minPremiumRateBps: 500,
+      minTermSlots: 4,
+      maxTermSlots: 64,
+      minBreachDurationSlots: 2,
+      minRequiredObservations: 2,
+      minPayout: 100,
+      minRangeWidthBps: 500
+    });
     const registerCover = () => cover.registerPolicy("bob", {
       lowerBound: 9_500,
       upperBound: 10_500,
       payoutAmount: 1_000,
-      monitoringWindowSlots: 4,
+      termSlots: 4,
+      breachDurationSlots: 4,
       requiredObservations: 2,
       coveredNotional: 1_500,
       premiumPaid: 50
@@ -35,7 +47,12 @@ describe("Product-owned reserves", () => {
 
     expect(registerCover).toThrow("insufficient reserve");
     expect(perps.collateralPoolState()).toMatchObject({ balance: 10_000, reservedMargin: 0 });
-    expect(options.treasuryState()).toMatchObject({ balance: 2_100, reservedCollateral: 2_000 });
+    expect(options.treasuryState()).toMatchObject({
+      balance: 2_100,
+      reservedCollateral: 2_000,
+      writerFreeCollateral: 100,
+      surplus: 0
+    });
 
     cover.fundReserve(950);
     expect(registerCover()).toBe(1);

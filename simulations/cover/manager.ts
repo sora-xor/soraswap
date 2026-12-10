@@ -1,8 +1,36 @@
 import { writeTelemetrySnapshot } from "../shared/telemetry";
 
+// Model of `contracts/cover/policy_manager.ko`. The owner sets the product terms and a buyer
+// chooses a policy inside them. A policy's term is the span of oracle slots in which a breach
+// may start; its breach duration is how long that breach must then last without a gap longer
+// than the stale window. A breach starts only for a policy that has been seen inside its range
+// since registration.
+
 export type CoverManagerConfig = {
   defaultRequiredObservations: number;
   oracleStaleSlots: number;
+};
+
+// `configure_product_terms`.
+export type CoverProductTerms = {
+  minPremiumRateBps: number;
+  minTermSlots: number;
+  maxTermSlots: number;
+  minBreachDurationSlots: number;
+  minRequiredObservations: number;
+  minPayout: number;
+  minRangeWidthBps: number;
+};
+
+export type CoverPolicyInput = {
+  lowerBound: number;
+  upperBound: number;
+  payoutAmount: number;
+  termSlots: number;
+  breachDurationSlots: number;
+  requiredObservations: number;
+  coveredNotional: number;
+  premiumPaid: number;
 };
 
 export type CoverReserveState = {
@@ -13,18 +41,16 @@ export type CoverReserveState = {
   settledPayouts: number;
 };
 
-type PolicyState = {
+// 1 active, 2 claimable, 3 claimed, 4 expired in the contract.
+type PolicyStatus = "active" | "claimable" | "claimed" | "expired";
+
+type PolicyState = CoverPolicyInput & {
   policyId: number;
   owner: string;
-  lowerBound: number;
-  upperBound: number;
-  payoutAmount: number;
-  monitoringWindowSlots: number;
-  requiredObservations: number;
-  coveredNotional: number;
-  premiumPaid: number;
-  status: "active" | "claimable" | "claimed" | "expired";
+  status: PolicyStatus;
   registrationSlot: number;
+  // Set by the first in-range observation; a breach can start only after it.
+  armed: boolean;
   breachStartSlot: number;
   breachElapsedSlots: number;
   observationCount: number;
@@ -32,11 +58,23 @@ type PolicyState = {
   lastObservedPrice: number;
   lastAttestationHash: number;
   claimPayout: number;
+  // The slot the policy became claimable; zero until then.
+  claimableSlot: number;
 };
 
+const MAX_LIVE_POLICIES = 64;
+// `CLAIM_WINDOW_SLOTS`: the owner claims alone for this long, then anyone can push the payout
+// to the owner.
+export const CLAIM_WINDOW_SLOTS = 7_200;
+const BPS = 10_000;
+
 export class CoverManagerModel {
+  // Policy ids are never reused; the live count bounds the policies that hold a reservation.
   private nextPolicyId = 1;
+  private livePolicies = 0;
   private readonly policies = new Map<number, PolicyState>();
+  private terms: CoverProductTerms | undefined;
+  private oracleStaleSlots: number;
   private withdrawalOnly = true;
   private automationBacklogCap = 0;
   private automationBacklog = 0;
@@ -46,13 +84,14 @@ export class CoverManagerModel {
   private premiumCollected = 0;
   private settledPayouts = 0;
 
-  constructor(private readonly config: CoverManagerConfig) {
+  constructor(config: CoverManagerConfig) {
     if (config.defaultRequiredObservations <= 0) {
       throw new Error("invalid required observations");
     }
     if (config.oracleStaleSlots < 0) {
       throw new Error("invalid oracle stale slots");
     }
+    this.oracleStaleSlots = config.oracleStaleSlots;
   }
 
   exitWithdrawalOnly(): void {
@@ -81,14 +120,42 @@ export class CoverManagerModel {
     this.automationSafeMode = safeMode;
   }
 
+  // `configure_oracle_stale_slots`: zero lets no breach continue, and a smaller window could
+  // end a breach in progress, so neither is accepted while a policy is live.
+  configureOracleStaleSlots(staleSlots: number): void {
+    if (!Number.isSafeInteger(staleSlots) || staleSlots < 1) {
+      throw new Error("invalid oracle stale slots");
+    }
+    if (this.livePolicies > 0 && staleSlots < this.oracleStaleSlots) {
+      throw new Error("oracle stale slots shrink while live");
+    }
+    this.oracleStaleSlots = staleSlots;
+  }
+
+  // `configure_product_terms`: no policy can be bought before it; a change applies to
+  // policies bought afterwards.
+  configureProductTerms(terms: CoverProductTerms): void {
+    if (
+      terms.minPremiumRateBps < 1 || terms.minPremiumRateBps > BPS ||
+      terms.minTermSlots < 1 || terms.maxTermSlots < terms.minTermSlots ||
+      terms.minBreachDurationSlots < 1 || terms.minBreachDurationSlots > terms.maxTermSlots ||
+      terms.minRequiredObservations < 1 || terms.minRequiredObservations > 64 ||
+      terms.minPayout <= 0 ||
+      terms.minRangeWidthBps < 1 || terms.minRangeWidthBps > BPS
+    ) {
+      throw new Error("invalid policy terms");
+    }
+    this.terms = { ...terms };
+  }
+
   fundReserve(amount: number): CoverReserveState {
-    this.assertPositive(amount, "reserve funding");
+    this.assertPositive(amount, "invalid payout");
     this.balance += amount;
     return this.reserveState();
   }
 
   withdrawSurplus(amount: number): CoverReserveState {
-    this.assertPositive(amount, "surplus withdrawal");
+    this.assertPositive(amount, "invalid payout");
     if (this.balance < this.reservedPayout + amount) {
       throw new Error("insufficient reserve");
     }
@@ -96,36 +163,49 @@ export class CoverManagerModel {
     return this.reserveState();
   }
 
-  registerPolicy(
-    owner: string,
-    input: {
-      lowerBound: number;
-      upperBound: number;
-      payoutAmount: number;
-      monitoringWindowSlots: number;
-      requiredObservations: number;
-      coveredNotional: number;
-      premiumPaid: number;
-    },
-    currentSlot: number
-  ): number {
+  // `register_policy`, with the contract's checks in its order.
+  registerPolicy(owner: string, input: CoverPolicyInput, currentSlot: number): number {
     this.assertRiskOn();
+    const terms = this.terms;
+    if (!terms) {
+      throw new Error("terms not configured");
+    }
+    if (this.oracleStaleSlots < 1) {
+      throw new Error("invalid oracle stale slots");
+    }
     if (input.lowerBound < 0 || input.upperBound <= input.lowerBound) {
       throw new Error("invalid bounds");
     }
-    this.assertPositive(input.payoutAmount, "payout");
-    this.assertPositive(input.coveredNotional, "covered notional");
-    this.assertPositive(input.premiumPaid, "premium");
-    if (input.monitoringWindowSlots <= 0) {
-      throw new Error("invalid monitoring window");
+    // The width relative to the upper bound, compared without dividing.
+    if ((input.upperBound - input.lowerBound) * BPS < input.upperBound * terms.minRangeWidthBps) {
+      throw new Error("range too narrow");
     }
-    if (input.requiredObservations <= 0 || input.requiredObservations > 64) {
+    if (input.payoutAmount < terms.minPayout) {
+      throw new Error("invalid payout");
+    }
+    if (input.coveredNotional <= 0) {
+      throw new Error("invalid notional");
+    }
+    if (input.termSlots < terms.minTermSlots || input.termSlots > terms.maxTermSlots) {
+      throw new Error("invalid term slots");
+    }
+    if (input.breachDurationSlots < terms.minBreachDurationSlots || input.breachDurationSlots > input.termSlots) {
+      throw new Error("invalid breach duration");
+    }
+    if (input.requiredObservations < terms.minRequiredObservations || input.requiredObservations > 64) {
       throw new Error("invalid required observations");
     }
-    if (this.nextPolicyId > 64) {
+    // premium >= payout * rate / 10_000 without dividing: the smallest accepted premium is
+    // that product rounded up.
+    if (input.premiumPaid * BPS < input.payoutAmount * terms.minPremiumRateBps) {
+      throw new Error("invalid premium");
+    }
+    if (this.livePolicies >= MAX_LIVE_POLICIES) {
       throw new Error("policy limit");
     }
-    this.assertReserveBacked();
+    if (this.balance < this.reservedPayout) {
+      throw new Error("insufficient reserve");
+    }
     const nextReserved = this.reservedPayout + input.payoutAmount;
     if (this.balance + input.premiumPaid < nextReserved) {
       throw new Error("insufficient reserve");
@@ -135,23 +215,28 @@ export class CoverManagerModel {
     this.balance += input.premiumPaid;
     this.reservedPayout = nextReserved;
     this.premiumCollected += input.premiumPaid;
+    this.livePolicies += 1;
     this.policies.set(policyId, {
       policyId,
       owner,
       ...input,
       status: "active",
       registrationSlot: currentSlot,
+      armed: false,
       breachStartSlot: 0,
       breachElapsedSlots: 0,
       observationCount: 0,
       lastOracleSlot: -1,
       lastObservedPrice: 0,
       lastAttestationHash: 0,
-      claimPayout: 0
+      claimPayout: 0,
+      claimableSlot: 0
     });
     return policyId;
   }
 
+  // `apply_oracle_observation`. Observations are recorded in every mode: they only move a
+  // policy toward its outcome.
   recordObservation(
     policyId: number,
     observedPrice: number,
@@ -163,9 +248,6 @@ export class CoverManagerModel {
     const policy = this.mustPolicy(policyId);
     if (policy.status !== "active") {
       throw new Error("policy not active");
-    }
-    if (this.automationSafeMode) {
-      throw new Error("cover automation unsafe");
     }
     if (observedPrice < 0) {
       throw new Error("invalid observed price");
@@ -179,8 +261,11 @@ export class CoverManagerModel {
     if (oracleSlot < 0 || currentSlot < oracleSlot) {
       throw new Error("invalid oracle slot");
     }
-    if (currentSlot - oracleSlot > this.config.oracleStaleSlots) {
+    if (currentSlot - oracleSlot > this.oracleStaleSlots) {
       throw new Error("oracle stale");
+    }
+    if (oracleSlot <= policy.registrationSlot) {
+      throw new Error("observation not after registration");
     }
     const priorSlot = policy.lastOracleSlot;
     if (oracleSlot <= priorSlot) {
@@ -189,25 +274,26 @@ export class CoverManagerModel {
 
     const breached = observedPrice < policy.lowerBound || observedPrice > policy.upperBound;
     if (breached) {
-      if (
-        priorSlot < 0 ||
-        oracleSlot - priorSlot > this.config.oracleStaleSlots ||
-        policy.observationCount === 0
-      ) {
+      const count = policy.observationCount;
+      if (count > 0 && oracleSlot - priorSlot <= this.oracleStaleSlots) {
+        policy.breachElapsedSlots += oracleSlot - priorSlot;
+        policy.observationCount = count + 1;
+        if (
+          policy.breachElapsedSlots >= policy.breachDurationSlots &&
+          count + 1 >= policy.requiredObservations
+        ) {
+          policy.status = "claimable";
+          policy.claimableSlot = currentSlot;
+        }
+      } else if (policy.armed && oracleSlot <= policy.registrationSlot + policy.termSlots) {
         policy.breachStartSlot = oracleSlot;
         policy.breachElapsedSlots = 0;
         policy.observationCount = 1;
       } else {
-        policy.breachElapsedSlots += oracleSlot - priorSlot;
-        policy.observationCount += 1;
-      }
-      if (
-        policy.breachElapsedSlots >= policy.monitoringWindowSlots &&
-        policy.observationCount >= policy.requiredObservations
-      ) {
-        policy.status = "claimable";
+        this.resetBreach(policy);
       }
     } else {
+      policy.armed = true;
       this.resetBreach(policy);
     }
     policy.lastOracleSlot = oracleSlot;
@@ -221,43 +307,61 @@ export class CoverManagerModel {
     if (policy.owner !== owner) {
       throw new Error("policy owner mismatch");
     }
+    return this.payClaim(policy);
+  }
+
+  // `push_claim`: after the claim window anyone pays a claimable policy's payout to its owner,
+  // which frees its live slot. The caller is paid nothing.
+  pushClaim(policyId: number, currentSlot: number): { owner: string; payout: number } {
+    const policy = this.mustPolicy(policyId);
+    if (policy.status !== "claimable") {
+      throw new Error("policy not claimable");
+    }
+    if (currentSlot < policy.claimableSlot + CLAIM_WINDOW_SLOTS) {
+      throw new Error("claim window open");
+    }
+    return { owner: policy.owner, payout: this.payClaim(policy) };
+  }
+
+  private payClaim(policy: PolicyState): number {
     if (policy.status !== "claimable") {
       throw new Error("policy not claimable");
     }
     if (policy.claimPayout !== 0) {
       throw new Error("policy already claimed");
     }
-    if (this.reservedPayout < policy.payoutAmount) {
-      throw new Error("reserve invariant");
-    }
     if (this.balance < policy.payoutAmount) {
       throw new Error("insufficient reserve");
     }
     this.balance -= policy.payoutAmount;
-    this.releasePolicyReserve(policy);
+    this.closePolicy(policy, "claimed");
     this.settledPayouts += policy.payoutAmount;
     policy.claimPayout = policy.payoutAmount;
-    policy.status = "claimed";
     return policy.claimPayout;
   }
 
+  // `expire_policy`: anyone can expire an active policy once no observation can change its
+  // outcome (`policy_expirable`); before that it is "policy live".
   expirePolicy(policyId: number, currentSlot: number): void {
     const policy = this.mustPolicy(policyId);
     if (policy.status !== "active") {
       throw new Error("policy not active");
     }
-    if (currentSlot < policy.registrationSlot + policy.monitoringWindowSlots) {
+    if (!this.policyExpirable(policy, currentSlot)) {
       throw new Error("policy live");
     }
-    this.releasePolicyReserve(policy);
-    policy.status = "expired";
+    this.closePolicy(policy, "expired");
+  }
+
+  livePolicyCount(): number {
+    return this.livePolicies;
   }
 
   reserveState(): CoverReserveState {
     return {
       balance: this.balance,
       reservedPayout: this.reservedPayout,
-      surplus: this.balance - this.reservedPayout,
+      surplus: Math.max(this.balance - this.reservedPayout, 0),
       premiumCollected: this.premiumCollected,
       settledPayouts: this.settledPayouts
     };
@@ -271,11 +375,14 @@ export class CoverManagerModel {
     if (this.balance < 0 || this.reservedPayout < 0 || this.balance < this.reservedPayout) {
       throw new Error("cover reserve invariant");
     }
-    const policyReserve = [...this.policies.values()]
-      .filter((policy) => policy.status === "active" || policy.status === "claimable")
-      .reduce((total, policy) => total + policy.payoutAmount, 0);
-    if (policyReserve !== this.reservedPayout) {
+    const live = [...this.policies.values()].filter(
+      (policy) => policy.status === "active" || policy.status === "claimable"
+    );
+    if (live.reduce((total, policy) => total + policy.payoutAmount, 0) !== this.reservedPayout) {
       throw new Error("cover reserved payout mismatch");
+    }
+    if (live.length !== this.livePolicies) {
+      throw new Error("cover live policy mismatch");
     }
   }
 
@@ -284,18 +391,30 @@ export class CoverManagerModel {
     cover.syncAutomation(10, false);
     cover.heartbeat(1, false);
     cover.exitWithdrawalOnly();
+    cover.configureProductTerms({
+      minPremiumRateBps: 300,
+      minTermSlots: 4,
+      maxTermSlots: 64,
+      minBreachDurationSlots: 2,
+      minRequiredObservations: 2,
+      minPayout: 100,
+      minRangeWidthBps: 500
+    });
     cover.fundReserve(15_000);
 
     const policyId = cover.registerPolicy("alice", {
       lowerBound: 9_500,
       upperBound: 10_500,
       payoutAmount: 2_800,
-      monitoringWindowSlots: 4,
+      termSlots: 20,
+      breachDurationSlots: 4,
       requiredObservations: 3,
       coveredNotional: 4_000,
       premiumPaid: 120
-    }, 0);
+    }, 8);
 
+    // The first in-range observation arms the policy.
+    cover.recordObservation(policyId, 10_000, 9, 0, 100, 9);
     cover.recordObservation(policyId, 11_000, 10, 0, 101, 10);
     cover.recordObservation(policyId, 11_200, 11, 0, 102, 11);
     cover.recordObservation(policyId, 10_100, 12, 0, 103, 12);
@@ -316,6 +435,7 @@ export class CoverManagerModel {
         lastOracleSlot: cover.policy(policyId).lastOracleSlot,
         lastAttestationHash: cover.policy(policyId).lastAttestationHash
       },
+      livePolicies: cover.livePolicyCount(),
       reserve: cover.reserveState()
     };
 
@@ -323,15 +443,36 @@ export class CoverManagerModel {
     return payload;
   }
 
-  private releasePolicyReserve(policy: PolicyState): void {
+  // `policy_expirable`: an observation is at most the stale window old when recorded, so one
+  // that starts a breach inside the term can arrive until the term end plus that window, and
+  // one that continues a breach until twice the window after the last observation.
+  private policyExpirable(policy: PolicyState, currentSlot: number): boolean {
+    if (policy.status !== "active") {
+      return false;
+    }
+    if (currentSlot <= policy.registrationSlot + policy.termSlots + this.oracleStaleSlots) {
+      return false;
+    }
+    if (policy.observationCount === 0) {
+      return true;
+    }
+    return currentSlot > policy.lastOracleSlot + 2 * this.oracleStaleSlots;
+  }
+
+  // `close_policy`: the payout leaves the reservation and the live place is freed.
+  private closePolicy(policy: PolicyState, status: "claimed" | "expired"): void {
     if (this.reservedPayout < policy.payoutAmount) {
       throw new Error("reserve invariant");
     }
+    if (this.livePolicies <= 0) {
+      throw new Error("index corrupt");
+    }
     this.reservedPayout -= policy.payoutAmount;
+    this.livePolicies -= 1;
+    policy.status = status;
   }
 
   private resetBreach(policy: PolicyState): void {
-    policy.status = "active";
     policy.breachStartSlot = 0;
     policy.breachElapsedSlots = 0;
     policy.observationCount = 0;
@@ -346,15 +487,9 @@ export class CoverManagerModel {
     }
   }
 
-  private assertReserveBacked(): void {
-    if (this.balance < this.reservedPayout) {
-      throw new Error("insufficient reserve");
-    }
-  }
-
-  private assertPositive(value: number, name: string): void {
+  private assertPositive(value: number, message: string): void {
     if (!Number.isFinite(value) || value <= 0) {
-      throw new Error(`${name} invalid`);
+      throw new Error(message);
     }
   }
 

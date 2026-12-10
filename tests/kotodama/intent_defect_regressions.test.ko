@@ -1,0 +1,176 @@
+module IntentDefectRegressions {
+    koto_test { target: "../../contracts/intents/settlement_router.ko" }
+
+    // Custody and fee accounts are separate accounts. The trader escrows the
+    // input asset and the solver delivers the output asset.
+    fixture intent_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("trader", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("solver", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("fees", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        caller("owner");
+        grant_permission("owner", "read_assets:trader");
+        grant_permission("owner", "read_assets:solver");
+        grant_permission("owner", "read_assets:fees");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("custody", "AssetOps");
+        grant_seiyaku_permission("trader", "AssetOps");
+        grant_seiyaku_permission("solver", "AssetOps");
+        set_balance("trader", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        set_balance("solver", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100);
+        // Output asset that custody holds for other traders' open intents.
+        set_balance("custody", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 60);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn input_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn output_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn open_router() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                custody_account: test::actor_account("custody"),
+                fee_account: test::actor_account("fees"),
+            },
+        );
+    }
+
+    // An intent opened by the custody account would escrow nothing, and its
+    // solver would be paid out of other traders' escrow.
+    #[test(fixture = "intent_market")]
+    fn custody_account_cannot_open_an_intent() {
+        open_router();
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "open_intent",
+            arguments: {
+                intent_id: Name::parse("unbacked"),
+                input_asset: input_asset(),
+                output_asset: output_asset(),
+                amount_in: 100,
+                min_out: 50,
+                solver_fee_bps: 100,
+                deadline_slot: 10,
+                nonce: 0,
+            },
+            expected: IntentError::SelfTransfer,
+        );
+        test::assert(!IntentOwner.contains(Name::parse("unbacked")));
+    }
+
+    // A fill by the custody account would pay the output out of pooled escrow
+    // and keep the input in custody.
+    #[test(fixture = "intent_market")]
+    fn custody_account_cannot_fill_an_intent() {
+        open_router();
+        test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "open_intent",
+            arguments: {
+                intent_id: Name::parse("real"),
+                input_asset: input_asset(),
+                output_asset: output_asset(),
+                amount_in: 100,
+                min_out: 50,
+                solver_fee_bps: 100,
+                deadline_slot: 10,
+                nonce: 0,
+            },
+        );
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "fill_intent",
+            arguments: { intent_id: Name::parse("real"), amount_out: 50 },
+            expected: IntentError::SelfTransfer,
+        );
+        test::assert_eq(actual: IntentStatus.get(Name::parse("real")).unwrap_or(0), expected: 1);
+        test::invoke_kotoage_as(
+            actor: "solver",
+            kotoage: "fill_intent",
+            arguments: { intent_id: Name::parse("real"), amount_out: 50 },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("trader"),
+                asset_definition: output_asset(),
+            ),
+            expected: 50,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("solver"),
+                asset_definition: input_asset(),
+            ),
+            expected: 99,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("fees"),
+                asset_definition: input_asset(),
+            ),
+            expected: 1,
+        );
+    }
+
+    // Fees sent to the custody account would stay mixed with escrow, with no
+    // record and no way out.
+    #[test(fixture = "intent_market")]
+    fn fee_account_cannot_be_the_custody_account() {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                custody_account: test::actor_account("custody"),
+                fee_account: test::actor_account("custody"),
+            },
+            expected: IntentError::SelfTransfer,
+        );
+    }
+
+    // Kept on purpose: an owner may fill their own intent. The output leg is
+    // owner to owner, so only the input (less the fee) comes back.
+    #[test(fixture = "intent_market")]
+    fn owner_can_fill_their_own_intent() {
+        open_router();
+        test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "open_intent",
+            arguments: {
+                intent_id: Name::parse("own"),
+                input_asset: input_asset(),
+                output_asset: output_asset(),
+                amount_in: 100,
+                min_out: 50,
+                solver_fee_bps: 100,
+                deadline_slot: 10,
+                nonce: 0,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "fill_intent",
+            arguments: { intent_id: Name::parse("own"), amount_out: 50 },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("trader"),
+                asset_definition: input_asset(),
+            ),
+            expected: 99,
+        );
+    }
+}

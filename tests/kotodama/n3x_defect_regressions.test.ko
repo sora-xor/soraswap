@@ -1,0 +1,571 @@
+module N3xDefectRegressions {
+    koto_test { target: "../../contracts/n3x/n3x_hub.ko" }
+
+    // The hub is driven through its public entry points with real balances.
+    // The vault is its own account. USDC and KUSD share one registered asset
+    // because these tests only deposit USDT.
+    fixture hub_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("vault", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("user", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        caller("owner");
+        grant_permission("owner", "read_assets:sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("user", "AssetOps");
+        grant_seiyaku_permission("vault", "AssetOps");
+        register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        register_asset_definition(AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"));
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        set_balance("user", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        set_balance("vault", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 50);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn usdt_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    // Both fees are 1%. The target is 100% USDT, so a USDT-only deposit is on
+    // target. The user's deposit of 1000 USDT leaves 990 in the basket and 10
+    // in the USDT fee reserve.
+    fn open_hub_with_one_deposit() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                usdt_asset: usdt_asset(),
+                usdc_asset: AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"),
+                kusd_asset: AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"),
+                n3x_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                vault_account: test::actor_account("vault"),
+                target_usdt_bps: 10_000,
+                target_usdc_bps: 0,
+                target_kusd_bps: 0,
+                mint_fee_bps: 100,
+                redeem_fee_bps: 100,
+            },
+        );
+        let minted = test::invoke_kotoage_as(
+            actor: "user",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: 1000, usdc_in: 0, kusd_in: 0 },
+        );
+        test::assert_eq(actual: minted, expected: 990);
+        test::assert_eq(actual: FeeReserveUsdt, expected: 10);
+    }
+
+    // Claiming to the vault would zero the reserve and leave the fee tokens
+    // in the vault with nothing left to claim them.
+    #[test(fixture = "hub_market")]
+    fn fees_cannot_be_claimed_to_the_vault() {
+        open_hub_with_one_deposit();
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "claim_fees",
+            arguments: { recipient: test::actor_account("vault") },
+            expected: N3xHubError::SelfTransfer,
+        );
+        test::assert_eq(actual: FeeReserveUsdt, expected: 10);
+        let claimed = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "claim_fees",
+            arguments: { recipient: test::actor_account("owner") },
+        );
+        test::assert_eq(actual: claimed, expected: 10);
+        test::assert_eq(actual: FeeReserveUsdt, expected: 0);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("owner"),
+                asset_definition: usdt_asset(),
+            ),
+            expected: 10,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("vault"),
+                asset_definition: usdt_asset(),
+            ),
+            expected: 990,
+        );
+    }
+
+    // A deposit by the vault account would mint n3x and grow the basket
+    // without any token arriving.
+    #[test(fixture = "hub_market")]
+    fn vault_account_cannot_mint() {
+        open_hub_with_one_deposit();
+        test::expect_reject_as(
+            actor: "vault",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: 100, usdc_in: 0, kusd_in: 0 },
+            expected: N3xHubError::SelfTransfer,
+        );
+        test::assert_eq(actual: TotalN3x, expected: 990);
+        test::assert_eq(actual: BasketUsdt, expected: 990);
+    }
+
+    // A redemption by the vault account would take its share out of the
+    // basket books while the tokens stayed in the vault.
+    #[test(fixture = "hub_market")]
+    fn vault_account_cannot_redeem() {
+        open_hub_with_one_deposit();
+        test::expect_reject_as(
+            actor: "vault",
+            kotoage: "burn_and_redeem",
+            arguments: { n3x_amount: 50 },
+            expected: N3xHubError::SelfTransfer,
+        );
+        test::assert_eq(actual: TotalN3x, expected: 990);
+        test::assert_eq(actual: BasketUsdt, expected: 990);
+    }
+
+    // Three separate stablecoins, the n3x asset, a vault with its own account,
+    // a first holder and a later trader. The hub is driven through its public
+    // entry points with real balances. The test host registers every asset
+    // with whole units only, so deposit fees round down to whole units.
+    fixture three_coin_hub {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("vault");
+        actor("holder");
+        actor("trader");
+        caller("owner");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:holder");
+        grant_permission("owner", "read_assets:trader");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("holder", "AssetOps");
+        grant_seiyaku_permission("trader", "AssetOps");
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000);
+        set_balance("holder", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 1000000);
+        set_balance("holder", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 1000000);
+        set_balance("trader", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000);
+        set_balance("trader", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 1000000);
+        set_balance("trader", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 1000000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+        grant_seiyaku_effect_permission("transfer_asset:5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn usdc_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+    }
+
+    fn kusd_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+    }
+
+    // Targets are the bootstrap defaults: 33.34% USDT, 33.33% USDC, 33.33% KUSD.
+    fn open_hub(int mint_fee_bps, int redeem_fee_bps) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                usdt_asset: usdt_asset(),
+                usdc_asset: usdc_asset(),
+                kusd_asset: kusd_asset(),
+                n3x_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                vault_account: test::actor_account("vault"),
+                target_usdt_bps: 3334,
+                target_usdc_bps: 3333,
+                target_kusd_bps: 3333,
+                mint_fee_bps: mint_fee_bps,
+                redeem_fee_bps: redeem_fee_bps,
+            },
+        );
+    }
+
+    fn set_tolerance(int tolerance_bps) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_target_tolerance_bps",
+            arguments: { tolerance_bps: tolerance_bps },
+        );
+    }
+
+    fn holder_deposits(quantity usdt_in, quantity usdc_in, quantity kusd_in) -> quantity {
+        return test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: usdt_in, usdc_in: usdc_in, kusd_in: kusd_in },
+        );
+    }
+
+    fn trader_deposits(quantity usdt_in, quantity usdc_in, quantity kusd_in) -> quantity {
+        return test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: usdt_in, usdc_in: usdc_in, kusd_in: kusd_in },
+        );
+    }
+
+    fn holder_is_refused(quantity usdt_in, quantity usdc_in, quantity kusd_in) {
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: usdt_in, usdc_in: usdc_in, kusd_in: kusd_in },
+            expected: N3xHubError::DepositOffTarget,
+        );
+    }
+
+    fn trader_is_refused(quantity usdt_in, quantity usdc_in, quantity kusd_in) {
+        test::expect_reject_as(
+            actor: "trader",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: usdt_in, usdc_in: usdc_in, kusd_in: kusd_in },
+            expected: N3xHubError::DepositOffTarget,
+        );
+    }
+
+    fn assert_basket(quantity usdt_units, quantity usdc_units, quantity kusd_units, quantity supply) {
+        test::assert_eq(actual: BasketUsdt, expected: usdt_units);
+        test::assert_eq(actual: BasketUsdc, expected: usdc_units);
+        test::assert_eq(actual: BasketKusd, expected: kusd_units);
+        test::assert_eq(actual: TotalN3x, expected: supply);
+    }
+
+    fn whole(quantity _ amount) -> int {
+        return decimal::to_int_exact(decimal::from_quantity(value: amount));
+    }
+
+    // The test's own measure of the basket, independent of the hub's helpers.
+    // The largest deviation from target in basis points is `gap / total`.
+    fn basket_total() -> int {
+        return whole(BasketUsdt) + whole(BasketUsdc) + whole(BasketKusd);
+    }
+
+    fn basket_gap() -> int {
+        let total = basket_total();
+        return math::max(
+            math::max(
+                math::abs(10_000 * whole(BasketUsdt) - 3334 * total),
+                math::abs(10_000 * whole(BasketUsdc) - 3333 * total),
+            ),
+            math::abs(10_000 * whole(BasketKusd) - 3333 * total),
+        );
+    }
+
+    fn assert_deviation_within(int bps) {
+        test::assert(basket_gap() <= bps * basket_total());
+    }
+
+    // Audit report, finding 7. Basket 1000/1000/1000, supply 3000, both fees
+    // 1%. KUSD has lost its peg and a trader deposits 3000 KUSD alone to mint
+    // at par. 1000/1000/1000 is 0.67 basis points from the 33.34/33.33/33.33
+    // targets, so the owner allows 1 basis point.
+    #[test(fixture = "three_coin_hub")]
+    fn single_coin_deposit_of_the_report_is_refused() {
+        open_hub(mint_fee_bps: 100, redeem_fee_bps: 100);
+        set_tolerance(1);
+        let first = holder_deposits(1010, 1010, 1010);
+        test::assert_eq(actual: first, expected: 3000);
+        assert_basket(1000, 1000, 1000, 3000);
+
+        trader_is_refused(0, 0, 3000);
+        test::expect_reject_as(
+            actor: "trader",
+            kotoage: "quote_mint",
+            arguments: { usdt_in: 0, usdc_in: 0, kusd_in: 3000 },
+            expected: N3xHubError::DepositOffTarget,
+        );
+        assert_basket(1000, 1000, 1000, 3000);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("trader"), asset_definition: kusd_asset()),
+            expected: 1000000,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("vault"), asset_definition: kusd_asset()),
+            expected: 1010,
+        );
+
+        // The same value in the basket's proportions is accepted.
+        let second = trader_deposits(1010, 1010, 1010);
+        test::assert_eq(actual: second, expected: 3000);
+        assert_basket(2000, 2000, 2000, 6000);
+
+        // Redemption is unchanged: half the supply takes half of each coin,
+        // less the 1% fee on each.
+        let redeemed = test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "burn_and_redeem",
+            arguments: { n3x_amount: 3000 },
+        );
+        test::assert_eq(actual: redeemed, expected: 2970);
+        assert_basket(1000, 1000, 1000, 3000);
+    }
+
+    // With the built-in tolerance of 0 the first deposit has to be exactly in
+    // the target proportions, and no later single-coin deposit is accepted
+    // into a basket that is on target. No fees, so net equals gross.
+    #[test(fixture = "three_coin_hub")]
+    fn default_tolerance_takes_only_target_proportions() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        let tolerance = test::invoke_kotoage_as(actor: "owner", kotoage: "target_tolerance_bps", arguments: {});
+        test::assert_eq(actual: tolerance, expected: 0);
+        // A quote of nothing still answers 0, as the bootstrap warm-up expects.
+        let empty_quote = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "quote_mint",
+            arguments: { usdt_in: 0, usdc_in: 0, kusd_in: 0 },
+        );
+        test::assert_eq(actual: empty_quote, expected: 0);
+
+        holder_is_refused(1000, 0, 0);
+        holder_is_refused(1000, 1000, 1000);
+        assert_basket(0, 0, 0, 0);
+
+        let first = holder_deposits(3334, 3333, 3333);
+        test::assert_eq(actual: first, expected: 10000);
+        assert_deviation_within(0);
+
+        trader_is_refused(0, 0, 10000);
+        trader_is_refused(0, 0, 1);
+        let second = trader_deposits(6668, 6666, 6666);
+        test::assert_eq(actual: second, expected: 20000);
+        assert_basket(10002, 9999, 9999, 30000);
+        assert_deviation_within(0);
+    }
+
+    // The same at the bootstrap fees of 1%: the rule looks at what reaches
+    // the basket after the deposit fee.
+    #[test(fixture = "three_coin_hub")]
+    fn default_tolerance_refuses_a_single_coin_deposit_after_fees() {
+        open_hub(mint_fee_bps: 100, redeem_fee_bps: 100);
+        let first = holder_deposits(333400, 333300, 333300);
+        test::assert_eq(actual: first, expected: 990000);
+        assert_basket(330066, 329967, 329967, 990000);
+
+        trader_is_refused(0, 0, 990000);
+        assert_basket(330066, 329967, 329967, 990000);
+
+        let second = trader_deposits(333400, 333300, 333300);
+        test::assert_eq(actual: second, expected: 990000);
+        assert_basket(660132, 659934, 659934, 1980000);
+        assert_deviation_within(0);
+    }
+
+    // Tolerance 100 basis points, no fees. Every accepted deposit leaves the
+    // largest deviation within the tolerance; the refused ones would have
+    // taken it outside. 455 KUSD is the largest single-coin deposit the band
+    // admits from 10000/10000/10000: it leaves KUSD 99.93 basis points over.
+    #[test(fixture = "three_coin_hub")]
+    fn accepted_deposits_never_leave_the_tolerance() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        set_tolerance(100);
+        holder_deposits(10000, 10000, 10000);
+        assert_deviation_within(1);
+
+        trader_is_refused(0, 0, 456);
+        trader_deposits(0, 0, 455);
+        assert_basket(10000, 10000, 10455, 30455);
+        assert_deviation_within(100);
+
+        trader_is_refused(0, 0, 1);
+        trader_deposits(300, 0, 0);
+        assert_deviation_within(100);
+
+        trader_is_refused(0, 900, 0);
+        trader_deposits(0, 500, 0);
+        assert_deviation_within(100);
+
+        trader_is_refused(5000, 0, 5000);
+        trader_deposits(3334, 3333, 3333);
+        assert_basket(13634, 13833, 13788, 41255);
+        assert_deviation_within(100);
+    }
+
+    // A basket outside the tolerance (here because the owner lowered it from
+    // 100 to 0 with KUSD 99.93 basis points over) takes only deposits that do
+    // not widen the largest deviation.
+    #[test(fixture = "three_coin_hub")]
+    fn off_target_basket_takes_only_deposits_that_do_not_widen_the_gap() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        set_tolerance(100);
+        holder_deposits(10000, 10000, 10000);
+        trader_deposits(0, 0, 455);
+        set_tolerance(0);
+        let gap_start = basket_gap();
+        let total_start = basket_total();
+
+        // More of the overweight coin widens the gap.
+        trader_is_refused(0, 0, 1);
+
+        // The basket's own proportions leave every weight where it was.
+        trader_deposits(2000, 2000, 2091);
+        test::assert(basket_gap() * total_start == gap_start * basket_total());
+
+        // The underweight coins narrow the gap.
+        trader_deposits(100, 100, 0);
+        test::assert(basket_gap() * total_start < gap_start * basket_total());
+        let gap_narrowed = basket_gap();
+        let total_narrowed = basket_total();
+
+        // Too much of them overshoots to the other side of the targets.
+        trader_is_refused(5000, 5000, 0);
+        assert_basket(12100, 12100, 12546, 36746);
+
+        trader_deposits(1, 0, 0);
+        test::assert(basket_gap() * total_narrowed < gap_narrowed * basket_total());
+    }
+
+    #[test(fixture = "three_coin_hub")]
+    fn tolerance_is_set_by_the_owner_only() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "set_target_tolerance_bps",
+            arguments: { tolerance_bps: 10_000 },
+            expected: N3xHubError::HubOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_target_tolerance_bps",
+            arguments: { tolerance_bps: -1 },
+            expected: N3xHubError::InvalidTargetTolerance,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_target_tolerance_bps",
+            arguments: { tolerance_bps: 10_001 },
+            expected: N3xHubError::InvalidTargetTolerance,
+        );
+        test::assert_eq(actual: TargetToleranceBps, expected: 0);
+        set_tolerance(25);
+        let tolerance = test::invoke_kotoage_as(actor: "holder", kotoage: "target_tolerance_bps", arguments: {});
+        test::assert_eq(actual: tolerance, expected: 25);
+    }
+
+    // Balances are seeded directly here: the test host has no asset with
+    // fractional units. The comparison is exact at 28 decimal places and for
+    // balances far above any real supply.
+    #[test(fixture = "three_coin_hub")]
+    fn weights_are_exact_at_the_finest_scale_and_for_large_balances() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        BasketUsdt = 0.3334;
+        BasketUsdc = 0.3333;
+        BasketKusd = 0.3333;
+        test::assert(deposit_on_target(0.0000000000000000000000003334, 0.0000000000000000000000003333, 0.0000000000000000000000003333));
+        test::assert(!deposit_on_target(0.0000000000000000000000000001, 0, 0));
+        test::assert(!deposit_on_target(0, 0, 0.0000000000000000000000000001));
+
+        BasketUsdt = 3334000000000000000000000000000000;
+        BasketUsdc = 3333000000000000000000000000000000;
+        BasketKusd = 3333000000000000000000000000000000;
+        test::assert(deposit_on_target(3334, 3333, 3333));
+        test::assert(!deposit_on_target(0.0000000000000000000000000001, 0, 0));
+
+        // The tolerance bound is exact to the last step. With a tolerance of
+        // 1 basis point and 6665 in the basket exactly on target, a USDT-only
+        // deposit of 1 lands exactly on the bound; 10^-28 more is outside it.
+        TargetToleranceBps = 1;
+        BasketUsdt = 2222.111;
+        BasketUsdc = 2221.4445;
+        BasketKusd = 2221.4445;
+        test::assert(deposit_on_target(1, 0, 0));
+        test::assert(!deposit_on_target(1.0000000000000000000000000001, 0, 0));
+    }
+
+    // The three coins as in three_coin_hub, with holder and trader each
+    // holding 10^51 of every coin: more than the hub's basket cap of 10^46.
+    fixture three_coin_hub_at_scale {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("vault");
+        actor("holder");
+        actor("trader");
+        caller("owner");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:holder");
+        grant_permission("owner", "read_assets:trader");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("holder", "AssetOps");
+        grant_seiyaku_permission("trader", "AssetOps");
+        register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000000000000000000000000000000000000000000000000);
+        set_balance("holder", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 1000000000000000000000000000000000000000000000000000);
+        set_balance("holder", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 1000000000000000000000000000000000000000000000000000);
+        set_balance("trader", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000000000000000000000000000000000000000000000000);
+        set_balance("trader", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 1000000000000000000000000000000000000000000000000000);
+        set_balance("trader", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 1000000000000000000000000000000000000000000000000000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+        grant_seiyaku_effect_permission("transfer_asset:5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn trader_is_refused_past_the_cap(quantity usdt_in, quantity usdc_in, quantity kusd_in) {
+        test::expect_reject_as(
+            actor: "trader",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: usdt_in, usdc_in: usdc_in, kusd_in: kusd_in },
+            expected: N3xHubError::BasketCapExceeded,
+        );
+    }
+
+    // The target rule cross-multiplies balances counted in steps of 10^-28.
+    // Without a cap, a basket of 5 * 10^49 the hub had accepted made the
+    // comparison for the next deposit exceed the 512-bit range, and the
+    // deposit failed with a numeric fault instead of the rule's answer. The
+    // hub now holds at most 10^46 in all, and the rule computes up to that
+    // cap: deposits that widen the gap are refused, one that narrows it is
+    // taken and fills the basket to the cap exactly, and anything past the
+    // cap is refused with BasketCapExceeded, including amounts at the top of
+    // the quantity range.
+    #[test(fixture = "three_coin_hub_at_scale")]
+    fn the_target_rule_computes_at_the_largest_basket_the_hub_accepts() {
+        open_hub(mint_fee_bps: 0, redeem_fee_bps: 0);
+        set_tolerance(10);
+        // 3340/3330/3330 is 6 basis points from target.
+        test::assert_eq(actual: holder_deposits(167e43, 1665e42, 1665e42), expected: 5e45);
+        set_tolerance(0);
+        // Deposits that widen the gap are refused, the largest one filling the
+        // room up to the cap in a single coin.
+        trader_is_refused(5e41, 0, 0);
+        trader_is_refused(5e45, 0, 0);
+        // A deposit that narrows the gap to 3 basis points is taken and brings
+        // the basket to the cap.
+        test::assert_eq(actual: trader_deposits(1667e42, 16665e41, 16665e41), expected: 5e45);
+        assert_basket(3337e42, 33315e41, 33315e41, 1e46);
+        assert_deviation_within(3);
+        test::assert_eq(actual: BasketUsdt + BasketUsdc + BasketKusd, expected: MAX_BASKET_TOTAL);
+
+        // Past the cap: the smallest further deposit, half the cap again in one
+        // coin, and the largest quantity there is.
+        trader_is_refused_past_the_cap(1, 0, 0);
+        trader_is_refused_past_the_cap(5e45, 0, 0);
+        trader_is_refused_past_the_cap(0, 0, 6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042047);
+        assert_basket(3337e42, 33315e41, 33315e41, 1e46);
+
+        // Redeeming half the supply makes room for the same deposit again.
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "holder",
+                kotoage: "burn_and_redeem",
+                arguments: { n3x_amount: 5e45 },
+            ),
+            expected: 5e45,
+        );
+        assert_basket(16685e41, 166575e40, 166575e40, 5e45);
+        test::assert_eq(actual: trader_deposits(1667e42, 16665e41, 16665e41), expected: 5e45);
+        assert_basket(33355e41, 333225e40, 333225e40, 1e46);
+    }
+}

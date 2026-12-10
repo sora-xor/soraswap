@@ -1,0 +1,1885 @@
+// TWAMM skip, rotation, removal and custody rules of the hook manager.
+//
+// The local host installs only the hook manager, so no slice can be routed
+// here. Ticks are driven through `native_twamm_tick` in the two ways that need
+// no router: a slice below the current minimum is skipped locally, and a tick
+// that reaches the router fails inside the nested call with a decode trap,
+// which rolls it back exactly as a router or pool rejection does on a network.
+// A routed slice is simulated where a test says so: the test moves the two
+// assets as the router would and calls the contract's own `record_twamm_fill`.
+module DlmmHookManagerTwammLiveness {
+    koto_test { target: "../../contracts/dlmm_hooks/hook_manager.ko" }
+
+    fixture hook_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
+        actor("guardian", AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"));
+        actor("alice");
+        actor("bob");
+        actor("carol");
+        actor("venue");
+        caller("owner");
+        grant_permission("owner", "read_assets:alice");
+        grant_permission("owner", "read_assets:bob");
+        grant_permission("owner", "read_assets:custody");
+        grant_permission("owner", "transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_permission("owner", "transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("bob", "AssetOps");
+        grant_seiyaku_permission("custody", "AssetOps");
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000);
+        set_balance("bob", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 10000);
+        set_balance("venue", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000);
+        set_balance("venue", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 10000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn base_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn quote_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn skip_streak(Name _ order_id) -> int {
+        return TwammOrderSkipStreak.get(order_id).unwrap_or(0);
+    }
+
+    fn occupied_slots() -> int {
+        var count = 0;
+        for offset in range(64) {
+            if TwammSlotOccupied.get(offset + 1).unwrap_or(0) == 1 {
+                count = count + 1;
+            }
+        }
+        return count;
+    }
+
+    // What custody owes for one order in base (side 1) or quote (side 0):
+    // its unrouted input if that is the asset, else its unclaimed proceeds.
+    fn owed(Name _ order_id, int _ side) -> quantity {
+        let quantity none = 0;
+        if TwammOrderInputIsBase.get(order_id).unwrap_or(0) == side {
+            return TwammOrderRemainingIn.get(order_id).unwrap_or(none);
+        }
+        return TwammOrderExecutedOut.get(order_id).unwrap_or(none)
+            - TwammOrderClaimedOut.get(order_id).unwrap_or(none);
+    }
+
+    // A live base order of 100 in slices of 10, due from slot 12, written
+    // straight into state: order names must be literals, and 64 real
+    // placements would add nothing to what the scan tests measure. The live
+    // count moves with the slot, as it does in the contract.
+    fn seed_order(Name _ order_id, int _ slot, AccountId _ owner) {
+        TwammActiveOrderCount = TwammActiveOrderCount + 1;
+        TwammSlotOccupied[slot] = 1;
+        TwammOrderBySlot[slot] = order_id;
+        TwammOrderSlot[order_id] = slot;
+        TwammOrderOwner[order_id] = owner;
+        TwammOrderInputIsBase[order_id] = 1;
+        TwammOrderTotalIn[order_id] = 100;
+        TwammOrderSliceIn[order_id] = 10;
+        TwammOrderMinTotalOut[order_id] = 1;
+        TwammOrderRemainingIn[order_id] = 100;
+        TwammOrderNextSlot[order_id] = 12;
+        TwammOrderIntervalSlots[order_id] = 1;
+        TwammOrderStatus[order_id] = 1;
+    }
+
+    #[test(fixture = "hook_market")]
+    fn limits_start_at_the_built_in_defaults_and_only_the_owner_sets_them() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        let defaults = test::invoke_kotoage_as(actor: "owner", kotoage: "twamm_limits", arguments: {});
+        test::assert_eq(actual: defaults, expected: (1, 1, 7200, 32));
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 2,
+                min_slice_quote: 3,
+                max_wait_slots: 100,
+                max_consecutive_skips: 4,
+            },
+            expected: DlmmHookManagerError::OwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 0,
+                min_slice_quote: 3,
+                max_wait_slots: 100,
+                max_consecutive_skips: 4,
+            },
+            expected: DlmmHookManagerError::InvalidLimit,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 2,
+                min_slice_quote: 3,
+                max_wait_slots: 1000001,
+                max_consecutive_skips: 4,
+            },
+            expected: DlmmHookManagerError::InvalidLimit,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 2,
+                min_slice_quote: 3,
+                max_wait_slots: 100,
+                max_consecutive_skips: 0,
+            },
+            expected: DlmmHookManagerError::InvalidLimit,
+        );
+        test::assert_eq(actual: TwammMaxWaitSlots, expected: 7200);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 2,
+                min_slice_quote: 3,
+                max_wait_slots: 100,
+                max_consecutive_skips: 4,
+            },
+        );
+        let updated = test::invoke_kotoage_as(actor: "owner", kotoage: "twamm_limits", arguments: {});
+        test::assert_eq(actual: updated, expected: (2, 3, 100, 4));
+    }
+
+    #[test(fixture = "hook_market")]
+    fn order_admission_enforces_the_limits() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 6,
+                min_slice_quote: 20,
+                max_wait_slots: 100,
+                max_consecutive_skips: 4,
+            },
+        );
+        // The slice itself is below the base minimum.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("small"),
+                total_in: 50,
+                slice_in: 5,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::SliceBelowMinimum,
+        );
+        // Two slices of 10 leave a final slice of 5.
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("tail"),
+                total_in: 25,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::SliceBelowMinimum,
+        );
+        // The quote side has its own minimum.
+        test::expect_reject_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("quote"),
+                total_in: 30,
+                slice_in: 10,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::SliceBelowMinimum,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("late"),
+                total_in: 20,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 111,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::InvalidStartSlot,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("slow"),
+                total_in: 20,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 101,
+            },
+            expected: DlmmHookManagerError::InvalidInterval,
+        );
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("unbacked"),
+                total_in: 20,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::CustodySelfTransfer,
+        );
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        // At the bounds: a final slice of 6, the latest start and the longest interval.
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("edge"),
+                total_in: 26,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 110,
+                interval_slots: 100,
+            },
+        );
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: base_asset(),
+            ),
+            expected: 26,
+        );
+    }
+
+    // Rules A, B and C through real entry points. Five live orders fall below
+    // a raised minimum: each tick skips two, never stops at one, and reaches
+    // every order within ceil(5 / 2) = 3 ticks.
+    #[test(fixture = "hook_market")]
+    fn skipped_orders_do_not_stop_the_tick_and_the_scan_rotates() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 2, enabled: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("a1"),
+                total_in: 10,
+                slice_in: 1,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("a2"),
+                total_in: 10,
+                slice_in: 1,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("a3"),
+                total_in: 10,
+                slice_in: 1,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("b1"),
+                total_in: 10,
+                slice_in: 1,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("b2"),
+                total_in: 10,
+                slice_in: 1,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 5,
+                min_slice_quote: 5,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 3);
+        test::assert_eq(actual: skip_streak(Name::parse("a1")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("a2")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("a3")), expected: 0);
+
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 5);
+        test::assert_eq(actual: skip_streak(Name::parse("a3")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("b1")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("b2")), expected: 0);
+
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("b2")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("a1")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("a2")), expected: 1);
+
+        test::assert_eq(actual: TwammLastTickSlot, expected: 14);
+        test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 5);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: base_asset(),
+            ),
+            expected: 30,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: quote_asset(),
+            ),
+            expected: 20,
+        );
+    }
+
+    // Rule A where the quote itself rejects. Two orders are attempted in one
+    // tick, which aborts. The next tick marks both; after that each is tried
+    // in a tick of its own, so one that keeps failing costs the other nothing.
+    #[test(fixture = "hook_market")]
+    fn orders_of_an_aborted_tick_are_marked_and_retried_alone() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("sell"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("buy"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+
+        // Both are attempted; the nested call fails and the tick rolls back.
+        test::set_block_height(height: 12);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::assert_eq(actual: skip_streak(Name::parse("sell")), expected: 0);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 11);
+
+        // The tick was due at 12 and did not commit: mark its batch.
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("sell") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("buy") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 3);
+
+        // `sell` alone.
+        test::set_block_height(height: 14);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("sell")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("buy")), expected: 1);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 2);
+
+        // `buy` alone.
+        test::set_block_height(height: 16);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 17);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("sell")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("buy")), expected: 2);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 3);
+
+        // Nothing moved and both orders are still live.
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 2);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: base_asset(),
+            ),
+            expected: 100,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: quote_asset(),
+            ),
+            expected: 100,
+        );
+    }
+
+    // A pause is not an aborted tick: the first tick after a resume attempts
+    // its orders instead of marking them.
+    #[test(fixture = "hook_market")]
+    fn a_resume_is_not_read_as_an_aborted_tick() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 3, max_orders_per_tick: 4, enabled: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("sell"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::set_block_height(height: 400);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 10);
+        test::set_block_height(height: 500);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 500);
+        // Not due until one cadence after the resume.
+        test::set_block_height(height: 502);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 500);
+        test::set_block_height(height: 503);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::assert_eq(actual: skip_streak(Name::parse("sell")), expected: 0);
+    }
+
+    // Rule C. Past the skip bound anyone removes the order; the escrow goes
+    // to its owner, not to the caller, and the slot is free again.
+    #[test(fixture = "hook_market")]
+    fn a_stale_order_is_removed_by_anyone_and_refunded_to_its_owner() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("stale"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 2,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("stale")), expected: 2);
+        test::expect_reject_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: Name::parse("stale") },
+            expected: DlmmHookManagerError::OrderNotStale,
+        );
+        test::expect_reject_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: Name::parse("absent") },
+            expected: DlmmHookManagerError::OrderMissing,
+        );
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("stale")), expected: 3);
+        let refund = test::invoke_kotoage_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: Name::parse("stale") },
+        );
+        test::assert_eq(actual: refund, expected: 100);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("alice"),
+                asset_definition: base_asset(),
+            ),
+            expected: 10000,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("custody"),
+                asset_definition: base_asset(),
+            ),
+            expected: 0,
+        );
+        test::assert_eq(actual: TwammOrderStatus.get(Name::parse("stale")).unwrap_or(0), expected: 5);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        test::assert_eq(actual: TwammSlotOccupied.get(1).unwrap_or(0), expected: 0);
+        test::expect_reject_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: Name::parse("stale") },
+            expected: DlmmHookManagerError::OrderNotActive,
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "cancel_twamm",
+            arguments: { order_id: Name::parse("stale") },
+            expected: DlmmHookManagerError::OrderNotActive,
+        );
+        // The next tick has nothing to do and the freed slot is reused.
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("fresh"),
+                total_in: 100,
+                slice_in: 50,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 20,
+                interval_slots: 1,
+            },
+        );
+        test::assert_eq(actual: TwammOrderSlot.get(Name::parse("fresh")).unwrap_or(0), expected: 1);
+    }
+
+    // Custody. After every step of place, routed slice, skip, cancel, remove
+    // and claim, the custody balance of each asset equals the unrouted input
+    // of the live orders plus the proceeds not yet paid out. The two routed
+    // slices are simulated: the test moves the assets as the router would and
+    // records the fill with the contract's own `record_twamm_fill`.
+    #[test(fixture = "hook_market")]
+    fn custody_equals_live_escrow_plus_unclaimed_proceeds() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        let sell = Name::parse("sell");
+        let buy = Name::parse("buy");
+        let slow = Name::parse("slow");
+        let custody = test::actor_account("custody");
+        let venue = test::actor_account("venue");
+
+        // Place three orders.
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: sell,
+                total_in: 100,
+                slice_in: 40,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: buy,
+                total_in: 60,
+                slice_in: 20,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: slow,
+                total_in: 30,
+                slice_in: 3,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: 130,
+        );
+
+        // A routed slice of `sell`: 40 base out, 36 quote in.
+        ledger::asset::transfer(source: custody, destination: venue, asset_definition: base_asset(), amount: 40);
+        ledger::asset::transfer(source: venue, destination: custody, asset_definition: quote_asset(), amount: 36);
+        record_twamm_fill(order_id: sell, amount_in: 40, amount_out: 36, current_slot: 12);
+        // A routed slice of `buy`: 20 quote out, 21 base in.
+        ledger::asset::transfer(source: custody, destination: venue, asset_definition: quote_asset(), amount: 20);
+        ledger::asset::transfer(source: venue, destination: custody, asset_definition: base_asset(), amount: 21);
+        record_twamm_fill(order_id: buy, amount_in: 20, amount_out: 21, current_slot: 12);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: 111,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: 76,
+        );
+
+        // Ticks that skip `slow` (below a raised base minimum of 5) until it is stale.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 5,
+                min_slice_quote: 100,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 1,
+            },
+        );
+        TwammOrderNextSlot[sell] = 1000;
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(slow), expected: 2);
+        test::assert_eq(actual: skip_streak(buy), expected: 1);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+
+        // Cancel `buy`: 40 quote back to bob, 21 base still owed to him.
+        let cancelled = test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "cancel_twamm",
+            arguments: { order_id: buy },
+        );
+        test::assert_eq(actual: cancelled, expected: 40);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+
+        // Remove `slow`: 30 base back to alice.
+        let removed = test::invoke_kotoage_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: slow },
+        );
+        test::assert_eq(actual: removed, expected: 30);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+
+        // Claim `buy`: 21 base to bob.
+        let claimed = test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "claim_twamm",
+            arguments: { order_id: buy },
+        );
+        test::assert_eq(actual: claimed, expected: 21);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: owed(sell, 1) + owed(buy, 1) + owed(slow, 1),
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: owed(sell, 0) + owed(buy, 0) + owed(slow, 0),
+        );
+
+        // Cancel and claim `sell`: custody holds nothing afterwards.
+        let refunded = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "cancel_twamm",
+            arguments: { order_id: sell },
+        );
+        test::assert_eq(actual: refunded, expected: 60);
+        let proceeds = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "claim_twamm",
+            arguments: { order_id: sell },
+        );
+        test::assert_eq(actual: proceeds, expected: 36);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: base_asset()),
+            expected: 0,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: custody, asset_definition: quote_asset()),
+            expected: 0,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("alice"),
+                asset_definition: base_asset(),
+            ),
+            expected: 9960,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("bob"),
+                asset_definition: quote_asset(),
+            ),
+            expected: 9980,
+        );
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+    }
+
+    // Rule C, last clause. A finished order frees its slot and ends its skip
+    // streak. The final slice is simulated with `record_twamm_fill`.
+    #[test(fixture = "hook_market")]
+    fn a_finished_order_frees_its_slot() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let once = Name::parse("once");
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: once,
+                total_in: 10,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 9,
+                start_slot: 12,
+                interval_slots: 4,
+            },
+        );
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        TwammOrderSkipStreak[once] = 7;
+        TwammOrderSuspect[once] = 1;
+        record_twamm_fill(order_id: once, amount_in: 10, amount_out: 9, current_slot: 12);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_state",
+                arguments: { order_id: once },
+            ),
+            expected: (1, 10, 0, 10, 9, 0, 16, 4, 3),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: once },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        test::assert_eq(actual: TwammSlotOccupied.get(1).unwrap_or(0), expected: 0);
+        test::expect_reject_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: once },
+            expected: DlmmHookManagerError::OrderNotStale,
+        );
+    }
+
+    // Capacity. One tick handles all 64 slots when the per-tick bound allows
+    // it, whether it skips them locally or marks them after an aborted tick.
+    // The 64 orders are seeded directly; no asset moves in this test.
+    #[test(fixture = "hook_market")]
+    fn one_tick_handles_all_64_orders() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 64, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        seed_order(Name::parse("o01"), 1, alice);
+        seed_order(Name::parse("o02"), 2, alice);
+        seed_order(Name::parse("o03"), 3, alice);
+        seed_order(Name::parse("o04"), 4, alice);
+        seed_order(Name::parse("o05"), 5, alice);
+        seed_order(Name::parse("o06"), 6, alice);
+        seed_order(Name::parse("o07"), 7, alice);
+        seed_order(Name::parse("o08"), 8, alice);
+        seed_order(Name::parse("o09"), 9, alice);
+        seed_order(Name::parse("o10"), 10, alice);
+        seed_order(Name::parse("o11"), 11, alice);
+        seed_order(Name::parse("o12"), 12, alice);
+        seed_order(Name::parse("o13"), 13, alice);
+        seed_order(Name::parse("o14"), 14, alice);
+        seed_order(Name::parse("o15"), 15, alice);
+        seed_order(Name::parse("o16"), 16, alice);
+        seed_order(Name::parse("o17"), 17, alice);
+        seed_order(Name::parse("o18"), 18, alice);
+        seed_order(Name::parse("o19"), 19, alice);
+        seed_order(Name::parse("o20"), 20, alice);
+        seed_order(Name::parse("o21"), 21, alice);
+        seed_order(Name::parse("o22"), 22, alice);
+        seed_order(Name::parse("o23"), 23, alice);
+        seed_order(Name::parse("o24"), 24, alice);
+        seed_order(Name::parse("o25"), 25, alice);
+        seed_order(Name::parse("o26"), 26, alice);
+        seed_order(Name::parse("o27"), 27, alice);
+        seed_order(Name::parse("o28"), 28, alice);
+        seed_order(Name::parse("o29"), 29, alice);
+        seed_order(Name::parse("o30"), 30, alice);
+        seed_order(Name::parse("o31"), 31, alice);
+        seed_order(Name::parse("o32"), 32, alice);
+        seed_order(Name::parse("o33"), 33, alice);
+        seed_order(Name::parse("o34"), 34, alice);
+        seed_order(Name::parse("o35"), 35, alice);
+        seed_order(Name::parse("o36"), 36, alice);
+        seed_order(Name::parse("o37"), 37, alice);
+        seed_order(Name::parse("o38"), 38, alice);
+        seed_order(Name::parse("o39"), 39, alice);
+        seed_order(Name::parse("o40"), 40, alice);
+        seed_order(Name::parse("o41"), 41, alice);
+        seed_order(Name::parse("o42"), 42, alice);
+        seed_order(Name::parse("o43"), 43, alice);
+        seed_order(Name::parse("o44"), 44, alice);
+        seed_order(Name::parse("o45"), 45, alice);
+        seed_order(Name::parse("o46"), 46, alice);
+        seed_order(Name::parse("o47"), 47, alice);
+        seed_order(Name::parse("o48"), 48, alice);
+        seed_order(Name::parse("o49"), 49, alice);
+        seed_order(Name::parse("o50"), 50, alice);
+        seed_order(Name::parse("o51"), 51, alice);
+        seed_order(Name::parse("o52"), 52, alice);
+        seed_order(Name::parse("o53"), 53, alice);
+        seed_order(Name::parse("o54"), 54, alice);
+        seed_order(Name::parse("o55"), 55, alice);
+        seed_order(Name::parse("o56"), 56, alice);
+        seed_order(Name::parse("o57"), 57, alice);
+        seed_order(Name::parse("o58"), 58, alice);
+        seed_order(Name::parse("o59"), 59, alice);
+        seed_order(Name::parse("o60"), 60, alice);
+        seed_order(Name::parse("o61"), 61, alice);
+        seed_order(Name::parse("o62"), 62, alice);
+        seed_order(Name::parse("o63"), 63, alice);
+        seed_order(Name::parse("o64"), 64, alice);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 64);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+
+        // All 64 slices are below the minimum: 64 local skips in one tick.
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 12);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 1);
+
+        // All 64 are routable again: the tick that attempts them aborts and
+        // the next one marks all 64.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 1,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        test::set_block_height(height: 13);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 2);
+        test::assert_eq(actual: TwammOrderSuspect.get(Name::parse("o01")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: TwammOrderSuspect.get(Name::parse("o64")).unwrap_or(0), expected: 1);
+
+        // From here each suspect takes a tick of its own.
+        test::set_block_height(height: 15);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 16);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 3);
+        test::assert_eq(actual: skip_streak(Name::parse("o02")), expected: 2);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 64);
+    }
+
+    // The live count equals the number of occupied slots after every path
+    // that touches a slot: placement, cancellation, a final slice, removal
+    // and a rejected placement. The final slice is simulated with
+    // `record_twamm_fill`.
+    #[test(fixture = "hook_market")]
+    fn the_live_count_matches_the_occupied_slots() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("a"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("b"),
+                total_in: 100,
+                slice_in: 10,
+                input_is_base: 0,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("c"),
+                total_in: 30,
+                slice_in: 10,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 12,
+                interval_slots: 1,
+            },
+        );
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 3);
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "cancel_twamm",
+            arguments: { order_id: Name::parse("b") },
+        );
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 2);
+        record_twamm_fill(order_id: Name::parse("c"), amount_in: 30, amount_out: 1, current_slot: 12);
+        test::assert_eq(actual: TwammOrderStatus.get(Name::parse("c")).unwrap_or(0), expected: 3);
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 1,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("a")), expected: 2);
+        test::invoke_kotoage_as(
+            actor: "carol",
+            kotoage: "remove_stale_twamm",
+            arguments: { order_id: Name::parse("a") },
+        );
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("d"),
+                total_in: 100,
+                slice_in: 50,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 20,
+                interval_slots: 1,
+            },
+        );
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "schedule_twamm",
+            arguments: {
+                order_id: Name::parse("e"),
+                total_in: 100,
+                slice_in: 50,
+                input_is_base: 1,
+                min_total_out: 1,
+                start_slot: 7214,
+                interval_slots: 1,
+            },
+            expected: DlmmHookManagerError::InvalidStartSlot,
+        );
+        test::assert_eq(actual: occupied_slots(), expected: TwammActiveOrderCount);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        test::assert_eq(actual: TwammOrderSlot.get(Name::parse("d")).unwrap_or(0), expected: 1);
+    }
+
+    // Scan, empty book. The tick commits, keeps its clock and leaves the
+    // cursor alone, so an order that appears later is attempted on time.
+    #[test(fixture = "hook_market")]
+    fn an_empty_book_tick_commits_and_keeps_the_cursor() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        TwammNextSlotCursor = 17;
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 11);
+        test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 17);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 0);
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: TwammLastTickSlot, expected: 12);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 17);
+        // Due at the next tick and routable: attempted, not marked as late.
+        seed_order(Name::parse("late"), 40, alice);
+        test::set_block_height(height: 13);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("late") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 17);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 12);
+    }
+
+    // Scan, one live order in slot 64. It is handled wherever the cursor
+    // starts, and the cursor wraps to slot 1 after it.
+    #[test(fixture = "hook_market")]
+    fn one_order_in_the_last_slot_is_handled_from_any_cursor() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        seed_order(Name::parse("last"), 64, alice);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 1);
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("last")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("last")), expected: 1);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 12);
+        test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
+        TwammNextSlotCursor = 30;
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("last")), expected: 2);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        TwammNextSlotCursor = 64;
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("last")), expected: 3);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        // Not due: passed over, and the cursor stays where it was.
+        TwammOrderNextSlot[Name::parse("last")] = 100000;
+        TwammNextSlotCursor = 30;
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("last")), expected: 3);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 30);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 15);
+    }
+
+    // Scan, sparse book: live orders in slots 3, 9, 20, 41 and 64, of which
+    // 9 and 41 are not yet due. Two per tick, starting at slot 10.
+    #[test(fixture = "hook_market")]
+    fn a_sparse_book_is_scanned_past_orders_not_yet_due() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 2, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        seed_order(Name::parse("s03"), 3, alice);
+        seed_order(Name::parse("s09"), 9, alice);
+        seed_order(Name::parse("s20"), 20, alice);
+        seed_order(Name::parse("s41"), 41, alice);
+        seed_order(Name::parse("s64"), 64, alice);
+        TwammOrderNextSlot[Name::parse("s09")] = 100000;
+        TwammOrderNextSlot[Name::parse("s41")] = 100000;
+        TwammNextSlotCursor = 10;
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 5);
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("s20")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 10);
+        // 20 and 64; 41 is passed over.
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("s20")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("s64")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("s03")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        // 3 and 20; 9 is passed over.
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("s03")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("s20")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("s64")), expected: 1);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 21);
+        // 64 and, after the wrap, 3.
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("s64")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("s03")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("s20")), expected: 2);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 4);
+        // With room for four, one tick handles all three due orders and the
+        // cursor stops after the last one it handled.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 4, enabled: 1 },
+        );
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("s20")), expected: 3);
+        test::assert_eq(actual: skip_streak(Name::parse("s64")), expected: 3);
+        test::assert_eq(actual: skip_streak(Name::parse("s03")), expected: 3);
+        test::assert_eq(actual: skip_streak(Name::parse("s09")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("s41")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 4);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 5);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 15);
+        test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
+    }
+
+    // Scan, sparse book, routable orders. A late tick marks exactly the due
+    // orders an on-time tick would have attempted, and a suspect is handled
+    // alone.
+    #[test(fixture = "hook_market")]
+    fn a_late_tick_marks_the_same_orders_in_a_sparse_book() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 2, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        seed_order(Name::parse("s03"), 3, alice);
+        seed_order(Name::parse("s09"), 9, alice);
+        seed_order(Name::parse("s20"), 20, alice);
+        seed_order(Name::parse("s41"), 41, alice);
+        seed_order(Name::parse("s64"), 64, alice);
+        TwammOrderNextSlot[Name::parse("s09")] = 100000;
+        TwammOrderNextSlot[Name::parse("s41")] = 100000;
+        TwammNextSlotCursor = 10;
+        // The tick due at 11 does not run. At 12 the due orders from slot 10 are 20 and 64.
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s20") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s64") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s03") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s09") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s41") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        // On time: 3 is attempted and the tick rolls back.
+        test::set_block_height(height: 13);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s03") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
+        // Late: 3 is marked; 20 is a suspect and waits for a tick of its own.
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s03") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s20") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 4);
+        // On time: 20 alone, rolled back. Late: 20 alone is counted again.
+        test::set_block_height(height: 15);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "native_twamm_tick",
+            arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 16);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s20") },
+            ),
+            expected: (2, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s64") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s03") },
+            ),
+            expected: (1, 1),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s09") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "owner",
+                kotoage: "twamm_order_skips",
+                arguments: { order_id: Name::parse("s41") },
+            ),
+            expected: (0, 0),
+        );
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 21);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 5);
+    }
+
+    // Scan, full book: 64 live orders, every third slot (3, 6, ... 63) not
+    // yet due. Five per tick, starting at slot 60.
+    #[test(fixture = "hook_market")]
+    fn a_full_book_is_scanned_past_orders_not_yet_due() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 5, enabled: 1 },
+        );
+        let alice = test::actor_account("alice");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_twamm_limits",
+            arguments: {
+                min_slice_base: 50,
+                min_slice_quote: 1,
+                max_wait_slots: 7200,
+                max_consecutive_skips: 32,
+            },
+        );
+        seed_order(Name::parse("o01"), 1, alice);
+        seed_order(Name::parse("o02"), 2, alice);
+        seed_order(Name::parse("o03"), 3, alice);
+        seed_order(Name::parse("o04"), 4, alice);
+        seed_order(Name::parse("o05"), 5, alice);
+        seed_order(Name::parse("o06"), 6, alice);
+        seed_order(Name::parse("o07"), 7, alice);
+        seed_order(Name::parse("o08"), 8, alice);
+        seed_order(Name::parse("o09"), 9, alice);
+        seed_order(Name::parse("o10"), 10, alice);
+        seed_order(Name::parse("o11"), 11, alice);
+        seed_order(Name::parse("o12"), 12, alice);
+        seed_order(Name::parse("o13"), 13, alice);
+        seed_order(Name::parse("o14"), 14, alice);
+        seed_order(Name::parse("o15"), 15, alice);
+        seed_order(Name::parse("o16"), 16, alice);
+        seed_order(Name::parse("o17"), 17, alice);
+        seed_order(Name::parse("o18"), 18, alice);
+        seed_order(Name::parse("o19"), 19, alice);
+        seed_order(Name::parse("o20"), 20, alice);
+        seed_order(Name::parse("o21"), 21, alice);
+        seed_order(Name::parse("o22"), 22, alice);
+        seed_order(Name::parse("o23"), 23, alice);
+        seed_order(Name::parse("o24"), 24, alice);
+        seed_order(Name::parse("o25"), 25, alice);
+        seed_order(Name::parse("o26"), 26, alice);
+        seed_order(Name::parse("o27"), 27, alice);
+        seed_order(Name::parse("o28"), 28, alice);
+        seed_order(Name::parse("o29"), 29, alice);
+        seed_order(Name::parse("o30"), 30, alice);
+        seed_order(Name::parse("o31"), 31, alice);
+        seed_order(Name::parse("o32"), 32, alice);
+        seed_order(Name::parse("o33"), 33, alice);
+        seed_order(Name::parse("o34"), 34, alice);
+        seed_order(Name::parse("o35"), 35, alice);
+        seed_order(Name::parse("o36"), 36, alice);
+        seed_order(Name::parse("o37"), 37, alice);
+        seed_order(Name::parse("o38"), 38, alice);
+        seed_order(Name::parse("o39"), 39, alice);
+        seed_order(Name::parse("o40"), 40, alice);
+        seed_order(Name::parse("o41"), 41, alice);
+        seed_order(Name::parse("o42"), 42, alice);
+        seed_order(Name::parse("o43"), 43, alice);
+        seed_order(Name::parse("o44"), 44, alice);
+        seed_order(Name::parse("o45"), 45, alice);
+        seed_order(Name::parse("o46"), 46, alice);
+        seed_order(Name::parse("o47"), 47, alice);
+        seed_order(Name::parse("o48"), 48, alice);
+        seed_order(Name::parse("o49"), 49, alice);
+        seed_order(Name::parse("o50"), 50, alice);
+        seed_order(Name::parse("o51"), 51, alice);
+        seed_order(Name::parse("o52"), 52, alice);
+        seed_order(Name::parse("o53"), 53, alice);
+        seed_order(Name::parse("o54"), 54, alice);
+        seed_order(Name::parse("o55"), 55, alice);
+        seed_order(Name::parse("o56"), 56, alice);
+        seed_order(Name::parse("o57"), 57, alice);
+        seed_order(Name::parse("o58"), 58, alice);
+        seed_order(Name::parse("o59"), 59, alice);
+        seed_order(Name::parse("o60"), 60, alice);
+        seed_order(Name::parse("o61"), 61, alice);
+        seed_order(Name::parse("o62"), 62, alice);
+        seed_order(Name::parse("o63"), 63, alice);
+        seed_order(Name::parse("o64"), 64, alice);
+        TwammOrderNextSlot[Name::parse("o03")] = 100000;
+        TwammOrderNextSlot[Name::parse("o06")] = 100000;
+        TwammOrderNextSlot[Name::parse("o09")] = 100000;
+        TwammOrderNextSlot[Name::parse("o12")] = 100000;
+        TwammOrderNextSlot[Name::parse("o15")] = 100000;
+        TwammOrderNextSlot[Name::parse("o18")] = 100000;
+        TwammOrderNextSlot[Name::parse("o21")] = 100000;
+        TwammOrderNextSlot[Name::parse("o24")] = 100000;
+        TwammOrderNextSlot[Name::parse("o27")] = 100000;
+        TwammOrderNextSlot[Name::parse("o30")] = 100000;
+        TwammOrderNextSlot[Name::parse("o33")] = 100000;
+        TwammOrderNextSlot[Name::parse("o36")] = 100000;
+        TwammOrderNextSlot[Name::parse("o39")] = 100000;
+        TwammOrderNextSlot[Name::parse("o42")] = 100000;
+        TwammOrderNextSlot[Name::parse("o45")] = 100000;
+        TwammOrderNextSlot[Name::parse("o48")] = 100000;
+        TwammOrderNextSlot[Name::parse("o51")] = 100000;
+        TwammOrderNextSlot[Name::parse("o54")] = 100000;
+        TwammOrderNextSlot[Name::parse("o57")] = 100000;
+        TwammOrderNextSlot[Name::parse("o60")] = 100000;
+        TwammOrderNextSlot[Name::parse("o63")] = 100000;
+        TwammNextSlotCursor = 60;
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 64);
+        test::set_block_height(height: 11);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("o61")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 60);
+        // 61, 62, 64, 1, 2.
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("o61")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o62")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o02")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o60")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o63")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o03")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o04")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 3);
+        // 4, 5, 7, 8, 10.
+        test::set_block_height(height: 13);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("o04")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o05")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o07")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o08")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o10")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o06")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o09")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o11")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 1);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 11);
+        // With room for 64, one tick handles all 43 due orders: 11 onwards,
+        // round to 10, where the cursor stops.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 64, enabled: 1 },
+        );
+        test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(Name::parse("o11")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o13")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o59")), expected: 1);
+        test::assert_eq(actual: skip_streak(Name::parse("o61")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o04")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o10")), expected: 2);
+        test::assert_eq(actual: skip_streak(Name::parse("o12")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o60")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o63")), expected: 0);
+        test::assert_eq(actual: skip_streak(Name::parse("o09")), expected: 0);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 11);
+        test::assert_eq(actual: TwammActiveOrderCount, expected: 64);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 14);
+        test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
+    }
+}

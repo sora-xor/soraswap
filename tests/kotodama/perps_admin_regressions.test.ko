@@ -28,7 +28,7 @@ module PerpsAdminRegressions {
         PerpsMarketOpenInterestCap[1] = 100_000;
         PerpsMarketMaxLeverageBps[1] = 50_000;
         PerpsMarketMaintenanceMarginBps[1] = 500;
-        PerpsMarketLiquidationFeeBps[1] = 1_000;
+        PerpsMarketLiquidationFeeBps[1] = 500;
         PerpsMarketFundingBps[1] = 100;
         PerpsMarketFundingIntervalSlots[1] = 4;
         PerpsMarketOracleStaleSlots[1] = 4;
@@ -55,6 +55,7 @@ module PerpsAdminRegressions {
             },
         );
         seed_perps_market(owner);
+        test::set_block_height(height: 100);
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "update_market",
@@ -62,7 +63,67 @@ module PerpsAdminRegressions {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 600,
-                liquidation_fee_bps: 900,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 90000,
+                funding_bps: 50,
+                funding_interval_slots: 5,
+                oracle_stale_slots: 5,
+                backlog_limit: 5,
+                utilisation_clamp_bps: 8500,
+                liquidation_stress_limit: 3,
+                guard_flags: 0,
+                active: 1,
+            },
+        );
+        // The settings that only gate new risk are replaced at once.
+        test::assert(
+            PerpsMarketOracleStaleSlots.get(key: 1).unwrap_or(default: 0) == 5,
+            message: "updated stale slots",
+        );
+        test::assert(
+            PerpsMarketOpenInterestCap.get(key: 1).unwrap_or(default: 0) == 90_000,
+            message: "updated open-interest cap",
+        );
+        test::assert(
+            PerpsMarketActive.get(key: 1).unwrap_or(default: 0) == 1,
+            message: "updated active flag",
+        );
+        // A lower leverage cap and a higher maintenance margin tighten the terms of open
+        // positions: the request waits for the change delay of 7_200 slots as a whole.
+        test::assert(
+            PerpsMarketMaxLeverageBps.get(key: 1).unwrap_or(default: 0) == 50_000,
+            message: "leverage cap unchanged before activation",
+        );
+        test::assert(
+            PerpsMarketMaintenanceMarginBps.get(key: 1).unwrap_or(default: 0) == 500,
+            message: "maintenance unchanged before activation",
+        );
+        test::assert(
+            PerpsMarketFundingBps.get(key: 1).unwrap_or(default: 0) == 100,
+            message: "funding rate unchanged before activation",
+        );
+        test::assert(
+            PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0) == 7_300,
+            message: "activation slot",
+        );
+        test::assert(
+            PerpsMarketPendingMaxLeverageBps.get(key: 1).unwrap_or(default: 0) == 40_000,
+            message: "pending leverage cap",
+        );
+        test::assert(
+            PerpsMarketPendingMaintenanceMarginBps.get(key: 1).unwrap_or(default: 0) == 600,
+            message: "pending maintenance",
+        );
+        // The first call at the activation slot puts the pending terms into force.
+        test::set_block_height(height: 7_300);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 40000,
+                maintenance_margin_bps: 600,
+                liquidation_fee_bps: 500,
                 open_interest_cap: 90000,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -83,12 +144,12 @@ module PerpsAdminRegressions {
             message: "updated maintenance",
         );
         test::assert(
-            PerpsMarketOracleStaleSlots.get(key: 1).unwrap_or(default: 0) == 5,
-            message: "updated stale slots",
+            PerpsMarketFundingBps.get(key: 1).unwrap_or(default: 0) == 50,
+            message: "updated funding rate",
         );
         test::assert(
-            PerpsMarketActive.get(key: 1).unwrap_or(default: 0) == 1,
-            message: "updated active flag",
+            PerpsMarketPendingActivationSlot.get(key: 1).unwrap_or(default: 0) == 0,
+            message: "nothing pending",
         );
     }
 
@@ -109,14 +170,15 @@ module PerpsAdminRegressions {
             },
         );
         seed_perps_market(owner);
-        test::expect_any_reject_as(
+        // The liquidation fee is at most the maintenance margin.
+        test::expect_reject_as(
             actor: "owner",
             kotoage: "update_market",
             arguments: {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 600,
-                liquidation_fee_bps: 10001,
+                liquidation_fee_bps: 601,
                 open_interest_cap: 90000,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -127,15 +189,16 @@ module PerpsAdminRegressions {
                 guard_flags: 0,
                 active: 1,
             },
+            expected: PerpsEngineError::InvalidLiquidationFee,
         );
-        test::expect_any_reject_as(
+        test::expect_reject_as(
             actor: "owner",
             kotoage: "update_market",
             arguments: {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 0,
-                liquidation_fee_bps: 900,
+                liquidation_fee_bps: 500,
                 open_interest_cap: 90000,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -146,15 +209,37 @@ module PerpsAdminRegressions {
                 guard_flags: 0,
                 active: 1,
             },
+            expected: PerpsEngineError::InvalidMaintenanceMargin,
         );
-        test::expect_any_reject_as(
+        // A 4x leverage cap implies an initial margin of 25%: maintenance stays below it.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 40000,
+                maintenance_margin_bps: 2500,
+                liquidation_fee_bps: 0,
+                open_interest_cap: 90000,
+                funding_bps: 50,
+                funding_interval_slots: 5,
+                oracle_stale_slots: 5,
+                backlog_limit: 5,
+                utilisation_clamp_bps: 8500,
+                liquidation_stress_limit: 3,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidMaintenanceMargin,
+        );
+        test::expect_reject_as(
             actor: "owner",
             kotoage: "update_market",
             arguments: {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 600,
-                liquidation_fee_bps: 900,
+                liquidation_fee_bps: 500,
                 open_interest_cap: 0,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -165,15 +250,36 @@ module PerpsAdminRegressions {
                 guard_flags: 0,
                 active: 1,
             },
+            expected: PerpsEngineError::InvalidOpenInterestCap,
         );
-        test::expect_any_reject_as(
+        test::expect_reject_as(
             actor: "owner",
             kotoage: "update_market",
             arguments: {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 600,
-                liquidation_fee_bps: 900,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 90000,
+                funding_bps: 10001,
+                funding_interval_slots: 5,
+                oracle_stale_slots: 5,
+                backlog_limit: 5,
+                utilisation_clamp_bps: 8500,
+                liquidation_stress_limit: 3,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidFundingRate,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 40000,
+                maintenance_margin_bps: 600,
+                liquidation_fee_bps: 500,
                 open_interest_cap: 90000,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -184,15 +290,16 @@ module PerpsAdminRegressions {
                 guard_flags: 0,
                 active: 1,
             },
+            expected: PerpsEngineError::InvalidUtilisationClamp,
         );
-        test::expect_any_reject_as(
+        test::expect_reject_as(
             actor: "owner",
             kotoage: "update_market",
             arguments: {
                 market_id: 1,
                 max_leverage_bps: 40000,
                 maintenance_margin_bps: 600,
-                liquidation_fee_bps: 900,
+                liquidation_fee_bps: 500,
                 open_interest_cap: 90000,
                 funding_bps: 50,
                 funding_interval_slots: 5,
@@ -203,6 +310,7 @@ module PerpsAdminRegressions {
                 guard_flags: 0,
                 active: 2,
             },
+            expected: PerpsEngineError::InvalidMarketActiveFlag,
         );
     }
 }

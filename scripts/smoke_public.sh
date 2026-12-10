@@ -154,11 +154,13 @@ soraswap_launch_margin_account_key="${SORASWAP_LAUNCH_MARGIN_ACCOUNT_KEY:-bootst
 soraswap_launch_rwa_market_id="${SORASWAP_LAUNCH_RWA_MARKET_ID:-tbill_2026}"
 soraswap_launch_dlmm_hook_id="${SORASWAP_LAUNCH_DLMM_HOOK_ID:-dynamic_fee}"
 
+# quote_mint applies the deposit target check (DepositOffTarget): equal coins sit
+# inside the bootstrap tolerance of the 3334/3333/3333 targets.
 n3x_quote_view_json="$(submit_contract_view "$config" "$n3x_hub_contract" quote_mint "$SORASWAP_SMOKE_GAS_LIMIT" "$(
   jq -cn \
-    --arg usdt_in 1 \
-    --arg usdc_in 2 \
-    --arg kusd_in 3 \
+    --arg usdt_in 300 \
+    --arg usdc_in 300 \
+    --arg kusd_in 300 \
     '{
       usdt_in: $usdt_in,
       usdc_in: $usdc_in,
@@ -168,6 +170,7 @@ n3x_quote_view_json="$(submit_contract_view "$config" "$n3x_hub_contract" quote_
 
 router_quote_view_json="$(submit_contract_view "$config" "$dlmm_router_contract" quote_bin "$SORASWAP_SMOKE_GAS_LIMIT" "$(
   jq -cn \
+    --arg bin_liquidity_cap "$pool_bin_liquidity_cap" \
     --arg reserve_base 1000 \
     --arg reserve_quote 1000 \
     --arg amount_in "$router_bin_quote_in" \
@@ -187,7 +190,8 @@ router_quote_view_json="$(submit_contract_view "$config" "$dlmm_router_contract"
       bin_step: $bin_step,
       input_is_base: $input_is_base,
       min_reserve_base: $min_reserve_base,
-      min_reserve_quote: $min_reserve_quote
+      min_reserve_quote: $min_reserve_quote,
+      bin_liquidity_cap: $bin_liquidity_cap
     }'
 )")"
 
@@ -281,13 +285,16 @@ decoded_state_ints="$(jq -c '. + $add' \
 
 if [[ "$assert_bootstrap_state" == "1" ]]; then
   expected_active_bin="${SORASWAP_POOL_ACTIVE_BIN:-0}"
-  expected_seed_base=$(( ${SORASWAP_POOL_SEED_BASE:-1000} + pool_position_base ))
-  expected_seed_quote=$(( ${SORASWAP_POOL_SEED_QUOTE:-1000} + pool_position_quote ))
   seed_shares="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" seed \
+    --fee "$pool_fee_pips" --base-scale "$(soraswap_asset_scale_for_definition "$config" "$xor_id")" \
+    --quote-scale "$(soraswap_asset_scale_for_definition "$config" "$usdt_id")" \
+    --cap "$pool_bin_liquidity_cap" --min-shares "${SORASWAP_POOL_POSITION_MIN_SHARES_OUT:-1}" \
     --active "$expected_active_bin" --step "$pool_bin_step" \
     --initial "${SORASWAP_POOL_SEED_BASE:-1000}" "${SORASWAP_POOL_SEED_QUOTE:-1000}" \
-    --position "$pool_position_base" "$pool_position_quote" --next 0 0 --far 0 0)"
-  expected_active_share_supply="${seed_shares%% *}"
+    --position "$pool_position_base" "$pool_position_quote" \
+    --next "${SORASWAP_POOL_SEED_NEXT_BASE:-0}" "${SORASWAP_POOL_SEED_NEXT_QUOTE:-1000}" \
+    --far "${SORASWAP_POOL_SEED_FAR_BASE:-1000}" "${SORASWAP_POOL_SEED_FAR_QUOTE:-0}")"
+  read -r expected_active_share_supply _ _ _ expected_seed_base expected_seed_quote _ <<<"$seed_shares"
 
   if ! jq -e \
     --argjson expected_fee_pips "$pool_fee_pips" \

@@ -1,0 +1,469 @@
+module OperatorsRegistryDefectRegressions {
+    koto_test { target: "../../contracts/operators/registry.ko" }
+
+    // Accounts are spelled out because exact transfer permissions name the
+    // source bucket as `asset#account`.
+    fixture registry_actors {
+        actor("admin", AccountId::parse("sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5"));
+        actor("operator", AccountId::parse("sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL"));
+        actor("vault", AccountId::parse("sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR"));
+        actor("stranger", AccountId::parse("sorauﾛ1PJｲﾋﾇﾅSHﾚﾓｸkﾛaKUMｹLLｹﾓ9WﾐKxｼdAｺｸjAhﾎｴｼnT2THVL"));
+        actor("treasury", AccountId::parse("sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN"));
+        caller("admin");
+        grant_seiyaku_permission("admin", "Admin");
+        grant_seiyaku_permission("operator", "AssetOps");
+        grant_seiyaku_permission("operator", "Entry");
+        grant_seiyaku_permission("stranger", "AssetOps");
+        grant_seiyaku_permission("treasury", "AssetOps");
+        grant_permission(
+            "admin",
+            "read_assets:sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL",
+        );
+        grant_permission(
+            "admin",
+            "read_assets:sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR",
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN\"}",
+            ),
+        );
+        set_balance("operator", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 0);
+        set_balance("treasury", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 500);
+    }
+
+    fn bond_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn solver() -> Name {
+        return Name::parse("solver");
+    }
+
+    fn held(AccountId account) -> quantity {
+        return ledger::asset::balance(account: account, asset_definition: bond_asset());
+    }
+
+    // Registers `solver` with a minimum bond of 100 and custody in `vault`.
+    fn register_solver() {
+        test::invoke_kotoage_as(
+            actor: "admin",
+            kotoage: "register_operator",
+            arguments: {
+                service: solver(),
+                operator_owner: test::actor_account("operator"),
+                bond_asset: bond_asset(),
+                bond_vault: test::actor_account("vault"),
+                fee_asset: bond_asset(),
+                fee_vault: test::actor_account("vault"),
+                min_bond: 100,
+            },
+        );
+    }
+
+    fn bond_solver(quantity amount) {
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "bond",
+            arguments: {
+                service: solver(),
+                amount: amount,
+            },
+        );
+    }
+
+    fn bonded() -> quantity {
+        return OperatorBonded.get(key: solver()).unwrap_or(default: 0);
+    }
+
+    fn pending() -> quantity {
+        return OperatorUnbonding.get(key: solver()).unwrap_or(default: 0);
+    }
+
+    // Audit finding 16: a bond could never leave the registry.
+    #[test(fixture = "registry_actors")]
+    fn unbond_request_stops_counting_at_once_and_pays_after_the_delay() {
+        register_solver();
+        bond_solver(amount: 150);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 150);
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 50,
+            },
+        );
+        test::assert_eq(actual: bonded(), expected: 100);
+        test::assert_eq(actual: pending(), expected: 50);
+        test::assert_eq(
+            actual: OperatorUnbondReleaseSlot.get(key: solver()).unwrap_or(default: 0),
+            expected: 10 + DEFAULT_UNBOND_DELAY_SLOTS,
+        );
+        test::assert_eq(
+            actual: OperatorJailed.get(key: solver()).unwrap_or(default: 1),
+            expected: 0,
+        );
+        // Nothing has moved yet: bonded plus pending is what the vault holds.
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 150);
+        test::assert_eq(actual: held(account: test::actor_account("operator")), expected: 850);
+
+        test::set_block_height(height: 10 + DEFAULT_UNBOND_DELAY_SLOTS - 1);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+            expected: OperatorError::UnbondNotReleased,
+        );
+        test::set_block_height(height: 10 + DEFAULT_UNBOND_DELAY_SLOTS);
+        let paid = test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+        );
+        test::assert_eq(actual: paid, expected: 50);
+        test::assert_eq(actual: bonded(), expected: 100);
+        test::assert_eq(actual: pending(), expected: 0);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 100);
+        test::assert_eq(actual: held(account: test::actor_account("operator")), expected: 900);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+            expected: OperatorError::NoUnbondPending,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage(kotoage: "unbond_state", arguments: { service: solver() }),
+            expected: (0, 10 + DEFAULT_UNBOND_DELAY_SLOTS, DEFAULT_UNBOND_DELAY_SLOTS),
+        );
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn unbonding_below_the_minimum_jails_the_service() {
+        register_solver();
+        bond_solver(amount: 100);
+        test::set_block_height(height: 5);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "heartbeat",
+            arguments: {
+                service: solver(),
+                slot: 5,
+                health_bps: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 1,
+            },
+        );
+        test::assert_eq(actual: bonded(), expected: 99);
+        test::assert_eq(
+            actual: OperatorJailed.get(key: solver()).unwrap_or(default: 0),
+            expected: 1,
+        );
+        test::set_block_height(height: 6);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "heartbeat",
+            arguments: {
+                service: solver(),
+                slot: 6,
+                health_bps: 10000,
+            },
+            expected: OperatorError::BondBelowMinimum,
+        );
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "claim_fees",
+            arguments: { service: solver() },
+            expected: OperatorError::OperatorJailed,
+        );
+        // Bonding back to the minimum restores eligibility; the pending amount stays pending.
+        bond_solver(amount: 1);
+        test::assert_eq(
+            actual: OperatorJailed.get(key: solver()).unwrap_or(default: 1),
+            expected: 0,
+        );
+        test::assert_eq(actual: pending(), expected: 1);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 101);
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn unbond_is_bounded_by_the_bond_and_a_full_exit_empties_custody() {
+        register_solver();
+        bond_solver(amount: 120);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 121,
+            },
+            expected: OperatorError::InsufficientBond,
+        );
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 0,
+            },
+            expected: OperatorError::InvalidBond,
+        );
+        test::assert_eq(actual: bonded(), expected: 120);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 120,
+            },
+        );
+        test::assert_eq(actual: bonded(), expected: 0);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 1,
+            },
+            expected: OperatorError::InsufficientBond,
+        );
+        test::advance_blocks(count: DEFAULT_UNBOND_DELAY_SLOTS);
+        let paid = test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+        );
+        test::assert_eq(actual: paid, expected: 120);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 0);
+        test::assert_eq(actual: held(account: test::actor_account("operator")), expected: 1000);
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn a_second_request_joins_the_pending_amount_and_restarts_the_delay() {
+        register_solver();
+        bond_solver(amount: 200);
+        test::set_block_height(height: 100);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 10,
+            },
+        );
+        test::set_block_height(height: 150);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 20,
+            },
+        );
+        test::assert_eq(actual: bonded(), expected: 170);
+        test::assert_eq(actual: pending(), expected: 30);
+        test::set_block_height(height: 100 + DEFAULT_UNBOND_DELAY_SLOTS);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+            expected: OperatorError::UnbondNotReleased,
+        );
+        test::set_block_height(height: 150 + DEFAULT_UNBOND_DELAY_SLOTS);
+        let paid = test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+        );
+        test::assert_eq(actual: paid, expected: 30);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 170);
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn only_the_operator_unbonds_and_withdraws() {
+        register_solver();
+        bond_solver(amount: 100);
+        test::expect_reject_as(
+            actor: "stranger",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 100,
+            },
+            expected: OperatorError::OperatorMismatch,
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 100,
+            },
+        );
+        test::advance_blocks(count: DEFAULT_UNBOND_DELAY_SLOTS);
+        test::expect_reject_as(
+            actor: "stranger",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+            expected: OperatorError::OperatorMismatch,
+        );
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: Name::parse("keeper") },
+            expected: OperatorError::OperatorMissing,
+        );
+        test::assert_eq(actual: pending(), expected: 100);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 100);
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn unbond_delay_is_an_admin_setting_and_a_request_keeps_its_release_slot() {
+        register_solver();
+        bond_solver(amount: 200);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "set_unbond_delay",
+            arguments: { slots: 1 },
+            expected: test::Rejection::PermissionDenied,
+        );
+        test::expect_reject_as(
+            actor: "admin",
+            kotoage: "set_unbond_delay",
+            arguments: { slots: 0 },
+            expected: OperatorError::InvalidUnbondDelay,
+        );
+        test::expect_reject_as(
+            actor: "admin",
+            kotoage: "set_unbond_delay",
+            arguments: { slots: MAX_UNBOND_DELAY_SLOTS + 1 },
+            expected: OperatorError::InvalidUnbondDelay,
+        );
+        test::set_block_height(height: 20);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 40,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "admin",
+            kotoage: "set_unbond_delay",
+            arguments: { slots: 5 },
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage(kotoage: "unbond_state", arguments: { service: solver() }),
+            expected: (40, 20 + DEFAULT_UNBOND_DELAY_SLOTS, 5),
+        );
+        test::set_block_height(height: 25);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+            expected: OperatorError::UnbondNotReleased,
+        );
+        // A new request uses the new delay for the whole pending amount.
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 10,
+            },
+        );
+        test::set_block_height(height: 30);
+        let paid = test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+        );
+        test::assert_eq(actual: paid, expected: 50);
+        test::assert_eq(actual: bonded(), expected: 150);
+        test::assert_eq(actual: held(account: test::actor_account("vault")), expected: 150);
+    }
+
+    // The ledger accepts a transfer from an account to itself and moves
+    // nothing, so recording it would create a bond with no custody.
+    #[test(fixture = "registry_actors")]
+    fn a_bond_paid_into_the_operators_own_account_is_refused() {
+        test::invoke_kotoage_as(
+            actor: "admin",
+            kotoage: "register_operator",
+            arguments: {
+                service: solver(),
+                operator_owner: test::actor_account("operator"),
+                bond_asset: bond_asset(),
+                bond_vault: test::actor_account("operator"),
+                fee_asset: bond_asset(),
+                fee_vault: test::actor_account("vault"),
+                min_bond: 100,
+            },
+        );
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "bond",
+            arguments: {
+                service: solver(),
+                amount: 100,
+            },
+            expected: OperatorError::SelfTransfer,
+        );
+        test::assert_eq(actual: bonded(), expected: 0);
+        test::assert_eq(
+            actual: OperatorJailed.get(key: solver()).unwrap_or(default: 0),
+            expected: 1,
+        );
+    }
+
+    // The same holds for a fee payer that is the fee vault: the credit would
+    // be claimable out of whatever else that vault holds.
+    #[test(fixture = "registry_actors")]
+    fn fees_accrued_by_the_fee_vault_itself_are_refused() {
+        test::invoke_kotoage_as(
+            actor: "admin",
+            kotoage: "register_operator",
+            arguments: {
+                service: solver(),
+                operator_owner: test::actor_account("operator"),
+                bond_asset: bond_asset(),
+                bond_vault: test::actor_account("vault"),
+                fee_asset: bond_asset(),
+                fee_vault: test::actor_account("treasury"),
+                min_bond: 100,
+            },
+        );
+        test::expect_reject_as(
+            actor: "treasury",
+            kotoage: "accrue_fees",
+            arguments: {
+                service: solver(),
+                amount: 7,
+            },
+            expected: OperatorError::SelfTransfer,
+        );
+        test::assert_eq(
+            actual: OperatorFeesAccrued.get(key: solver()).unwrap_or(default: 0),
+            expected: 0,
+        );
+    }
+}

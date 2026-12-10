@@ -4,6 +4,11 @@
 // arbitrary manager/vault/product call graph is not deployable. The factory is
 // the canonical ledger and computes both products locally. The configured oracle
 // account submits typed marks; its transaction signature binds the arguments.
+//
+// A series' writer posts its collateral and receives its premiums. A buyer pays
+// the premium only, and the position reserves writer collateral. What a payout
+// does not use returns to the writer. The custody account holds exactly the
+// reserved collateral plus the writers' free balances; the factory takes no fee.
 
 seiyaku OptionsFactory {
     permission Admin;
@@ -55,6 +60,8 @@ seiyaku OptionsFactory {
         InvalidAuthoritySeparation = 42,
         ReserveInvariant = 43,
         AssetDefinitionMissing = 44,
+        WriterMismatch = 45,
+        InsufficientCollateral = 46,
     }
 
     state int OptFactoryInitialized;
@@ -66,6 +73,7 @@ seiyaku OptionsFactory {
     state AccountId OptFactoryOracleAuthority;
     state int OptFactoryOracleStaleSlots;
     state quantity OptFactoryReservedCollateral;
+    state quantity OptFactoryWriterFreeCollateral;
     state quantity OptFactoryPremiumAccrued;
     state quantity OptFactorySettledPayouts;
 
@@ -105,7 +113,15 @@ seiyaku OptionsFactory {
     state StateMap<int, decimal> OptFactorySeriesFinalQuoteMark;
     state StateMap<int, int> OptFactorySeriesFinalBaseReturnBps;
     state StateMap<int, int> OptFactorySeriesFinalQuoteReturnBps;
+    state StateMap<int, int> OptFactorySeriesFinalMarkBps;
     state StateMap<int, int> OptFactorySeriesSettlementReady;
+    state StateMap<int, AccountId> OptFactorySeriesWriter;
+    state StateMap<int, quantity> OptFactorySeriesFreeCollateral;
+    // The live series, at positions 1..OptFactorySeriesCount, and the position
+    // of each. The lifecycle tick walks these positions, so it reaches every
+    // live series whatever its id.
+    state StateMap<int, int> OptFactoryLiveSeriesAt;
+    state StateMap<int, int> OptFactoryLiveSeriesPosition;
 
     state StateMap<int, AccountId> OptFactoryPositionOwner;
     state StateMap<int, int> OptFactoryPositionSeriesId;
@@ -186,6 +202,18 @@ seiyaku OptionsFactory {
         require(OptFactorySeriesKind.contains(series_id), OptionsFactoryError::SeriesMissing);
     }
 
+    fn assert_series_open(int series_id) {
+        assert_series_exists(series_id: series_id);
+        require(
+            OptFactorySeriesStatus.get(series_id).unwrap_or(0) == 1,
+            OptionsFactoryError::SeriesInactive,
+        );
+        require(
+            context::block_height() < OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0),
+            OptionsFactoryError::SeriesExpired,
+        );
+    }
+
     fn assert_position_exists(int position_id) {
         require(
             OptFactoryPositionOwner.contains(position_id),
@@ -203,7 +231,10 @@ seiyaku OptionsFactory {
     }
 
     fn move_settlement_asset(AccountId source, AccountId destination, quantity amount) {
-        if amount > zero_quantity() && source != destination {
+        if amount > zero_quantity() {
+            // A skipped transfer between one account and itself would leave the
+            // caller's credit recorded with nothing moved.
+            require(source != destination, OptionsFactoryError::InvalidAuthoritySeparation);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,
@@ -220,11 +251,85 @@ seiyaku OptionsFactory {
         );
     }
 
-    fn assert_reserve_backed() {
+    fn assert_custody_backed() {
         require(
-            factory_balance() >= OptFactoryReservedCollateral,
+            factory_balance() >= OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral,
             OptionsFactoryError::InsufficientReserve,
         );
+    }
+
+    fn series_free_collateral(int series_id) -> quantity {
+        return OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(zero_quantity());
+    }
+
+    fn credit_writer(int series_id, quantity amount) {
+        OptFactorySeriesFreeCollateral[series_id] = series_free_collateral(series_id: series_id)
+            + amount;
+        OptFactoryWriterFreeCollateral = OptFactoryWriterFreeCollateral + amount;
+    }
+
+    fn debit_writer(int series_id, quantity amount) {
+        let free = series_free_collateral(series_id: series_id);
+        require(free >= amount, OptionsFactoryError::InsufficientCollateral);
+        require(OptFactoryWriterFreeCollateral >= amount, OptionsFactoryError::ReserveInvariant);
+        OptFactorySeriesFreeCollateral[series_id] = free - amount;
+        OptFactoryWriterFreeCollateral = OptFactoryWriterFreeCollateral - amount;
+    }
+
+    // Pays the writer's whole free balance to the writer and vacates the seat.
+    fn refund_writer(int series_id) {
+        let free = series_free_collateral(series_id: series_id);
+        if free > zero_quantity() {
+            debit_writer(series_id: series_id, amount: free);
+            move_settlement_asset(
+                source: OptFactoryAccount,
+                destination: OptFactorySeriesWriter
+                    .get(series_id)
+                    .expect(OptionsFactoryError::IndexCorrupt),
+                amount: free,
+            );
+        }
+        OptFactorySeriesWriter.remove(series_id);
+    }
+
+    fn add_live_series(int series_id) {
+        require(OptFactorySeriesCount < 64, OptionsFactoryError::SeriesLimit);
+        let position = OptFactorySeriesCount + 1;
+        OptFactorySeriesCount = position;
+        OptFactoryLiveSeriesAt[position] = series_id;
+        OptFactoryLiveSeriesPosition[series_id] = position;
+    }
+
+    // The last live series takes the closed series' position.
+    fn remove_live_series(int series_id) {
+        require(OptFactorySeriesCount > 0, OptionsFactoryError::IndexCorrupt);
+        let position = OptFactoryLiveSeriesPosition
+            .get(series_id)
+            .expect(OptionsFactoryError::IndexCorrupt);
+        let last = OptFactorySeriesCount;
+        let last_series = OptFactoryLiveSeriesAt.get(last).expect(OptionsFactoryError::IndexCorrupt);
+        OptFactoryLiveSeriesAt[position] = last_series;
+        OptFactoryLiveSeriesPosition[last_series] = position;
+        OptFactoryLiveSeriesAt.remove(last);
+        OptFactoryLiveSeriesPosition.remove(series_id);
+        OptFactorySeriesCount = last - 1;
+    }
+
+    // A series with no open position and no writer balance has no writer. Once
+    // it has also expired it can take no purchase and gives up its live slot.
+    fn release_idle_series(int series_id) {
+        if OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity()) > zero_quantity()
+            || series_free_collateral(series_id: series_id) > zero_quantity()
+        {
+            return;
+        }
+        OptFactorySeriesWriter.remove(series_id);
+        if OptFactorySeriesStatus.get(series_id).unwrap_or(0) != 0
+            && context::block_height() >= OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0)
+        {
+            OptFactorySeriesStatus[series_id] = 0;
+            remove_live_series(series_id: series_id);
+        }
     }
 
     fn asset_scale(AssetDefinitionId _ asset) -> int {
@@ -324,19 +429,22 @@ seiyaku OptionsFactory {
             .unwrap_or(zero_quantity());
         require(OptFactoryReservedCollateral >= collateral, OptionsFactoryError::ReserveInvariant);
         let payout = min_quantity(left: desired_payout, right: collateral);
-        require(factory_balance() >= payout, OptionsFactoryError::InsufficientReserve);
+        // No balance read here: anyone can settle, and a caller needs a ledger
+        // permission to read the custody account. A short balance fails the transfer.
         move_settlement_asset(
             source: OptFactoryAccount,
             destination: OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner),
             amount: payout,
         );
+        let series_id = OptFactoryPositionSeriesId.get(position_id).unwrap_or(0);
+        // The collateral the payout did not use goes back to the writer.
         OptFactoryReservedCollateral = OptFactoryReservedCollateral - collateral;
+        credit_writer(series_id: series_id, amount: collateral - payout);
         OptFactorySettledPayouts = OptFactorySettledPayouts + payout;
         OptFactoryPositionCollateralLocked[position_id] = zero_quantity();
         OptFactoryPositionRecordedPayout[position_id] = payout;
         OptFactoryPositionSettlementReady[position_id] = 1;
         OptFactoryPositionStatus[position_id] = 2;
-        let series_id = OptFactoryPositionSeriesId.get(position_id).unwrap_or(0);
         let notional = OptFactoryPositionNotional.get(position_id).unwrap_or(zero_quantity());
         let open_notional = OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity());
         require(open_notional >= notional, OptionsFactoryError::IndexCorrupt);
@@ -345,23 +453,44 @@ seiyaku OptionsFactory {
             series_id: series_id,
             next_open_notional: open_notional - notional,
         );
+        release_idle_series(series_id: series_id);
         return payout;
+    }
+
+    // Settles an open position against its series' final result.
+    fn settle_at_series_result(int position_id) -> quantity {
+        require(
+            OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 1,
+            OptionsFactoryError::PositionInactive,
+        );
+        let series_id = OptFactoryPositionSeriesId.get(position_id).unwrap_or(0);
+        require(
+            OptFactorySeriesSettlementReady.get(series_id).unwrap_or(0) == 1,
+            OptionsFactoryError::SeriesNotExpired,
+        );
+        if OptFactoryPositionKind.get(position_id).unwrap_or(0) == 2 {
+            return close_position(
+                position_id: position_id,
+                desired_payout: outperformance_payout(position_id: position_id),
+            );
+        }
+        // A shout position is owed its best locked level or the final mark,
+        // whichever is higher, over the strike.
+        return close_position(
+            position_id: position_id,
+            desired_payout: shout_payout(
+                position_id: position_id,
+                mark_price_bps: OptFactorySeriesFinalMarkBps.get(series_id).unwrap_or(0),
+            ),
+        );
     }
 
     fn buy_position(int series_id, int expected_kind, quantity notional) -> int {
         assert_risk_on();
-        assert_series_exists(series_id: series_id);
+        assert_series_open(series_id: series_id);
         require(
             OptFactorySeriesKind.get(series_id).unwrap_or(0) == expected_kind,
             OptionsFactoryError::PositionKindMismatch,
-        );
-        require(
-            OptFactorySeriesStatus.get(series_id).unwrap_or(0) == 1,
-            OptionsFactoryError::SeriesInactive,
-        );
-        require(
-            context::block_height() < OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0),
-            OptionsFactoryError::SeriesExpired,
         );
         require(notional > zero_quantity(), OptionsFactoryError::InvalidNotional);
         let next_open = OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity())
@@ -386,22 +515,17 @@ seiyaku OptionsFactory {
         );
         require(premium > zero_quantity(), OptionsFactoryError::InvalidPremium);
         require(collateral >= notional, OptionsFactoryError::InvalidCollateral);
-        assert_reserve_backed();
-        let funding = premium + collateral;
-        var projected_balance = factory_balance();
-        if context::authority() != OptFactoryAccount {
-            projected_balance = projected_balance + funding;
-        }
-        require(
-            projected_balance >= OptFactoryReservedCollateral + collateral,
-            OptionsFactoryError::InsufficientReserve,
-        );
+        // The writer's free collateral backs the position. The buyer pays the
+        // premium only, and it is the writer's.
+        debit_writer(series_id: series_id, amount: collateral);
+        OptFactoryReservedCollateral = OptFactoryReservedCollateral + collateral;
         move_settlement_asset(
             source: context::authority(),
             destination: OptFactoryAccount,
-            amount: funding,
+            amount: premium,
         );
-        OptFactoryReservedCollateral = OptFactoryReservedCollateral + collateral;
+        credit_writer(series_id: series_id, amount: premium);
+        assert_custody_backed();
         OptFactoryPremiumAccrued = OptFactoryPremiumAccrued + premium;
         OptFactorySeriesOpenNotional[series_id] = next_open;
         OptFactorySeriesUtilisationBps[series_id] = next_utilisation;
@@ -423,10 +547,12 @@ seiyaku OptionsFactory {
 
     fn apply_oracle_series_settlement(
         int series_id,
+        int expected_kind,
         decimal final_mark,
         decimal final_quote_mark,
         int base_return_bps,
         int quote_return_bps,
+        int final_mark_bps,
         int oracle_slot,
         int attestation_hash,
     ) {
@@ -443,7 +569,9 @@ seiyaku OptionsFactory {
             OptionsFactoryError::SeriesInactive,
         );
         require(
-            final_mark >= zero_decimal() && final_quote_mark >= zero_decimal(),
+            final_mark >= zero_decimal()
+                && final_quote_mark >= zero_decimal()
+                && final_mark_bps >= 0,
             OptionsFactoryError::InvalidMark,
         );
         require(
@@ -460,7 +588,7 @@ seiyaku OptionsFactory {
             OptionsFactoryError::OracleSlotReplay,
         );
         require(
-            OptFactorySeriesKind.get(series_id).unwrap_or(0) == 2,
+            OptFactorySeriesKind.get(series_id).unwrap_or(0) == expected_kind,
             OptionsFactoryError::PositionKindMismatch,
         );
         OptFactorySeriesStatus[series_id] = 3;
@@ -471,6 +599,7 @@ seiyaku OptionsFactory {
         OptFactorySeriesFinalQuoteMark[series_id] = final_quote_mark;
         OptFactorySeriesFinalBaseReturnBps[series_id] = base_return_bps;
         OptFactorySeriesFinalQuoteReturnBps[series_id] = quote_return_bps;
+        OptFactorySeriesFinalMarkBps[series_id] = final_mark_bps;
         OptFactorySeriesSettlementReady[series_id] = 1;
     }
 
@@ -489,6 +618,14 @@ seiyaku OptionsFactory {
         require(
             OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 1,
             OptionsFactoryError::PositionInactive,
+        );
+        // After expiry only the series' final mark can raise what is owed.
+        require(
+            context::block_height()
+                < OptFactorySeriesExpirySlot
+                    .get(OptFactoryPositionSeriesId.get(position_id).unwrap_or(0))
+                    .unwrap_or(0),
+            OptionsFactoryError::SeriesExpired,
         );
         require(mark_price_bps >= 0, OptionsFactoryError::InvalidMark);
         require(attestation_hash > 0, OptionsFactoryError::MissingAttestation);
@@ -537,6 +674,7 @@ seiyaku OptionsFactory {
         OptFactoryOracleAuthority = oracle_authority;
         OptFactoryOracleStaleSlots = stale_slots;
         OptFactoryReservedCollateral = zero_quantity();
+        OptFactoryWriterFreeCollateral = zero_quantity();
         OptFactoryPremiumAccrued = zero_quantity();
         OptFactorySettledPayouts = zero_quantity();
         OptFactoryAutomationExecutor = context::authority();
@@ -590,8 +728,10 @@ seiyaku OptionsFactory {
     kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps) {
         assert_owner();
         require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
+        // Reserved collateral and the writers' balances are never surplus.
         require(
-            factory_balance() >= OptFactoryReservedCollateral + amount,
+            factory_balance()
+                >= OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral + amount,
             OptionsFactoryError::InsufficientReserve,
         );
         move_settlement_asset(source: OptFactoryAccount, destination: recipient, amount: amount);
@@ -671,29 +811,37 @@ seiyaku OptionsFactory {
         require(expiry_slot > context::block_height(), OptionsFactoryError::InvalidExpiry);
         require(strike_bps > 0, OptionsFactoryError::InvalidStrike);
         if !OptFactorySeriesKind.contains(series_id) {
-            require(OptFactorySeriesCount < 64, OptionsFactoryError::SeriesLimit);
-            OptFactorySeriesCount = OptFactorySeriesCount + 1;
             OptFactorySeriesOpenNotional[series_id] = zero_quantity();
             OptFactorySeriesUtilisationBps[series_id] = 0;
             OptFactorySeriesBumpActivateBps[series_id] = 8_000;
             OptFactorySeriesBumpDeactivateBps[series_id] = 6_000;
             OptFactorySeriesPauseThresholdBps[series_id] = 9_500;
             OptFactorySeriesBumpPercentBps[series_id] = 1_500;
-            OptFactorySeriesLastSettlementSlot[series_id] = 0;
             OptFactorySeriesOracleSlot[series_id] = -1;
-            OptFactorySeriesAttestationHash[series_id] = 0;
-            OptFactorySeriesFinalMark[series_id] = zero_decimal();
-            OptFactorySeriesFinalQuoteMark[series_id] = zero_decimal();
-            OptFactorySeriesFinalBaseReturnBps[series_id] = 0;
-            OptFactorySeriesFinalQuoteReturnBps[series_id] = 0;
-            OptFactorySeriesSettlementReady[series_id] = 0;
         } else {
+            // Every position of the previous round is closed once its notional is released.
             require(
                 OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity())
                     == zero_quantity(),
                 OptionsFactoryError::SeriesCapacity,
             );
+            // The previous round's writer agreed to its terms only.
+            refund_writer(series_id: series_id);
         }
+        // The cap bounds live series: a new or a closed series takes a slot.
+        if OptFactorySeriesStatus.get(series_id).unwrap_or(0) == 0 {
+            add_live_series(series_id: series_id);
+        }
+        // Each round starts unsettled, so an earlier round's result can never pay
+        // this round's positions. The oracle slot stays as the replay floor.
+        OptFactorySeriesLastSettlementSlot[series_id] = 0;
+        OptFactorySeriesAttestationHash[series_id] = 0;
+        OptFactorySeriesFinalMark[series_id] = zero_decimal();
+        OptFactorySeriesFinalQuoteMark[series_id] = zero_decimal();
+        OptFactorySeriesFinalBaseReturnBps[series_id] = 0;
+        OptFactorySeriesFinalQuoteReturnBps[series_id] = 0;
+        OptFactorySeriesFinalMarkBps[series_id] = 0;
+        OptFactorySeriesSettlementReady[series_id] = 0;
         OptFactorySeriesKind[series_id] = option_kind;
         OptFactorySeriesStatus[series_id] = 1;
         OptFactorySeriesMaxNotional[series_id] = max_notional;
@@ -729,6 +877,58 @@ seiyaku OptionsFactory {
         OptFactorySeriesBumpPercentBps[series_id] = bump_percent_bps;
     }
 
+    // The first account to fund a round is its writer; no other account can
+    // fund it while the writer has a balance or an open position.
+    kotoage fn fund_series_collateral(int series_id, quantity amount) authorize(AssetOps) {
+        assert_risk_on();
+        assert_series_open(series_id: series_id);
+        require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
+        let writer = OptFactorySeriesWriter.get(series_id).unwrap_or(context::authority());
+        require(writer == context::authority(), OptionsFactoryError::WriterMismatch);
+        OptFactorySeriesWriter[series_id] = writer;
+        move_settlement_asset(source: writer, destination: OptFactoryAccount, amount: amount);
+        credit_writer(series_id: series_id, amount: amount);
+    }
+
+    // The writer takes free balance: collateral no open position reserves,
+    // premiums and collateral that settlements released.
+    kotoage fn withdraw_series_collateral(int series_id, quantity amount) authorize(AssetOps) {
+        require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
+        require(
+            OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount)
+                == context::authority(),
+            OptionsFactoryError::WriterMismatch,
+        );
+        debit_writer(series_id: series_id, amount: amount);
+        move_settlement_asset(
+            source: OptFactoryAccount,
+            destination: context::authority(),
+            amount: amount,
+        );
+        release_idle_series(series_id: series_id);
+    }
+
+    // Anyone can close an expired series that has no open position. Its
+    // writer is paid whatever is left and its live slot is freed.
+    kotoage fn close_series(int series_id) authorize(AssetOps) {
+        assert_series_exists(series_id: series_id);
+        require(
+            OptFactorySeriesStatus.get(series_id).unwrap_or(0) != 0,
+            OptionsFactoryError::SeriesInactive,
+        );
+        require(
+            context::block_height() >= OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0),
+            OptionsFactoryError::SeriesNotExpired,
+        );
+        require(
+            OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity())
+                == zero_quantity(),
+            OptionsFactoryError::SeriesCapacity,
+        );
+        refund_writer(series_id: series_id);
+        release_idle_series(series_id: series_id);
+    }
+
     kotoage fn buy_shout(int series_id, quantity notional) authorize(AssetOps) -> int {
         return buy_position(series_id: series_id, expected_kind: 1, notional: notional);
     }
@@ -748,10 +948,32 @@ seiyaku OptionsFactory {
     ) authorize(Entry) {
         apply_oracle_series_settlement(
             series_id: series_id,
+            expected_kind: 2,
             final_mark: final_mark,
             final_quote_mark: final_quote_mark,
             base_return_bps: base_return_bps,
             quote_return_bps: quote_return_bps,
+            final_mark_bps: 0,
+            oracle_slot: oracle_slot,
+            attestation_hash: attestation_hash,
+        );
+    }
+
+    // The final mark of a shout series, published once after its expiry.
+    kotoage fn settle_shout_series(
+        int series_id,
+        int final_mark_bps,
+        int oracle_slot,
+        int attestation_hash,
+    ) authorize(Entry) {
+        apply_oracle_series_settlement(
+            series_id: series_id,
+            expected_kind: 1,
+            final_mark: zero_decimal(),
+            final_quote_mark: zero_decimal(),
+            base_return_bps: 0,
+            quote_return_bps: 0,
+            final_mark_bps: final_mark_bps,
             oracle_slot: oracle_slot,
             attestation_hash: attestation_hash,
         );
@@ -781,6 +1003,15 @@ seiyaku OptionsFactory {
             OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 1,
             OptionsFactoryError::PositionInactive,
         );
+        // A shout is exercised before expiry; after it the series' final mark
+        // settles every open position (settle_expired_position).
+        require(
+            context::block_height()
+                < OptFactorySeriesExpirySlot
+                    .get(OptFactoryPositionSeriesId.get(position_id).unwrap_or(0))
+                    .unwrap_or(0),
+            OptionsFactoryError::SeriesExpired,
+        );
         require(
             OptFactoryPositionLastAttestationHash.get(position_id).unwrap_or(0) > 0,
             OptionsFactoryError::MissingAttestation,
@@ -799,17 +1030,15 @@ seiyaku OptionsFactory {
             OptFactoryPositionKind.get(position_id).unwrap_or(0) == 2,
             OptionsFactoryError::PositionKindMismatch,
         );
-        require(
-            OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 1,
-            OptionsFactoryError::PositionInactive,
-        );
-        let series_id = OptFactoryPositionSeriesId.get(position_id).unwrap_or(0);
-        require(
-            OptFactorySeriesSettlementReady.get(series_id).unwrap_or(0) == 1,
-            OptionsFactoryError::SeriesNotExpired,
-        );
-        let desired_payout = outperformance_payout(position_id: position_id);
-        return close_position(position_id: position_id, desired_payout: desired_payout);
+        return settle_at_series_result(position_id: position_id);
+    }
+
+    // Anyone can settle an open position of either kind once its series has
+    // its final result. The owner is paid what is due and the writer gets the
+    // rest of the position's collateral back.
+    kotoage fn settle_expired_position(int position_id) authorize(AssetOps) -> quantity {
+        assert_position_exists(position_id: position_id);
+        return settle_at_series_result(position_id: position_id);
     }
 
     kotoage fn native_lifecycle_tick() authorize(AssetOps) {
@@ -820,26 +1049,29 @@ seiyaku OptionsFactory {
         if OptFactoryLifecycleNextSlot > 0 && current_slot < OptFactoryLifecycleNextSlot {
             return;
         }
+        // The cursor is a position in the live series list, so each tick visits
+        // up to max_items live series once, whatever their ids.
         var processed = 0;
         var cursor = OptFactoryLifecycleCursor;
         for _step in range(64) {
-            if processed < OptFactoryLifecycleMaxItems && OptFactorySeriesCount > 0 {
-                if cursor < 1 {
+            if processed < OptFactoryLifecycleMaxItems && processed < OptFactorySeriesCount {
+                if cursor < 1 || cursor > OptFactorySeriesCount {
                     cursor = 1;
                 }
-                if OptFactorySeriesKind.contains(cursor) {
-                    if OptFactorySeriesStatus.get(cursor).unwrap_or(0) == 1
-                        && current_slot >= OptFactorySeriesExpirySlot.get(cursor).unwrap_or(0)
-                    {
-                        OptFactorySeriesStatus[cursor] = 2;
-                    }
-                    processed = processed + 1;
+                let series_id = OptFactoryLiveSeriesAt
+                    .get(cursor)
+                    .expect(OptionsFactoryError::IndexCorrupt);
+                if OptFactorySeriesStatus.get(series_id).unwrap_or(0) == 1
+                    && current_slot >= OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0)
+                {
+                    OptFactorySeriesStatus[series_id] = 2;
                 }
+                processed = processed + 1;
                 cursor = cursor + 1;
-                if cursor >= 1_000_000 {
-                    cursor = 1;
-                }
             }
+        }
+        if cursor > OptFactorySeriesCount {
+            cursor = 1;
         }
         OptFactoryLifecycleCursor = cursor;
         OptFactoryLifecycleLastSlot = current_slot;
@@ -883,9 +1115,10 @@ seiyaku OptionsFactory {
         quantity
     ) {
         let balance = factory_balance();
+        let owed = OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral;
         var surplus = zero_quantity();
-        if balance > OptFactoryReservedCollateral {
-            surplus = balance - OptFactoryReservedCollateral;
+        if balance > owed {
+            surplus = balance - owed;
         }
         return (
             balance,
@@ -912,6 +1145,27 @@ seiyaku OptionsFactory {
             OptFactorySeriesBumpPercentBps.get(series_id).unwrap_or(0),
             OptFactorySeriesLastSettlementSlot.get(series_id).unwrap_or(0)
         );
+    }
+
+    // Status (0 closed, 1 open, 2 expired, 3 settled), whether the round has a
+    // writer, the writer (the custody account when there is none), the writer's
+    // free balance and the shout final mark.
+    view fn series_collateral(
+        int series_id,
+    ) authorize(anyone) -> (int, int, AccountId, quantity, int) {
+        assert_series_exists(series_id: series_id);
+        let has_writer = OptFactorySeriesWriter.contains(series_id) ? 1 : 0;
+        return (
+            OptFactorySeriesStatus.get(series_id).unwrap_or(0),
+            has_writer,
+            OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount),
+            series_free_collateral(series_id: series_id),
+            OptFactorySeriesFinalMarkBps.get(series_id).unwrap_or(0)
+        );
+    }
+
+    view fn live_series_count() authorize(anyone) -> int {
+        return OptFactorySeriesCount;
     }
 
     view fn series_terms(int series_id) authorize(anyone) -> (int, int) {

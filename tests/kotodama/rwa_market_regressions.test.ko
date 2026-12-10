@@ -1,0 +1,326 @@
+module RwaMarketRegressions {
+    koto_test { target: "../../contracts/rwa/market.ko" }
+
+    fixture rwa_actors {
+        actor("controller");
+        actor("holder");
+        actor("stash");
+        actor("auditor");
+        caller("auditor");
+        grant_permission("auditor", "read_assets:controller");
+        grant_permission("auditor", "read_assets:holder");
+        grant_permission("auditor", "read_assets:stash");
+        grant_permission("auditor", "read_assets:seiyaku_subject");
+        grant_permission("auditor", "transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_permission("controller", "Admin");
+        grant_seiyaku_permission("controller", "AssetOps");
+        grant_seiyaku_permission("holder", "Admin");
+        grant_seiyaku_permission("holder", "AssetOps");
+        grant_seiyaku_permission("stash", "AssetOps");
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 500);
+        set_balance("stash", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1);
+        set_balance("controller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 10000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn share_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn nav_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn lot() -> Name {
+        return Name::parse("tbill");
+    }
+
+    fn redemption() -> Name {
+        return Name::parse("r-1");
+    }
+
+    fn shares_of(AccountId holder) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: holder, asset_definition: share_asset()),
+            ),
+        );
+    }
+
+    fn cash_of(AccountId holder) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: holder, asset_definition: nav_asset()),
+            ),
+        );
+    }
+
+    // The lot opens at slot 100.
+    fn open_lot(decimal nav_per_share) {
+        test::set_block_height(height: 100);
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "issue_lot",
+            arguments: {
+                market_id: lot(),
+                share_asset: share_asset(),
+                nav_asset: nav_asset(),
+                initial_nav_per_share: nav_per_share,
+                total_shares: 1000,
+            },
+        );
+    }
+
+    fn holder_requests(quantity shares) {
+        test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "request_redemption",
+            arguments: {
+                market_id: lot(),
+                redemption_id: redemption(),
+                shares: shares,
+            },
+        );
+    }
+
+    fn controller_reports_nav(decimal nav_per_share) {
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "report_nav",
+            arguments: {
+                market_id: lot(),
+                nav_per_share: nav_per_share,
+                total_shares: 1000,
+                status: 1,
+            },
+        );
+    }
+
+    fn controller_settles() -> quantity {
+        let quantity payout = test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "settle_redemption",
+            arguments: { redemption_id: redemption() },
+        );
+        return payout;
+    }
+
+    fn custody() -> AccountId {
+        let AccountId held_by = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "execution_account",
+            arguments: {},
+        );
+        return held_by;
+    }
+
+    fn holder_cancels() {
+        test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "cancel_redemption",
+            arguments: { redemption_id: redemption() },
+        );
+    }
+
+    // Audit finding 12, first sequence: the controller lowers the NAV after
+    // the request and settles.
+    #[test(fixture = "rwa_actors")]
+    fn redemption_pays_the_nav_in_force_at_the_request() {
+        open_lot(10);
+        holder_requests(100);
+        test::assert(RedemptionPayout.get(key: redemption()).unwrap_or(default: 0) == 1000);
+        controller_reports_nav(1);
+        test::assert(controller_settles() == 1000);
+        test::assert_eq(actual: cash_of(test::actor_account("holder")), expected: 1000);
+        test::assert_eq(actual: cash_of(test::actor_account("controller")), expected: 9000);
+        let terms = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "redemption_terms",
+            arguments: { redemption_id: redemption() },
+        );
+        test::assert(terms.0 == 10);
+        test::assert(terms.1 == 1000);
+        test::assert_eq(actual: terms.2, expected: 7300);
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn a_higher_nav_reported_later_does_not_raise_the_payout_either() {
+        open_lot(10);
+        holder_requests(100);
+        controller_reports_nav(25);
+        test::assert(controller_settles() == 1000);
+        test::assert_eq(actual: cash_of(test::actor_account("holder")), expected: 1000);
+    }
+
+    // Audit finding 12, second sequence: the controller moves the redeemed
+    // shares out of reach and never settles.
+    #[test(fixture = "rwa_actors")]
+    fn redeemed_shares_stay_out_of_the_controllers_reach_until_cancelled() {
+        open_lot(10);
+        holder_requests(100);
+        test::assert_eq(actual: shares_of(custody()), expected: 100);
+        let controller = test::actor_account("controller");
+        let quantity reachable = ledger::asset::balance(
+            account: controller,
+            asset_definition: share_asset(),
+        );
+        if reachable > 0 {
+            ledger::asset::transfer(
+                source: controller,
+                destination: test::actor_account("stash"),
+                asset_definition: share_asset(),
+                amount: reachable,
+            );
+        }
+        test::assert_eq(actual: shares_of(test::actor_account("stash")), expected: 1);
+        test::advance_blocks(count: 100000000);
+        holder_cancels();
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
+        test::assert_eq(actual: shares_of(custody()), expected: 0);
+        test::assert(RedemptionStatus.get(key: redemption()).unwrap_or(default: 0) == 3);
+    }
+
+    // Audit finding 12: a request could stay open for ever.
+    #[test(fixture = "rwa_actors")]
+    fn settlement_is_refused_after_its_deadline_and_the_holder_cancels() {
+        open_lot(10);
+        holder_requests(100);
+        test::set_block_height(height: 7301);
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "settle_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::SettlementDeadlinePassed,
+        );
+        holder_cancels();
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
+        test::assert_eq(actual: cash_of(test::actor_account("holder")), expected: 0);
+        test::assert_eq(actual: cash_of(test::actor_account("controller")), expected: 10000);
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn settlement_on_the_deadline_slot_passes_the_shares_to_the_controller() {
+        open_lot(10);
+        holder_requests(100);
+        test::set_block_height(height: 7300);
+        test::assert(controller_settles() == 1000);
+        test::assert_eq(actual: shares_of(custody()), expected: 0);
+        test::assert_eq(actual: shares_of(test::actor_account("controller")), expected: 100);
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 400);
+        test::assert(MarketTotalShares.get(key: lot()).unwrap_or(default: 0) == 900);
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "cancel_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::RedemptionNotOpen,
+        );
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn only_the_holder_cancels_and_a_cancelled_request_cannot_settle() {
+        open_lot(10);
+        holder_requests(100);
+        test::expect_reject_as(
+            actor: "stash",
+            kotoage: "cancel_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::RedemptionOwnerMismatch,
+        );
+        holder_cancels();
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "settle_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::RedemptionNotOpen,
+        );
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "cancel_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::RedemptionNotOpen,
+        );
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn settlement_window_is_the_controllers_setting_and_fixed_per_request() {
+        open_lot(10);
+        let int built_in = test::invoke_kotoage_as(
+            actor: "auditor",
+            kotoage: "settlement_window_slots",
+            arguments: { market_id: lot() },
+        );
+        test::assert_eq(actual: built_in, expected: 7200);
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "set_settlement_window",
+            arguments: {
+                market_id: lot(),
+                window_slots: 1,
+            },
+            expected: RwaError::ControllerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "set_settlement_window",
+            arguments: {
+                market_id: lot(),
+                window_slots: 0,
+            },
+            expected: RwaError::InvalidSettlementWindow,
+        );
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "set_settlement_window",
+            arguments: {
+                market_id: lot(),
+                window_slots: 1000001,
+            },
+            expected: RwaError::InvalidSettlementWindow,
+        );
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "set_settlement_window",
+            arguments: {
+                market_id: lot(),
+                window_slots: 50,
+            },
+        );
+        holder_requests(100);
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "set_settlement_window",
+            arguments: {
+                market_id: lot(),
+                window_slots: 1000000,
+            },
+        );
+        test::assert(RedemptionDeadlineSlot.get(key: redemption()).unwrap_or(default: 0) == 150);
+        test::set_block_height(height: 151);
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "settle_redemption",
+            arguments: { redemption_id: redemption() },
+            expected: RwaError::SettlementDeadlinePassed,
+        );
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn a_request_worth_less_than_one_payout_unit_is_refused() {
+        open_lot(10);
+        controller_reports_nav(0.001);
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "request_redemption",
+            arguments: {
+                market_id: lot(),
+                redemption_id: redemption(),
+                shares: 100,
+            },
+            expected: RwaError::RedemptionBelowMinimumUnit,
+        );
+        test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
+    }
+}

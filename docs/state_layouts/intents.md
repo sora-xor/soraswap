@@ -1,6 +1,8 @@
 # Intents State Layout
 
-The singleton custody and fee accounts are set at initialization and returned by `router_config()`. Per-intent state is keyed by `intent_id`.
+The singleton custody and fee accounts are set at initialization and returned by `router_config()`. They are always two different accounts. Per-intent state is keyed by `intent_id`.
+
+Every open intent's input amount was transferred into the custody account when it was opened: an owner equal to the custody account is refused with `SelfTransfer`.
 
 Fields:
 - owner, input/output asset, input amount, minimum output, solver fee, deadline slot, nonce

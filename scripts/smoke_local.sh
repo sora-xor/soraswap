@@ -18,12 +18,6 @@ if [[ "${SORASWAP_DEPLOY_SCOPE:-full}" == "foundation" && "$smoke_scope" != "fou
   echo "full local smoke requires SORASWAP_DEPLOY_SCOPE=full" >&2
   exit 1
 fi
-if [[ -n "${SORASWAP_VAULT_SMOKE_STRATEGY_CODE:-}" ]]; then
-  soraswap_require_nonnegative_integer_setting "SORASWAP_VAULT_SMOKE_STRATEGY_CODE" "$SORASWAP_VAULT_SMOKE_STRATEGY_CODE" || exit 1
-fi
-if [[ -n "${SORASWAP_VAULT_SMOKE_ASYNC_REDEEM:-}" ]]; then
-  soraswap_require_binary_integer_setting "SORASWAP_VAULT_SMOKE_ASYNC_REDEEM" "$SORASWAP_VAULT_SMOKE_ASYNC_REDEEM" || exit 1
-fi
 local_smoke_pause_periodic_triggers="${SORASWAP_LOCAL_SMOKE_PAUSE_PERIODIC_TRIGGERS:-1}"
 soraswap_require_binary_integer_setting "SORASWAP_LOCAL_SMOKE_PAUSE_PERIODIC_TRIGGERS" "$local_smoke_pause_periodic_triggers" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_SMOKE_GAS_LIMIT" "$SORASWAP_SMOKE_GAS_LIMIT" || exit 1
@@ -116,6 +110,7 @@ usdt_id="$(asset_definition_id_for_alias "$config" usdt#soraswap.universal)"
 usdc_id="$(asset_definition_id_for_alias "$config" usdc#soraswap.universal)"
 kusd_id="$(asset_definition_id_for_alias "$config" kusd#soraswap.universal)"
 n3x_id="$(asset_definition_id_for_alias "$config" n3x#soraswap.universal)"
+vn3x_id="$(asset_definition_id_for_alias "$config" vn3x#soraswap.universal)"
 launchpad_sale_asset_id="${SORASWAP_LAUNCHPAD_SALE_ASSET_ID:-$usdt_id}"
 # Exact source buckets authorize contract ledger effects independently of call roles.
 ensure_contract_transfer_permission "$config" "$(contract_subject_account_for_literal "$config" "$n3x_hub_contract")" "$SORASWAP_AUTHORITY" "$usdt_id"
@@ -152,12 +147,16 @@ ensure_exact_account_permission_json "$config" "$n3x_subject" "$(jq -cn --arg as
 ensure_exact_account_permission_json "$config" "$n3x_subject" "$(contract_transfer_permission_json "$config" "$SORASWAP_AUTHORITY" "$n3x_id" | jq -c '.name = "CanBurnAsset"')"
 if [[ "$smoke_scope" != "foundation" ]]; then
   vault_subject="$(contract_subject_account_for_literal "$config" "$vaults_manager_contract")"
-  ensure_exact_account_permission_json "$config" "$vault_subject" "$(jq -cn --arg asset "$n3x_id" --arg account "$SORASWAP_AUTHORITY" '{name:"CanMintAssetToAccount",payload:{asset_definition:$asset,account:$account}}')"
-  ensure_exact_account_permission_json "$config" "$vault_subject" "$(contract_transfer_permission_json "$config" "$SORASWAP_AUTHORITY" "$n3x_id" | jq -c '.name = "CanBurnAsset"')"
+  # The launch vault mints and burns its share token vn3x, never n3x.
+  ensure_exact_account_permission_json "$config" "$vault_subject" "$(jq -cn --arg asset "$vn3x_id" --arg account "$SORASWAP_AUTHORITY" '{name:"CanMintAssetToAccount",payload:{asset_definition:$asset,account:$account}}')"
+  ensure_exact_account_permission_json "$config" "$vault_subject" "$(contract_transfer_permission_json "$config" "$SORASWAP_AUTHORITY" "$vn3x_id" | jq -c '.name = "CanBurnAsset"')"
 fi
 
-n3x_usdt_in="${SORASWAP_N3X_SMOKE_USDT_IN:-100}"
-n3x_usdc_in="${SORASWAP_N3X_SMOKE_USDC_IN:-200}"
+# The hub refuses a deposit that leaves the basket off its targets by more than
+# the bootstrap tolerance (DepositOffTarget): equal coins are 594/891 bps off the
+# 3334/3333/3333 targets, inside the default 10 bps.
+n3x_usdt_in="${SORASWAP_N3X_SMOKE_USDT_IN:-300}"
+n3x_usdc_in="${SORASWAP_N3X_SMOKE_USDC_IN:-300}"
 n3x_kusd_in="${SORASWAP_N3X_SMOKE_KUSD_IN:-300}"
 n3x_target_usdt_bps="${SORASWAP_N3X_TARGET_USDT_BPS:-3334}"
 n3x_target_usdc_bps="${SORASWAP_N3X_TARGET_USDC_BPS:-3333}"
@@ -202,13 +201,15 @@ perps_liquidation_requested_leverage_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_REQ
 perps_funding_bps="${SORASWAP_PERPS_SMOKE_FUNDING_BPS:-100}"
 perps_max_leverage_bps="${SORASWAP_PERPS_SMOKE_MAX_LEVERAGE_BPS:-50000}"
 perps_maintenance_margin_bps="${SORASWAP_PERPS_SMOKE_MAINTENANCE_MARGIN_BPS:-500}"
-perps_liquidation_fee_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS:-1000}"
+perps_liquidation_fee_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS:-500}"
 perps_entry_price_bps="${SORASWAP_PERPS_SMOKE_ENTRY_PRICE_BPS:-10000}"
 perps_funding_mark_price_bps="${SORASWAP_PERPS_SMOKE_FUNDING_MARK_PRICE_BPS:-11000}"
 perps_funding_index_price_bps="${SORASWAP_PERPS_SMOKE_FUNDING_INDEX_PRICE_BPS:-10000}"
 perps_exit_mark_price_bps="${SORASWAP_PERPS_SMOKE_EXIT_MARK_PRICE_BPS:-10200}"
 perps_liquidation_collateral="${SORASWAP_PERPS_SMOKE_LIQUIDATION_COLLATERAL:-200}"
-perps_liquidation_stress_mark_price_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_STRESS_MARK_PRICE_BPS:-8490}"
+# Maintenance is a fraction of the notional at the mark: at 8420 the 200 margin
+# long of 1000 has equity 42 below the 43 required, so the pass queues it.
+perps_liquidation_stress_mark_price_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_STRESS_MARK_PRICE_BPS:-8420}"
 perps_liquidation_healthy_mark_price_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_HEALTHY_MARK_PRICE_BPS:-10050}"
 perps_liquidation_scan_limit="${SORASWAP_PERPS_SMOKE_LIQUIDATION_SCAN_LIMIT:-4}"
 options_shout_notional="${SORASWAP_OPTIONS_SHOUT_SMOKE_NOTIONAL:-200}"
@@ -223,7 +224,9 @@ cover_premium_paid="${SORASWAP_COVER_SMOKE_PREMIUM_PAID:-10}"
 cover_lower_bound="${SORASWAP_COVER_SMOKE_LOWER_BOUND:-90}"
 cover_upper_bound="${SORASWAP_COVER_SMOKE_UPPER_BOUND:-110}"
 cover_trigger_price="${SORASWAP_COVER_SMOKE_TRIGGER_PRICE:-120}"
-cover_monitoring_window_slots="${SORASWAP_COVER_SMOKE_WINDOW_SLOTS:-10}"
+cover_breach_duration_slots="${SORASWAP_COVER_SMOKE_BREACH_DURATION_SLOTS:-10}"
+cover_term_slots="${SORASWAP_COVER_SMOKE_TERM_SLOTS:-100}"
+cover_arm_price="${SORASWAP_COVER_SMOKE_ARM_PRICE:-100}"
 cover_policy_required_observations="${SORASWAP_COVER_SMOKE_POLICY_REQUIRED_OBSERVATIONS:-3}"
 cover_claimable_observation_max_attempts="${SORASWAP_COVER_CLAIMABLE_OBSERVATION_MAX_ATTEMPTS:-8}"
 perps_open_interest_cap="${SORASWAP_PERPS_MARKET_OPEN_INTEREST_CAP:-80000}"
@@ -261,7 +264,8 @@ cover_required_observations="${SORASWAP_COVER_REQUIRED_OBSERVATIONS:-3}"
 cover_policy_required_observations="${SORASWAP_COVER_SMOKE_POLICY_REQUIRED_OBSERVATIONS:-$cover_required_observations}"
 cover_oracle_stale_slots="${SORASWAP_COVER_ORACLE_STALE_SLOTS:-120}"
 job_name="${SORASWAP_AUTOMATION_SMOKE_JOB:-smoke_job_${smoke_run_id}}"
-automation_executor="${SORASWAP_AUTOMATION_SMOKE_EXECUTOR:-$vault_account}"
+# The smoke dispatches and completes the job with the signer, so the signer runs it.
+automation_executor="${SORASWAP_AUTOMATION_SMOKE_EXECUTOR:-$SORASWAP_AUTHORITY}"
 automation_next_slot="${SORASWAP_AUTOMATION_SMOKE_NEXT_SLOT:-5}"
 automation_resume_slot="${SORASWAP_AUTOMATION_SMOKE_RESUME_SLOT:-6}"
 automation_retry_delay_slots="${SORASWAP_AUTOMATION_SMOKE_RETRY_DELAY_SLOTS:-3}"
@@ -275,15 +279,16 @@ intent_solver_fee_bps="${SORASWAP_INTENT_SMOKE_SOLVER_FEE_BPS:-30}"
 intent_deadline_slot="${SORASWAP_INTENT_SMOKE_DEADLINE_SLOT:-}"
 intent_deadline_offset_slots="${SORASWAP_INTENT_SMOKE_DEADLINE_OFFSET_SLOTS:-100}"
 intent_nonce="${SORASWAP_INTENT_SMOKE_NONCE:-1}"
-vault_smoke_id="${SORASWAP_VAULT_SMOKE_ID:-smoke_n3x_savings_${smoke_run_id}}"
-vault_position_id="${SORASWAP_VAULT_SMOKE_POSITION_ID:-smoke_vault_position_${smoke_run_id}}"
+# The bootstrap launch vault holds n3x and mints vn3x. A share asset names one
+# vault (ShareAssetAlreadyBound) and is never any vault's underlying asset
+# (ShareAssetIsUnderlying), so the smoke uses the launch vault and proves that a
+# second vault on vn3x and a vault minting n3x are both refused.
+vault_smoke_id="${SORASWAP_VAULT_SMOKE_ID:-${SORASWAP_LAUNCH_VAULT_ID:-n3x_savings}}"
+vault_rejected_id="smoke_vn3x_share_${smoke_run_id}"
+vault_minting_rejected_id="smoke_n3x_mint_${smoke_run_id}"
 vault_redeem_request_id="${SORASWAP_VAULT_SMOKE_REDEEM_REQUEST_ID:-smoke_vault_redeem_${smoke_run_id}}"
-vault_strategy_code="${SORASWAP_VAULT_SMOKE_STRATEGY_CODE:-1}"
-vault_async_redeem="${SORASWAP_VAULT_SMOKE_ASYNC_REDEEM:-1}"
 vault_deposit_amount="${SORASWAP_VAULT_SMOKE_DEPOSIT_AMOUNT:-25}"
 vault_redeem_shares="${SORASWAP_VAULT_SMOKE_REDEEM_SHARES:-10}"
-vault_claim_slot="${SORASWAP_VAULT_SMOKE_CLAIM_SLOT:-}"
-vault_claim_delay_slots="${SORASWAP_VAULT_SMOKE_CLAIM_DELAY_SLOTS:-1}"
 operator_service="${SORASWAP_OPERATOR_SMOKE_SERVICE:-smoke_solver_${smoke_run_id}}"
 operator_unregistered_service="${SORASWAP_OPERATOR_SMOKE_UNREGISTERED_SERVICE:-smoke_unbonded_operator_${smoke_run_id}}"
 operator_min_bond="${SORASWAP_OPERATOR_SMOKE_MIN_BOND:-100}"
@@ -323,10 +328,10 @@ pool_bin_step="${SORASWAP_POOL_BIN_STEP:-1}"
 pool_active_bin="${SORASWAP_POOL_ACTIVE_BIN:-0}"
 pool_seed_base="${SORASWAP_POOL_SEED_BASE:-1000}"
 pool_seed_quote="${SORASWAP_POOL_SEED_QUOTE:-1000}"
-pool_seed_next_base="${SORASWAP_POOL_SEED_NEXT_BASE:-1000}"
+pool_seed_next_base="${SORASWAP_POOL_SEED_NEXT_BASE:-0}"
 pool_seed_next_quote="${SORASWAP_POOL_SEED_NEXT_QUOTE:-1000}"
 pool_seed_far_base="${SORASWAP_POOL_SEED_FAR_BASE:-1000}"
-pool_seed_far_quote="${SORASWAP_POOL_SEED_FAR_QUOTE:-1000}"
+pool_seed_far_quote="${SORASWAP_POOL_SEED_FAR_QUOTE:-0}"
 pool_position_id="${SORASWAP_POOL_POSITION_ID:-smoke_dlmm_lp}"
 pool_position_base="${SORASWAP_POOL_POSITION_BASE:-500}"
 pool_position_quote="${SORASWAP_POOL_POSITION_QUOTE:-500}"
@@ -684,8 +689,12 @@ if (( options_shout_premium_paid < (options_shout_notional * options_shout_base_
   echo "invalid options premium configuration for smoke: premium must satisfy the current series floor" >&2
   exit 1
 fi
-if (( cover_payout_amount <= 0 || cover_premium_paid <= 0 || cover_lower_bound >= cover_upper_bound || cover_monitoring_window_slots <= 0 || cover_claimable_observation_max_attempts <= 0 )); then
-  echo "invalid cover configuration for smoke: bounds, payout, premium, monitoring window, and claimable-observation attempts must be valid" >&2
+if (( cover_payout_amount <= 0 || cover_premium_paid <= 0 || cover_lower_bound >= cover_upper_bound || cover_breach_duration_slots <= 0 || cover_term_slots < cover_breach_duration_slots || cover_claimable_observation_max_attempts <= 0 )); then
+  echo "invalid cover configuration for smoke: bounds, payout, premium, breach duration within the term, and claimable-observation attempts must be valid" >&2
+  exit 1
+fi
+if (( cover_arm_price < cover_lower_bound || cover_arm_price > cover_upper_bound || (cover_trigger_price >= cover_lower_bound && cover_trigger_price <= cover_upper_bound) )); then
+  echo "invalid cover prices for smoke: the arming price must lie inside [$cover_lower_bound,$cover_upper_bound] and the trigger price outside it" >&2
   exit 1
 fi
 if (( cover_policy_required_observations != 3 )); then
@@ -704,16 +713,6 @@ if (( intent_amount_in <= 0 || intent_min_out <= 0 || intent_amount_out < intent
   echo "invalid intent smoke configuration" >&2
   exit 1
 fi
-if [[ -n "$vault_claim_slot" && "$vault_claim_slot" != <-> ]]; then
-  echo "invalid vault claim slot for smoke: $vault_claim_slot" >&2
-  exit 1
-fi
-if [[ "$vault_claim_delay_slots" != <-> ]]; then
-  echo "invalid vault claim delay for smoke: $vault_claim_delay_slots" >&2
-  exit 1
-fi
-soraswap_require_nonnegative_integer_setting "SORASWAP_VAULT_SMOKE_STRATEGY_CODE" "$vault_strategy_code" || exit 1
-soraswap_require_binary_integer_setting "SORASWAP_VAULT_SMOKE_ASYNC_REDEEM" "$vault_async_redeem" || exit 1
 if (( vault_deposit_amount <= 0 || vault_redeem_shares <= 0 || vault_redeem_shares > vault_deposit_amount )); then
   echo "invalid vault smoke configuration" >&2
   exit 1
@@ -745,10 +744,15 @@ usdt_scale="$(soraswap_asset_scale_for_definition "$config" "$usdt_id")"
 usdc_scale="$(soraswap_asset_scale_for_definition "$config" "$usdc_id")"
 kusd_scale="$(soraswap_asset_scale_for_definition "$config" "$kusd_id")"
 n3x_scale="$(soraswap_asset_scale_for_definition "$config" "$n3x_id")"
+n3x_target_tolerance_bps="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$n3x_hub_contract" target_tolerance_bps "$SORASWAP_SMOKE_GAS_LIMIT"
+)")"
 n3x_roundtrip="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" basket \
   --scales "$usdt_scale" "$usdc_scale" "$kusd_scale" "$n3x_scale" \
   --deposits "$n3x_usdt_in" "$n3x_usdc_in" "$n3x_kusd_in" \
   --mint-bps "$n3x_mint_fee_bps" --redeem-bps "$n3x_redeem_fee_bps" \
+  --targets "$n3x_target_usdt_bps" "$n3x_target_usdc_bps" "$n3x_target_kusd_bps" \
+  --tolerance "$n3x_target_tolerance_bps" \
   --basket 0 0 0 --supply 0 --fees 0 0)"
 read -r n3x_expected_minted n3x_expected_mint_fee n3x_expected_redeem_fees \
   n3x_expected_basket_usdt n3x_expected_basket_usdc n3x_expected_basket_kusd \
@@ -796,22 +800,7 @@ pool_live_active_reserve_base="$(jq -r '.[4] // 0' <<<"$pool_before_swap_result"
 pool_live_active_reserve_quote="$(jq -r '.[5] // 0' <<<"$pool_before_swap_result")"
 launchpad_initialization_bin="$(submit_contract_view "$config" "$dlmm_pool_contract" launchpad_binding "$SORASWAP_SMOKE_GAS_LIMIT" \
   | jq -er '.result[1]')"
-pool_live_swap_bins_before_json='[]'
-for (( offset = 0; offset <= pool_max_bins_per_swap; offset++ )); do
-  current_bin_id=$(( pool_live_active_bin + offset * pool_bin_step ))
-  current_bin_view_json="$(submit_contract_view "$config" "$dlmm_pool_contract" mirror_bin "$SORASWAP_SMOKE_GAS_LIMIT" "$(
-    jq -cn \
-      --arg bin_id "$current_bin_id" \
-      '{ bin_id: $bin_id }'
-  )")"
-  current_bin_result="$(jq -ce .result <<<"$current_bin_view_json")"
-  pool_live_swap_bins_before_json="$(jq -cn \
-    --argjson bins "$pool_live_swap_bins_before_json" \
-    --argjson bin_id "$current_bin_id" \
-    --argjson result "$current_bin_result" \
-    '$bins + [{ bin_id: $bin_id, result: $result }]' \
-  )"
-done
+pool_live_swap_bins_before_json="$(soraswap_dlmm_book_snapshot "$config" "$dlmm_pool_contract" "$SORASWAP_SMOKE_GAS_LIMIT" "$pool_live_active_bin" "$launchpad_initialization_bin")"
 pool_position_before_swap_view_json="$(submit_contract_view "$config" "$dlmm_pool_contract" mirror_position "$SORASWAP_SMOKE_GAS_LIMIT" "$(
   jq -cn \
     --arg position_id "$pool_position_id" \
@@ -822,6 +811,7 @@ pool_position_bin_before_swap="$(jq -r '.[1] // 0' <<<"$pool_position_before_swa
 
 router_bin_quote_view_json="$(submit_contract_view "$config" "$dlmm_router_contract" quote_bin "$SORASWAP_SMOKE_GAS_LIMIT" "$(
   jq -cn \
+    --arg bin_liquidity_cap "$pool_bin_liquidity_cap" \
     --arg reserve_base "$pool_live_active_reserve_base" \
     --arg reserve_quote "$pool_live_active_reserve_quote" \
     --arg amount_in "$router_bin_quote_in" \
@@ -840,7 +830,8 @@ router_bin_quote_view_json="$(submit_contract_view "$config" "$dlmm_router_contr
       bin_step: $bin_step,
       input_is_base: $input_is_base,
       min_reserve_base: $min_reserve_base,
-      min_reserve_quote: $min_reserve_quote
+      min_reserve_quote: $min_reserve_quote,
+      bin_liquidity_cap: $bin_liquidity_cap
     }'
 )")"
 dlmm_swap_tx_hash="$(call_contract_and_wait "$config" "$dlmm_router_contract" route_swap "$(
@@ -897,12 +888,16 @@ intent_open_tx_hash=""
 intent_replay_rejection=""
 intent_fill_tx_hash=""
 intent_state_view_json='{"ok":true,"result":null,"normalized_result":null}'
-vault_register_tx_hash=""
+vault_share_asset_rejection=""
+vault_share_mint_rejection=""
 vault_deposit_tx_hash=""
 vault_request_redeem_tx_hash=""
 vault_claim_redeem_tx_hash=""
+vault_state_before_view_json='{"ok":true,"result":null,"normalized_result":null}'
 vault_state_view_json='{"ok":true,"result":null,"normalized_result":null}'
-vault_position_view_json='{"ok":true,"result":null,"normalized_result":null}'
+vault_state_expected_json='null'
+vault_pending_assets_view_json='{"ok":true,"result":null,"normalized_result":null}'
+vault_pending_assets_before=0
 operator_unbonded_rejection=""
 operator_register_tx_hash=""
 operator_bond_tx_hash=""
@@ -912,6 +907,7 @@ operator_claim_fees_tx_hash=""
 operator_state_view_json='{"ok":true,"result":null,"normalized_result":null}'
 margin_register_market_tx_hash=""
 margin_deposit_collateral_tx_hash=""
+margin_approve_exposure_tx_hash=""
 margin_lock_exposure_tx_hash=""
 margin_unhealthy_withdraw_rejection=""
 margin_liquidate_account_tx_hash=""
@@ -982,57 +978,81 @@ intent_state_view_json="$(submit_contract_view "$config" "$intents_settlement_ro
   jq -cn --arg intent_id "$intent_smoke_id" '{ intent_id: $intent_id }'
 )")"
 
-vault_register_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_contract" register_vault "$(
+vault_payload_json="$(jq -cn --arg vault_id "$vault_smoke_id" '{ vault_id: $vault_id }')"
+vault_state_before_view_json="$(submit_contract_view "$config" "$vaults_manager_contract" vault_state "$SORASWAP_SMOKE_GAS_LIMIT" "$vault_payload_json")"
+if ! contract_view_result_json "$vault_state_before_view_json" | jq -e 'length == 5 and .[0] == 1' >/dev/null; then
+  echo "local smoke requires the bootstrap launch vault $vault_smoke_id to be registered" >&2
+  exit 1
+fi
+vault_pending_assets_before="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$vaults_manager_contract" vault_pending_assets "$SORASWAP_SMOKE_GAS_LIMIT" "$vault_payload_json"
+)")"
+vault_binding_json="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$vaults_manager_contract" vault_binding "$SORASWAP_SMOKE_GAS_LIMIT" "$vault_payload_json"
+)")"
+if ! jq -e --arg underlying "$n3x_id" --arg share "$vn3x_id" \
+  'length == 3 and .[0] == $underlying and .[1] == $share' <<<"$vault_binding_json" >/dev/null; then
+  echo "local smoke requires the launch vault $vault_smoke_id to hold n3x and mint vn3x" >&2
+  exit 1
+fi
+vault_share_asset_rejection="$(expect_contract_call_rejection "second vault on the launch vault share asset" "$vaults_manager_contract" register_vault "$(
   jq -cn \
-    --arg vault_id "$vault_smoke_id" \
+    --arg vault_id "$vault_rejected_id" \
     --arg underlying_asset "$n3x_id" \
-    --arg share_asset "$n3x_id" \
+    --arg share_asset "$vn3x_id" \
     --arg custody_account "$vaults_manager_contract_subject" \
-    --arg strategy_code "$vault_strategy_code" \
-    --arg async_redeem "$vault_async_redeem" \
     '{
       vault_id: $vault_id,
       underlying_asset: $underlying_asset,
       share_asset: $share_asset,
       custody_account: $custody_account,
-      strategy_code: $strategy_code,
-      async_redeem: $async_redeem
+      strategy_code: "1",
+      async_redeem: "1"
+    }'
+)")"
+vault_share_mint_rejection="$(expect_contract_call_rejection "vault minting the launch vault underlying asset" "$vaults_manager_contract" register_vault "$(
+  jq -cn \
+    --arg vault_id "$vault_minting_rejected_id" \
+    --arg underlying_asset "$usdt_id" \
+    --arg share_asset "$n3x_id" \
+    --arg custody_account "$vaults_manager_contract_subject" \
+    '{
+      vault_id: $vault_id,
+      underlying_asset: $underlying_asset,
+      share_asset: $share_asset,
+      custody_account: $custody_account,
+      strategy_code: "1",
+      async_redeem: "1"
     }'
 )")"
 vault_deposit_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_contract" deposit "$(
   jq -cn \
     --arg vault_id "$vault_smoke_id" \
-    --arg position_id "$vault_position_id" \
     --arg amount "$vault_deposit_amount" \
     '{
       vault_id: $vault_id,
-      position_id: $position_id,
       amount: $amount
     }'
 )")"
-if [[ -z "$vault_claim_slot" ]]; then
-  vault_current_slot="$(soraswap_current_block_height "$config")"
-  if [[ -z "$vault_current_slot" || "$vault_current_slot" == "null" || "$vault_current_slot" != <-> ]]; then
-    vault_current_slot=0
-  fi
-  vault_claim_slot=$(( vault_current_slot + vault_claim_delay_slots ))
-fi
 vault_request_redeem_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_contract" request_redeem "$(
   jq -cn \
     --arg vault_id "$vault_smoke_id" \
     --arg request_id "$vault_redeem_request_id" \
-    --arg position_id "$vault_position_id" \
     --arg shares "$vault_redeem_shares" \
-    --arg claim_slot "$vault_claim_slot" \
     '{
       vault_id: $vault_id,
       request_id: $request_id,
-      position_id: $position_id,
-      shares: $shares,
-      claim_slot: $claim_slot
+      shares: $shares
     }'
 )")"
-soraswap_wait_for_block_height_at_least "$config" "$vault_claim_slot" "vault redeem claim"
+# The vault sets the claim slot from its own redeem delay.
+vault_claim_slot="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$vaults_manager_contract" request_claim_slot "$SORASWAP_SMOKE_GAS_LIMIT" "$(
+    jq -cn --arg request_id "$vault_redeem_request_id" '{ request_id: $request_id }'
+  )"
+)")"
+soraswap_require_positive_integer_setting "vault request claim slot" "$vault_claim_slot" || exit 1
+soraswap_wait_for_block_height_at_least "$config" "$vault_claim_slot" "vault redeem claim" 120 1
 vault_claim_redeem_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_contract" claim_redeem "$(
   jq -cn \
     --arg request_id "$vault_redeem_request_id" \
@@ -1040,12 +1060,12 @@ vault_claim_redeem_tx_hash="$(call_contract_and_wait "$config" "$vaults_manager_
       request_id: $request_id
     }'
 )")"
-vault_state_view_json="$(submit_contract_view "$config" "$vaults_manager_contract" vault_state "$SORASWAP_SMOKE_GAS_LIMIT" "$(
-  jq -cn --arg vault_id "$vault_smoke_id" '{ vault_id: $vault_id }'
-)")"
-vault_position_view_json="$(submit_contract_view "$config" "$vaults_manager_contract" position_state "$SORASWAP_SMOKE_GAS_LIMIT" "$(
-  jq -cn --arg position_id "$vault_position_id" '{ position_id: $position_id }'
-)")"
+vault_state_view_json="$(submit_contract_view "$config" "$vaults_manager_contract" vault_state "$SORASWAP_SMOKE_GAS_LIMIT" "$vault_payload_json")"
+vault_pending_assets_view_json="$(submit_contract_view "$config" "$vaults_manager_contract" vault_pending_assets "$SORASWAP_SMOKE_GAS_LIMIT" "$vault_payload_json")"
+vault_state_expected_json="$(jq -cn \
+  --argjson before "$(contract_view_result_json "$vault_state_before_view_json")" \
+  --argjson added "$(( vault_deposit_amount - vault_redeem_shares ))" \
+  '[ $before[0], $before[1], $before[2], (($before[3] | tonumber) + $added), (($before[4] | tonumber) + $added) ]')"
 
 operator_unbonded_rejection="$(expect_contract_call_rejection "unregistered operator heartbeat" "$operators_registry_contract" heartbeat "$(
   jq -cn \
@@ -1131,6 +1151,18 @@ margin_deposit_collateral_tx_hash="$(call_contract_and_wait "$config" "$margin_p
       market_id: $market_id,
       account_key: $account_key,
       amount: $amount
+    }'
+)")"
+# The account owner caps the exposure the market owner may lock (ExposureNotApproved).
+margin_approve_exposure_tx_hash="$(call_contract_and_wait "$config" "$margin_portfolio_margin_contract" approve_exposure "$(
+  jq -cn \
+    --arg market_id "$margin_market_id" \
+    --arg account_key "$margin_account_key" \
+    --arg max_exposure "$margin_exposure_amount" \
+    '{
+      market_id: $market_id,
+      account_key: $account_key,
+      max_exposure: $max_exposure
     }'
 )")"
 margin_lock_exposure_tx_hash="$(call_contract_and_wait "$config" "$margin_portfolio_margin_contract" lock_exposure "$(
@@ -1353,15 +1385,18 @@ perps_liquidation_recover_oracle_tx_hash=""
 perps_liquidation_requeue_oracle_tx_hash=""
 perps_liquidation_execute_oracle_tx_hash=""
 perps_last_oracle_slot=0
+options_shout_fund_tx_hash=""
 options_shout_buy_tx_hash=""
 options_shout_mark_tx_hash=""
 options_shout_final_mark_tx_hash=""
 options_shout_exercise_tx_hash=""
+options_outperformance_fund_tx_hash=""
 options_outperformance_buy_tx_hash=""
 options_outperformance_settle_tx_hash=""
 options_outperformance_exercise_tx_hash=""
 cover_register_tx_hash=""
 cover_reserve_topup_tx_hash=""
+cover_arm_tx_hash=""
 cover_trigger_1_tx_hash=""
 cover_trigger_2_tx_hash=""
 cover_trigger_3_tx_hash=""
@@ -1458,6 +1493,8 @@ elif (( launchpad_claim_slot <= launchpad_current_slot )); then
   exit 1
 fi
 launchpad_claim_end_slot=$(( launchpad_claim_slot + 1 ))
+soraswap_require_launchpad_sale_window "$config" "$launchpad_sale_factory_contract" "local smoke launchpad sale" \
+  "$launchpad_claim_slot" "$launchpad_current_slot" || exit 1
 launchpad_config_vesting_tx_hash="$(call_contract_and_wait "$config" "$launchpad_sale_factory_contract" init_sale "$(
   jq -cn \
     --arg sale "$sale_name" \
@@ -1536,6 +1573,8 @@ if [[ -z "$refund_sale_current_slot" || "$refund_sale_current_slot" == "null" ||
 fi
 refund_sale_claim_slot=$(( refund_sale_current_slot + refund_sale_claim_delay_slots ))
 refund_sale_claim_end_slot=$(( refund_sale_claim_slot + 1 ))
+soraswap_require_launchpad_sale_window "$config" "$launchpad_sale_factory_contract" "local smoke refund sale" \
+  "$refund_sale_claim_slot" "$refund_sale_current_slot" || exit 1
 refund_sale_init_tx_hash="$(call_contract_and_wait "$config" "$launchpad_sale_factory_contract" init_sale "$(
   jq -cn \
     --arg sale "$refund_sale_name" \
@@ -1674,9 +1713,9 @@ else
   echo "local smoke perps open diagnostics:" >&2
   echo "  call output: $(soraswap_redact_sensitive_text "$perps_open_output")" >&2
   echo "  payload: $perps_open_payload_json" >&2
-  echo "  user xor balance: $(asset_value_for_account_id "$config" "$xor_id" "$vault_account")" >&2
-  echo "  user usdt balance: $(asset_value_for_account_id "$config" "$usdt_id" "$vault_account")" >&2
-  echo "  user n3x balance: $(asset_value_for_account_id "$config" "$n3x_id" "$vault_account")" >&2
+  echo "  user xor balance: $(asset_value_for_account_id "$config" "$xor_id" "$SORASWAP_AUTHORITY")" >&2
+  echo "  user usdt balance: $(asset_value_for_account_id "$config" "$usdt_id" "$SORASWAP_AUTHORITY")" >&2
+  echo "  user n3x balance: $(asset_value_for_account_id "$config" "$n3x_id" "$SORASWAP_AUTHORITY")" >&2
   echo "  perps subject usdt balance: $(asset_value_for_account_id "$config" "$usdt_id" "$perps_engine_contract_subject")" >&2
   echo "  perps engine config: $(contract_view_result_json "$(submit_contract_view "$config" "$perps_engine_contract" engine_config "$SORASWAP_SMOKE_GAS_LIMIT" null)")" >&2
   echo "  perps collateral pool: $(contract_view_result_json "$(submit_contract_view "$config" "$perps_engine_contract" collateral_pool_state "$SORASWAP_SMOKE_GAS_LIMIT" null)")" >&2
@@ -1811,7 +1850,17 @@ perps_liquidation_execute_tx_hash="$(call_contract_and_wait "$config" "$perps_en
 options_factory_treasury_before_result="$(contract_view_result_json "$(
   submit_contract_view "$config" "$options_factory_contract" treasury_state "$SORASWAP_SMOKE_GAS_LIMIT"
 )")"
+# A renewal pays the previous round's writer its free collateral; measure it so
+# the treasury expectation can subtract it.
+options_shout_free_before_renewal="$(soraswap_options_series_free_collateral "$config" "$options_factory_contract" 1)"
 local_smoke_option_expiry 1 "$options_shout_tenor_slots" "${SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT:-}" >/dev/null
+options_shout_free_after_renewal="$(soraswap_options_series_free_collateral "$config" "$options_factory_contract" 1)"
+options_shout_writer_refund=$(( options_shout_free_before_renewal - options_shout_free_after_renewal ))
+# A position is backed by its series writer's free collateral, not by the buyer.
+# The signer writes both series, then buys from them.
+options_shout_fund_tx_hash="$(call_contract_and_wait "$config" "$options_factory_contract" fund_series_collateral "$(
+  jq -cn --arg amount "$options_shout_collateral_locked" '{ series_id: "1", amount: $amount }'
+)")"
 options_shout_buy_tx_hash="$(call_contract_and_wait "$config" "$options_factory_contract" buy_shout "$(
   jq -cn \
     --arg series_id "1" \
@@ -1837,7 +1886,13 @@ options_shout_final_mark_tx_hash="$(soraswap_call_contract_as_oracle_and_wait "$
 options_shout_exercise_tx_hash="$(call_contract_and_wait "$config" "$options_factory_contract" exercise_shout_position "$(
   jq -cn --arg position_id "$options_shout_position_id" '{ position_id: $position_id }'
 )")"
+options_outperformance_free_before_renewal="$(soraswap_options_series_free_collateral "$config" "$options_factory_contract" 2)"
 options_outperformance_expiry_slot="$(local_smoke_option_expiry 2 "$options_outperformance_tenor_slots" "${SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT:-}")"
+options_outperformance_free_after_renewal="$(soraswap_options_series_free_collateral "$config" "$options_factory_contract" 2)"
+options_outperformance_writer_refund=$(( options_outperformance_free_before_renewal - options_outperformance_free_after_renewal ))
+options_outperformance_fund_tx_hash="$(call_contract_and_wait "$config" "$options_factory_contract" fund_series_collateral "$(
+  jq -cn --arg amount "$options_outperformance_collateral_locked" '{ series_id: "2", amount: $amount }'
+)")"
 options_outperformance_buy_tx_hash="$(call_contract_and_wait "$config" "$options_factory_contract" buy_outperformance "$(
   jq -cn \
     --arg series_id "2" \
@@ -1877,6 +1932,12 @@ options_outperformance_exercise_tx_hash="$(call_contract_and_wait "$config" "$op
     }'
 )")"
 
+cover_product_terms_result="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$cover_policy_manager_contract" product_terms "$SORASWAP_SMOKE_GAS_LIMIT"
+)")"
+soraswap_require_cover_policy_terms "local smoke" "$cover_product_terms_result" \
+  "$cover_lower_bound" "$cover_upper_bound" "$cover_payout_amount" "$cover_premium_paid" \
+  "$cover_term_slots" "$cover_breach_duration_slots" "$cover_policy_required_observations" || exit 1
 cover_reserve_before_result="$(contract_view_result_json "$(
   submit_contract_view "$config" "$cover_policy_manager_contract" reserve_state "$SORASWAP_SMOKE_GAS_LIMIT"
 )")"
@@ -1895,7 +1956,8 @@ cover_register_tx_hash="$(call_contract_and_wait "$config" "$cover_policy_manage
     --arg lower_bound "$cover_lower_bound" \
     --arg upper_bound "$cover_upper_bound" \
     --arg payout_amount "$cover_payout_amount" \
-    --arg monitoring_window_slots "$cover_monitoring_window_slots" \
+    --arg term_slots "$cover_term_slots" \
+    --arg breach_duration_slots "$cover_breach_duration_slots" \
     --arg required_observations "$cover_policy_required_observations" \
     --arg covered_notional "$cover_notional" \
     --arg premium_paid "$cover_premium_paid" \
@@ -1903,7 +1965,8 @@ cover_register_tx_hash="$(call_contract_and_wait "$config" "$cover_policy_manage
       lower_bound: $lower_bound,
       upper_bound: $upper_bound,
       payout_amount: $payout_amount,
-      monitoring_window_slots: $monitoring_window_slots,
+      term_slots: $term_slots,
+      breach_duration_slots: $breach_duration_slots,
       required_observations: $required_observations,
       covered_notional: $covered_notional,
       premium_paid: $premium_paid
@@ -1913,11 +1976,33 @@ cover_claimable_status=1
 cover_claimable_attempt=0
 cover_first_oracle_slot=0
 cover_oracle_lag="$(soraswap_oracle_slot_lag_for_config "$config")"
+# A breach counts only after the policy is seen inside its range at an oracle slot
+# after its registration slot, so the oracle first arms it with an in-range price.
+cover_registration_slot="$(contract_view_result_json "$(
+  submit_contract_view "$config" "$cover_policy_manager_contract" policy_schedule "$SORASWAP_SMOKE_GAS_LIMIT" "$(
+    jq -cn --arg policy_id "$cover_policy_id" '{ policy_id: $policy_id }'
+  )"
+)" | jq -er '.[0]')"
+soraswap_wait_for_block_height_at_least "$config" "$(( cover_registration_slot + 1 + cover_oracle_lag ))" "cover arming observation" 60 1
+cover_arm_oracle_slot="$(soraswap_next_oracle_slot "$config")"
+cover_arm_tx_hash="$(soraswap_call_contract_as_oracle_and_wait "$config" "$cover_policy_manager_contract" record_observation "$(
+  jq -cn \
+    --arg policy_id "$cover_policy_id" \
+    --arg observed_price "$cover_arm_price" \
+    --arg oracle_slot "$cover_arm_oracle_slot" \
+    '{
+      policy_id: $policy_id,
+      observed_price: $observed_price,
+      oracle_slot: $oracle_slot,
+      status_flags: "0",
+      attestation_hash: "300"
+    }'
+)")"
 while [[ "$cover_claimable_status" != "2" && "$cover_claimable_attempt" -lt "$cover_claimable_observation_max_attempts" ]]; do
   cover_claimable_attempt=$(( cover_claimable_attempt + 1 ))
   if (( cover_claimable_attempt == 2 )); then
-    cover_claimable_target_height=$(( cover_first_oracle_slot + cover_monitoring_window_slots + cover_oracle_lag ))
-    soraswap_wait_for_block_height_at_least "$config" "$cover_claimable_target_height" "cover monitoring window" 180 1
+    cover_claimable_target_height=$(( cover_first_oracle_slot + cover_breach_duration_slots + cover_oracle_lag ))
+    soraswap_wait_for_block_height_at_least "$config" "$cover_claimable_target_height" "cover breach duration" 180 1
   fi
   cover_observation_oracle_slot="$(soraswap_next_oracle_slot "$config")"
   if (( cover_claimable_attempt == 1 )); then
@@ -2295,12 +2380,6 @@ if [[ "$smoke_scope" != "foundation" ]]; then
     <<<"$decoded_state_ints")"
 fi
 
-collected_position_base=0
-collected_position_quote=0
-if [[ -n "$dlmm_collect_position_fees_tx_hash" ]]; then
-  collected_position_base="$dlmm_pending_position_fee_base"
-  collected_position_quote="$dlmm_pending_position_fee_quote"
-fi
 launchpad_expected_activation_value="$launchpad_activation_shares"
 launchpad_seed_base=0
 launchpad_seed_quote=0
@@ -2313,9 +2392,8 @@ dlmm_expected="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" swap \
   --base-scale "$base_scale" --quote-scale "$usdt_scale" \
   --active "$pool_live_active_bin" --step "$pool_bin_step" --max-bins "$pool_max_bins_per_swap" \
   --impact-cap "$pool_impact_cap_bps" --cap "$pool_bin_liquidity_cap" --fee "$pool_fee_pips" \
-  --min-base "$pool_min_reserve_base" --min-quote "$pool_min_reserve_quote" --amount "$swap_amount_in" \
+  --min-quote "$pool_min_reserve_quote" --amount "$swap_amount_in" \
   --position-bin "$pool_position_bin_before_swap" --removed "$pool_position_remove_shares" \
-  --collected "$collected_position_base" "$collected_position_quote" \
   --launchpad "$launchpad_initialization_bin" "$launchpad_seed_base" "$launchpad_seed_quote" "$launchpad_activation_shares" \
   <<<"$pool_live_swap_bins_before_json")"
 read -r expected_active_bin expected_swap_out expected_pool_reserve_base expected_pool_reserve_quote \
@@ -2366,7 +2444,7 @@ perps_abs_size="$perps_size"
 if (( perps_abs_size < 0 )); then
   perps_abs_size=$(( 0 - perps_abs_size ))
 fi
-perps_expected_realized_pnl=$(( perps_size * (perps_exit_mark_price_bps - perps_entry_price_bps) / 10000 ))
+perps_expected_realized_pnl="$(soraswap_perps_trader_gain $(( perps_size * (perps_exit_mark_price_bps - perps_entry_price_bps) )))"
 perps_margin_after_remove=$(( perps_initial_collateral + perps_add_collateral - perps_remove_collateral ))
 perps_expected_remove_payout="$perps_remove_collateral"
 perps_expected_close_payout=$(( perps_margin_after_remove + perps_expected_realized_pnl ))
@@ -2386,11 +2464,17 @@ perps_collateral_pool_after_close=$((
   - perps_expected_remove_payout
   - perps_expected_close_payout
 ))
-perps_liquidation_unrealized_pnl=$(( perps_size * (perps_liquidation_stress_mark_price_bps - perps_entry_price_bps) / 10000 ))
+# The native perps lifecycle tick accrues funding into the market index and
+# liquidates without a keeper reward; these expectations hold only while it is paused.
+if [[ "$local_smoke_pause_periodic_triggers" != "1" ]]; then
+  echo "local smoke perps expectations need SORASWAP_LOCAL_SMOKE_PAUSE_PERIODIC_TRIGGERS=1: the perps lifecycle tick would accrue funding and liquidate the stressed position itself" >&2
+  exit 1
+fi
+perps_liquidation_unrealized_pnl="$(soraswap_perps_trader_gain $(( perps_size * (perps_liquidation_stress_mark_price_bps - perps_entry_price_bps) )))"
 perps_liquidation_equity=$(( perps_liquidation_collateral + perps_liquidation_unrealized_pnl ))
-perps_liquidation_maintenance=$(( (perps_abs_size * perps_maintenance_margin_bps + 9999) / 10000 ))
+perps_liquidation_maintenance="$(soraswap_perps_maintenance_margin "$perps_size" "$perps_liquidation_stress_mark_price_bps" "$perps_maintenance_margin_bps")"
 if (( perps_liquidation_equity < 0 || perps_liquidation_equity >= perps_liquidation_maintenance )); then
-  echo "invalid perps liquidation configuration for smoke: stress pass must leave non-negative equity below maintenance" >&2
+  echo "invalid perps liquidation configuration for smoke: stress mark $perps_liquidation_stress_mark_price_bps leaves equity $perps_liquidation_equity, which must be non-negative and below the maintenance $perps_liquidation_maintenance" >&2
   exit 1
 fi
 perps_liquidation_keeper_reward=$(( perps_liquidation_collateral * perps_liquidation_fee_bps / 10000 ))
@@ -2450,9 +2534,16 @@ cover_expected_claim_payout="$cover_payout_amount"
 options_factory_treasury_before_balance="$(jq -er '.[0]' <<<"$options_factory_treasury_before_result")"
 options_factory_treasury_before_reserved="$(jq -er '.[1]' <<<"$options_factory_treasury_before_result")"
 options_factory_treasury_before_premium="$(jq -er '.[3]' <<<"$options_factory_treasury_before_result")"
+options_factory_treasury_before_surplus="$(jq -er '.[2]' <<<"$options_factory_treasury_before_result")"
 options_factory_treasury_before_settled="$(jq -er '.[4]' <<<"$options_factory_treasury_before_result")"
+# The writer funds each position's collateral and is credited its premium and
+# the collateral a payout leaves, so the factory keeps all of it except the
+# payouts and any renewal refund. The surplus over reserved and writer
+# collateral does not move.
 options_factory_treasury_expected_balance=$((
   options_factory_treasury_before_balance
+  - options_shout_writer_refund
+  - options_outperformance_writer_refund
   + options_shout_premium_paid
   + options_shout_collateral_locked
   + options_outperformance_premium_paid
@@ -2460,7 +2551,7 @@ options_factory_treasury_expected_balance=$((
   - options_shout_settled_payout
   - options_outperformance_settled_payout
 ))
-options_factory_treasury_expected_surplus=$(( options_factory_treasury_expected_balance - options_factory_treasury_before_reserved ))
+options_factory_treasury_expected_surplus="$options_factory_treasury_before_surplus"
 options_factory_treasury_expected_json="$(jq -cn \
   --argjson balance "$options_factory_treasury_expected_balance" \
   --argjson reserved "$options_factory_treasury_before_reserved" \
@@ -2725,21 +2816,21 @@ assert_view_result_equals "cover reserve" "$cover_reserve_view_json" "$cover_res
 assert_view_result_equals "cover automation" "$cover_automation_view_json" '[1,301,3,10,0,0,0]'
 cover_breach_elapsed_actual="$(contract_view_result_json "$cover_policy_view_json" | jq -er '.[9]')"
 cover_observation_count_actual="$(contract_view_result_json "$cover_policy_view_json" | jq -er '.[10]')"
-if (( cover_breach_elapsed_actual < cover_monitoring_window_slots )); then
-  echo "local smoke cover breach elapsed $cover_breach_elapsed_actual is below monitoring window $cover_monitoring_window_slots" >&2
+if (( cover_breach_elapsed_actual < cover_breach_duration_slots )); then
+  echo "local smoke cover breach elapsed $cover_breach_elapsed_actual is below breach duration $cover_breach_duration_slots" >&2
   exit 1
 fi
 if (( cover_observation_count_actual < cover_policy_required_observations )); then
   echo "local smoke cover observation count $cover_observation_count_actual is below required $cover_policy_required_observations" >&2
   exit 1
 fi
-assert_view_result_equals "cover policy" "$cover_policy_view_json" "$(jq -cn --argjson lower_bound "$cover_lower_bound" --argjson upper_bound "$cover_upper_bound" --argjson payout_amount "$cover_payout_amount" --argjson monitoring_window_slots "$cover_monitoring_window_slots" --argjson required_observations "$cover_policy_required_observations" --argjson covered_notional "$cover_notional" --argjson premium_paid "$cover_premium_paid" --argjson breach_elapsed "$cover_breach_elapsed_actual" --argjson observation_count "$cover_observation_count_actual" --argjson claim_payout "$cover_expected_claim_payout" '[ 1, $lower_bound, $upper_bound, $payout_amount, $monitoring_window_slots, $required_observations, $covered_notional, $premium_paid, 3, $breach_elapsed, $observation_count, $claim_payout ]')"
+assert_view_result_equals "cover policy" "$cover_policy_view_json" "$(jq -cn --argjson lower_bound "$cover_lower_bound" --argjson upper_bound "$cover_upper_bound" --argjson payout_amount "$cover_payout_amount" --argjson breach_duration_slots "$cover_breach_duration_slots" --argjson required_observations "$cover_policy_required_observations" --argjson covered_notional "$cover_notional" --argjson premium_paid "$cover_premium_paid" --argjson breach_elapsed "$cover_breach_elapsed_actual" --argjson observation_count "$cover_observation_count_actual" --argjson claim_payout "$cover_expected_claim_payout" '[ 1, $lower_bound, $upper_bound, $payout_amount, $breach_duration_slots, $required_observations, $covered_notional, $premium_paid, 3, $breach_elapsed, $observation_count, $claim_payout ]')"
 fi
 
 if [[ "$smoke_scope" != "foundation" ]]; then
 assert_view_result_equals "intent state" "$intent_state_view_json" "$(jq -cn --argjson amount_in "$intent_amount_in" --argjson min_out "$intent_min_out" --argjson solver_fee_bps "$intent_solver_fee_bps" --argjson deadline_slot "$intent_deadline_slot" --argjson nonce "$intent_nonce" --argjson amount_out "$intent_amount_out" --argjson fee "$intent_expected_fee" '[ 1, 2, $amount_in, $min_out, $solver_fee_bps, $deadline_slot, $nonce, 1, $amount_out, $fee ]')"
-assert_view_result_equals "vault state" "$vault_state_view_json" "$(jq -cn --argjson strategy_code "$vault_strategy_code" --argjson async_redeem "$vault_async_redeem" --argjson assets "$(( vault_deposit_amount - vault_redeem_shares ))" '[ 1, $strategy_code, $async_redeem, $assets, $assets ]')"
-assert_view_result_equals "vault position" "$vault_position_view_json" "$(( vault_deposit_amount - vault_redeem_shares ))"
+assert_view_result_equals "vault state" "$vault_state_view_json" "$vault_state_expected_json"
+assert_view_result_equals "vault pending assets" "$vault_pending_assets_view_json" "$vault_pending_assets_before"
 assert_view_result_equals "operator state" "$operator_state_view_json" "$(jq -cn --argjson min_bond "$operator_min_bond" --argjson bonded "$operator_bond_amount" --argjson health "$operator_health_bps" --argjson slot "$operator_heartbeat_slot" '[ 1, $min_bond, $bonded, $health, $slot, 0, 0 ]')"
 assert_view_result_equals "margin account health" "$margin_account_health_view_json" '[1,0,0,10000,1]'
 assert_view_result_equals "rwa market state" "$rwa_market_state_view_json" "$(jq -cn --argjson nav "$rwa_report_nav_per_share" --argjson shares "$rwa_report_total_shares" --argjson redeemed "$rwa_redeem_shares" '[ 1, $nav, ($shares - $redeemed), 1 ]')"
@@ -2853,15 +2944,18 @@ report_json="$(jq -n \
   --arg perps_liquidation_recover_oracle_tx_hash "$perps_liquidation_recover_oracle_tx_hash" \
   --arg perps_liquidation_requeue_oracle_tx_hash "$perps_liquidation_requeue_oracle_tx_hash" \
   --arg perps_liquidation_execute_oracle_tx_hash "$perps_liquidation_execute_oracle_tx_hash" \
+  --arg options_shout_fund_tx_hash "$options_shout_fund_tx_hash" \
   --arg options_shout_buy_tx_hash "$options_shout_buy_tx_hash" \
   --arg options_shout_mark_tx_hash "$options_shout_mark_tx_hash" \
   --arg options_shout_final_mark_tx_hash "$options_shout_final_mark_tx_hash" \
   --arg options_shout_exercise_tx_hash "$options_shout_exercise_tx_hash" \
+  --arg options_outperformance_fund_tx_hash "$options_outperformance_fund_tx_hash" \
   --arg options_outperformance_buy_tx_hash "$options_outperformance_buy_tx_hash" \
   --arg options_outperformance_settle_tx_hash "$options_outperformance_settle_tx_hash" \
   --arg options_outperformance_exercise_tx_hash "$options_outperformance_exercise_tx_hash" \
   --arg cover_reserve_topup_tx_hash "$cover_reserve_topup_tx_hash" \
   --arg cover_register_tx_hash "$cover_register_tx_hash" \
+  --arg cover_arm_tx_hash "$cover_arm_tx_hash" \
   --arg cover_trigger_1_tx_hash "$cover_trigger_1_tx_hash" \
   --arg cover_trigger_2_tx_hash "$cover_trigger_2_tx_hash" \
   --arg cover_trigger_3_tx_hash "$cover_trigger_3_tx_hash" \
@@ -2885,7 +2979,8 @@ report_json="$(jq -n \
   --arg intent_open_tx_hash "$intent_open_tx_hash" \
   --arg intent_fill_tx_hash "$intent_fill_tx_hash" \
   --arg intent_replay_rejection "$intent_replay_rejection" \
-  --arg vault_register_tx_hash "$vault_register_tx_hash" \
+  --arg vault_share_asset_rejection "$vault_share_asset_rejection" \
+  --arg vault_share_mint_rejection "$vault_share_mint_rejection" \
   --arg vault_deposit_tx_hash "$vault_deposit_tx_hash" \
   --arg vault_request_redeem_tx_hash "$vault_request_redeem_tx_hash" \
   --arg vault_claim_redeem_tx_hash "$vault_claim_redeem_tx_hash" \
@@ -2897,6 +2992,7 @@ report_json="$(jq -n \
   --arg operator_unbonded_rejection "$operator_unbonded_rejection" \
   --arg margin_register_market_tx_hash "$margin_register_market_tx_hash" \
   --arg margin_deposit_collateral_tx_hash "$margin_deposit_collateral_tx_hash" \
+  --arg margin_approve_exposure_tx_hash "$margin_approve_exposure_tx_hash" \
   --arg margin_lock_exposure_tx_hash "$margin_lock_exposure_tx_hash" \
   --arg margin_liquidate_account_tx_hash "$margin_liquidate_account_tx_hash" \
   --arg margin_unhealthy_withdraw_rejection "$margin_unhealthy_withdraw_rejection" \
@@ -2958,7 +3054,8 @@ report_json="$(jq -n \
   --argjson job_mirror_result "$job_mirror_result_json" \
   --argjson intent_state_result "$(contract_view_result_json "$intent_state_view_json")" \
   --argjson vault_state_result "$(contract_view_result_json "$vault_state_view_json")" \
-  --argjson vault_position_result "$(contract_view_result_json "$vault_position_view_json")" \
+  --argjson vault_state_before_result "$(contract_view_result_json "$vault_state_before_view_json")" \
+  --argjson vault_pending_assets_result "$(contract_view_result_json "$vault_pending_assets_view_json")" \
   --argjson operator_state_result "$(contract_view_result_json "$operator_state_view_json")" \
   --argjson margin_account_health_result "$(contract_view_result_json "$margin_account_health_view_json")" \
   --argjson rwa_market_state_result "$(contract_view_result_json "$rwa_market_state_view_json")" \
@@ -3091,15 +3188,18 @@ report_json="$(jq -n \
       perps_publish_liquidation_recovery_oracle: ($perps_liquidation_recover_oracle_tx_hash | nullable_tx),
       perps_publish_liquidation_requeue_oracle: ($perps_liquidation_requeue_oracle_tx_hash | nullable_tx),
       perps_publish_liquidation_execute_oracle: ($perps_liquidation_execute_oracle_tx_hash | nullable_tx),
+      options_fund_shout_collateral: ($options_shout_fund_tx_hash | nullable_tx),
       options_buy_shout: ($options_shout_buy_tx_hash | nullable_tx),
       options_publish_shout_mark: ($options_shout_mark_tx_hash | nullable_tx),
       options_publish_shout_final_mark: ($options_shout_final_mark_tx_hash | nullable_tx),
       options_exercise_shout: ($options_shout_exercise_tx_hash | nullable_tx),
+      options_fund_outperformance_collateral: ($options_outperformance_fund_tx_hash | nullable_tx),
       options_buy_outperformance: ($options_outperformance_buy_tx_hash | nullable_tx),
       options_settle_outperformance_series: ($options_outperformance_settle_tx_hash | nullable_tx),
       options_exercise_outperformance: ($options_outperformance_exercise_tx_hash | nullable_tx),
       cover_fund_reserve: ($cover_reserve_topup_tx_hash | nullable_tx),
       cover_register_policy: ($cover_register_tx_hash | nullable_tx),
+      cover_arm: ($cover_arm_tx_hash | nullable_tx),
       cover_trigger_1: ($cover_trigger_1_tx_hash | nullable_tx),
       cover_trigger_2: ($cover_trigger_2_tx_hash | nullable_tx),
       cover_trigger_3: ($cover_trigger_3_tx_hash | nullable_tx),
@@ -3117,7 +3217,6 @@ report_json="$(jq -n \
       automation_complete_run: ($job_complete_tx_hash | nullable_tx),
       intent_open: ($intent_open_tx_hash | nullable_tx),
       intent_fill: ($intent_fill_tx_hash | nullable_tx),
-      vault_register: ($vault_register_tx_hash | nullable_tx),
       vault_deposit: ($vault_deposit_tx_hash | nullable_tx),
       vault_request_redeem: ($vault_request_redeem_tx_hash | nullable_tx),
       vault_claim_redeem: ($vault_claim_redeem_tx_hash | nullable_tx),
@@ -3128,6 +3227,7 @@ report_json="$(jq -n \
       operator_claim_fees: ($operator_claim_fees_tx_hash | nullable_tx),
       margin_register_market: ($margin_register_market_tx_hash | nullable_tx),
       margin_deposit_collateral: ($margin_deposit_collateral_tx_hash | nullable_tx),
+      margin_approve_exposure: ($margin_approve_exposure_tx_hash | nullable_tx),
       margin_lock_exposure: ($margin_lock_exposure_tx_hash | nullable_tx),
       margin_liquidate_account: ($margin_liquidate_account_tx_hash | nullable_tx),
       rwa_issue_lot: ($rwa_issue_lot_tx_hash | nullable_tx),
@@ -3151,6 +3251,8 @@ report_json="$(jq -n \
       intent_replay: $intent_replay_rejection,
       unregistered_operator: $operator_unbonded_rejection,
       unhealthy_margin_withdraw: $margin_unhealthy_withdraw_rejection,
+      vault_share_asset_already_bound: $vault_share_asset_rejection,
+      vault_share_asset_is_underlying: $vault_share_mint_rejection,
       duplicate_rwa_issue: $rwa_duplicate_issue_rejection,
       disabled_dlmm_hook: $dlmm_disabled_hook_rejection
     },
@@ -3199,7 +3301,8 @@ report_json="$(jq -n \
       automation_mirror_job: $job_mirror_result,
       intent_state: $intent_state_result,
       vault_state: $vault_state_result,
-      vault_position: $vault_position_result,
+      vault_state_before: $vault_state_before_result,
+      vault_pending_assets: $vault_pending_assets_result,
       operator_state: $operator_state_result,
       margin_account_health: $margin_account_health_result,
       rwa_market_state: $rwa_market_state_result,
@@ -3295,10 +3398,12 @@ echo "local smoke options factory config: $(contract_view_result_json "$options_
 echo "local smoke options factory treasury: $(contract_view_result_json "$options_factory_treasury_view_json")"
 echo "local smoke options factory shout series: $(contract_view_result_json "$options_factory_shout_series_view_json")"
 echo "local smoke options factory outperformance series: $(contract_view_result_json "$options_factory_outperformance_series_view_json")"
+print_smoke_tx "options fund-shout-collateral" "$options_shout_fund_tx_hash"
 print_smoke_tx "options buy-shout" "$options_shout_buy_tx_hash"
 print_smoke_tx "options publish-shout-mark" "$options_shout_mark_tx_hash"
 print_smoke_tx "options publish-shout-final-mark" "$options_shout_final_mark_tx_hash"
 print_smoke_tx "options exercise-shout" "$options_shout_exercise_tx_hash"
+print_smoke_tx "options fund-outperformance-collateral" "$options_outperformance_fund_tx_hash"
 print_smoke_tx "options buy-outperformance" "$options_outperformance_buy_tx_hash"
 print_smoke_tx "options settle-outperformance" "$options_outperformance_settle_tx_hash"
 print_smoke_tx "options exercise-outperformance" "$options_outperformance_exercise_tx_hash"
@@ -3306,6 +3411,7 @@ echo "local smoke options factory shout position: $(contract_view_result_json "$
 echo "local smoke options factory outperformance position: $(contract_view_result_json "$options_factory_outperformance_position_view_json")"
 print_smoke_tx "cover fund-reserve" "$cover_reserve_topup_tx_hash"
 print_smoke_tx "cover register-policy" "$cover_register_tx_hash"
+print_smoke_tx "cover arm" "$cover_arm_tx_hash"
 print_smoke_tx "cover trigger-1" "$cover_trigger_1_tx_hash"
 print_smoke_tx "cover trigger-2" "$cover_trigger_2_tx_hash"
 print_smoke_tx "cover trigger-3" "$cover_trigger_3_tx_hash"
@@ -3329,12 +3435,11 @@ echo "local smoke automation mirror result: $(contract_view_result_json "$job_mi
 print_smoke_tx "intent open" "$intent_open_tx_hash"
 print_smoke_tx "intent fill" "$intent_fill_tx_hash"
 echo "local smoke intent state: $(contract_view_result_json "$intent_state_view_json")"
-print_smoke_tx "vault register" "$vault_register_tx_hash"
 print_smoke_tx "vault deposit" "$vault_deposit_tx_hash"
 print_smoke_tx "vault request-redeem" "$vault_request_redeem_tx_hash"
 print_smoke_tx "vault claim-redeem" "$vault_claim_redeem_tx_hash"
 echo "local smoke vault state: $(contract_view_result_json "$vault_state_view_json")"
-echo "local smoke vault position: $(contract_view_result_json "$vault_position_view_json")"
+echo "local smoke vault pending assets: $(contract_view_result_json "$vault_pending_assets_view_json")"
 print_smoke_tx "operator register" "$operator_register_tx_hash"
 print_smoke_tx "operator bond" "$operator_bond_tx_hash"
 print_smoke_tx "operator heartbeat" "$operator_heartbeat_tx_hash"
@@ -3343,6 +3448,7 @@ print_smoke_tx "operator claim-fees" "$operator_claim_fees_tx_hash"
 echo "local smoke operator state: $(contract_view_result_json "$operator_state_view_json")"
 print_smoke_tx "margin register-market" "$margin_register_market_tx_hash"
 print_smoke_tx "margin deposit-collateral" "$margin_deposit_collateral_tx_hash"
+print_smoke_tx "margin approve-exposure" "$margin_approve_exposure_tx_hash"
 print_smoke_tx "margin lock-exposure" "$margin_lock_exposure_tx_hash"
 print_smoke_tx "margin liquidate" "$margin_liquidate_account_tx_hash"
 echo "local smoke margin account health: $(contract_view_result_json "$margin_account_health_view_json")"

@@ -36,6 +36,9 @@ seiyaku SccpBridge {
         TransferMissing = 25,
         InvalidAmount = 26,
         MessageConsumed = 27,
+        SelfTransfer = 28,
+        AssetPaused = 29,
+        ReleaseExceedsLocked = 30,
     }
 
     state int BridgeInitialized;
@@ -53,6 +56,8 @@ seiyaku SccpBridge {
     state StateMap<Name, int> AssetDecimals;
     state StateMap<Name, quantity> AssetListingPaid;
     state StateMap<Name, AccountId> AssetVaultAccount;
+    state StateMap<Name, quantity> AssetLockedTotal;
+    state StateMap<AssetDefinitionId, int> GuardianPausedAsset;
 
     state StateMap<Name, AccountId> RouteOwner;
     state StateMap<Name, Name> RouteAssetKey;
@@ -139,6 +144,14 @@ seiyaku SccpBridge {
         return AssetVaultAccount.get(asset_key).unwrap_or(TreasuryAccount);
     }
 
+    fn asset_locked_value(Name asset_key) -> quantity {
+        return AssetLockedTotal.get(asset_key).unwrap_or(zero_quantity());
+    }
+
+    fn asset_guardian_paused(AssetDefinitionId asset) -> int {
+        return GuardianPausedAsset.get(asset).unwrap_or(0);
+    }
+
     fn assert_route_exists(Name route) {
         require(RouteAssetKey.contains(route), SccpBridgeError::RouteMissing);
         require(RouteOwner.contains(route), SccpBridgeError::RouteMissing);
@@ -174,6 +187,16 @@ seiyaku SccpBridge {
         );
     }
 
+    // A guardian pause is recorded on the ledger asset, not on a route or an
+    // asset key, so it covers every route that moves the asset, whenever the
+    // route or its asset key was created.
+    fn assert_route_asset_not_paused(Name route) {
+        require(
+            asset_guardian_paused(route_local_asset_value(route)) == 0,
+            SccpBridgeError::AssetPaused,
+        );
+    }
+
     fn assert_route_not_governed(Name route) {
         require(
             RouteGoverned.get(route).unwrap_or(0) == 0,
@@ -191,7 +214,8 @@ seiyaku SccpBridge {
         AssetDefinitionId asset,
         quantity amount,
     ) {
-        if amount > zero_quantity() && source != destination {
+        if amount > zero_quantity() {
+            require(source != destination, SccpBridgeError::SelfTransfer);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,
@@ -202,12 +226,15 @@ seiyaku SccpBridge {
     }
 
     fn charge_listing_fee(AccountId registrant) {
-        move_asset_if_needed(
-            source: registrant,
-            destination: TreasuryAccount,
-            asset: ListingFeeAsset,
-            amount: ListingFeeAmount,
-        );
+        // The treasury owes its own listing fee to itself: nothing moves and no credit is created.
+        if registrant != TreasuryAccount {
+            move_asset_if_needed(
+                source: registrant,
+                destination: TreasuryAccount,
+                asset: ListingFeeAsset,
+                amount: ListingFeeAmount,
+            );
+        }
     }
 
     fn store_route(
@@ -242,6 +269,7 @@ seiyaku SccpBridge {
                 asset: local_asset,
                 amount: amount,
             );
+            AssetLockedTotal[asset_key] = asset_locked_value(asset_key) + amount;
         } else {
             ledger::asset::burn(account: sender, asset_definition: local_asset, amount: amount);
         }
@@ -252,12 +280,20 @@ seiyaku SccpBridge {
         let local_asset = route_local_asset_value(route);
         let vault = route_vault_value(route);
         if asset_home_domain_value(asset_key) == sora_domain() {
-            move_asset_if_needed(
-                source: vault,
-                destination: recipient,
-                asset: local_asset,
-                amount: amount,
-            );
+            // Only what was locked through this asset key can be released. The
+            // vault account may hold other funds; they are not the bridge's.
+            let locked = asset_locked_value(asset_key);
+            require(amount <= locked, SccpBridgeError::ReleaseExceedsLocked);
+            AssetLockedTotal[asset_key] = locked - amount;
+            // A release addressed to the vault account is already where it belongs.
+            if recipient != vault {
+                move_asset_if_needed(
+                    source: vault,
+                    destination: recipient,
+                    asset: local_asset,
+                    amount: amount,
+                );
+            }
         } else {
             ledger::asset::mint(account: recipient, asset_definition: local_asset, amount: amount);
         }
@@ -395,10 +431,14 @@ seiyaku SccpBridge {
         RouteEnabled[route] = 0;
     }
 
-    kotoage fn emergency_pause_route(Name route) authorize(Admin) {
+    kotoage fn emergency_pause_asset(Name asset_key) authorize(Admin) {
         assert_owner_or_guardian();
-        assert_route_exists(route);
-        RouteEnabled[route] = 0;
+        GuardianPausedAsset[registered_asset_value(asset_key)] = 1;
+    }
+
+    kotoage fn lift_asset_pause(Name asset_key) authorize(Admin) {
+        assert_owner();
+        GuardianPausedAsset[registered_asset_value(asset_key)] = 0;
     }
 
     kotoage fn resume_route(Name route) authorize(Entry) {
@@ -417,6 +457,7 @@ seiyaku SccpBridge {
     ) authorize(AssetOps) -> int {
         assert_route_exists(route);
         require(RouteEnabled.get(route).unwrap_or(0) == 1, SccpBridgeError::RouteDisabled);
+        assert_route_asset_not_paused(route);
         require(!OutboundRoute.contains(transfer), SccpBridgeError::TransferExists);
         require(amount > zero_quantity(), SccpBridgeError::InvalidAmount);
         let next_nonce = NextOutboundNonce.get(route).unwrap_or(1);
@@ -441,6 +482,7 @@ seiyaku SccpBridge {
         assert_proof_authority();
         assert_route_exists(route);
         require(RouteEnabled.get(route).unwrap_or(0) == 1, SccpBridgeError::RouteDisabled);
+        assert_route_asset_not_paused(route);
         require(amount > zero_quantity(), SccpBridgeError::InvalidAmount);
         require(
             ConsumedInbound.get(message_id).unwrap_or(0) == 0,
@@ -485,6 +527,13 @@ seiyaku SccpBridge {
 
     view fn asset_vault_account(Name asset_key) authorize(anyone) -> AccountId {
         return asset_vault_value(asset_key);
+    }
+
+    view fn asset_custody(Name asset_key) authorize(anyone) -> (int, quantity) {
+        return (
+            asset_guardian_paused(registered_asset_value(asset_key)),
+            asset_locked_value(asset_key)
+        );
     }
 
     view fn mirror_route(Name route) authorize(anyone) -> (int, int, int, int) {

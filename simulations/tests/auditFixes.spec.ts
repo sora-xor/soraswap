@@ -331,9 +331,30 @@ class N3xFeeReserveModel {
   feeReserves: AssetBuckets = { usdt: 0, usdc: 0, kusd: 0 };
   totalN3x = 0;
 
-  constructor(private readonly mintFeeBps: number, private readonly redeemFeeBps: number) {
+  // Basis points of each coin in the basket, summing to 10_000, and the deviation a deposit may
+  // leave (`set_target_tolerance_bps`, 0 until the owner sets it).
+  private targetToleranceBps = 0;
+
+  constructor(
+    private readonly mintFeeBps: number,
+    private readonly redeemFeeBps: number,
+    private readonly targets: AssetBuckets = { usdt: 5_000, usdc: 2_500, kusd: 2_500 }
+  ) {
     this.validateFee(mintFeeBps);
     this.validateFee(redeemFeeBps);
+    if (Object.values(targets).some((bps) => !isSafeInteger(bps) || bps < 0) || this.sum(targets) !== 10_000) {
+      throw new Error("invalid target");
+    }
+  }
+
+  setTargetTolerance(caller: string, toleranceBps: number, owner = "owner"): void {
+    if (caller !== owner) {
+      throw new Error("hub owner mismatch");
+    }
+    if (!isSafeInteger(toleranceBps) || toleranceBps < 0 || toleranceBps > 10_000) {
+      throw new Error("invalid target tolerance");
+    }
+    this.targetToleranceBps = toleranceBps;
   }
 
   mint(input: AssetBuckets): number {
@@ -347,6 +368,9 @@ class N3xFeeReserveModel {
     }
     const fees = this.fees(input, this.mintFeeBps);
     const net = this.subtract(input, fees);
+    if (!this.depositOnTarget(net)) {
+      throw new Error("deposit off target");
+    }
     const minted = this.sum(net);
     if (minted <= 0) {
       throw new Error("zero mint");
@@ -402,6 +426,34 @@ class N3xFeeReserveModel {
 
   vaultBacking(): number {
     return this.sum(this.basket) + this.sum(this.feeReserves);
+  }
+
+  // `deposit_on_target`: the largest deviation after the deposit is within the tolerance, or
+  // no larger than the largest deviation before it. Cross-multiplied, so nothing is divided.
+  // An empty basket's first deposit has to be within the tolerance.
+  private depositOnTarget(net: AssetBuckets): boolean {
+    const before = { ...this.basket };
+    const after = { usdt: before.usdt + net.usdt, usdc: before.usdc + net.usdc, kusd: before.kusd + net.kusd };
+    const totalBefore = this.sum(before);
+    const totalAfter = this.sum(after);
+    const gapAfter = this.largestTargetGap(after);
+    if (gapAfter <= this.targetToleranceBps * totalAfter) {
+      return true;
+    }
+    if (totalBefore === 0) {
+      return false;
+    }
+    return gapAfter * totalBefore <= this.largestTargetGap(before) * totalAfter;
+  }
+
+  // |10_000 * coin / total - target| * total for the coin furthest from its target.
+  private largestTargetGap(basket: AssetBuckets): number {
+    const total = this.sum(basket);
+    return Math.max(
+      Math.abs(10_000 * basket.usdt - this.targets.usdt * total),
+      Math.abs(10_000 * basket.usdc - this.targets.usdc * total),
+      Math.abs(10_000 * basket.kusd - this.targets.kusd * total)
+    );
   }
 
   private validateFee(feeBps: number): void {
@@ -486,95 +538,159 @@ class IntentSettlementModel {
   }
 }
 
+// `contracts/vaults/manager.ko`: shares are bearer tokens minted one for one with the assets
+// paid in; whoever holds them may redeem. A redemption's claim slot is the request's block
+// height plus the vault's delay (none for a synchronous vault, 1 by default for an async one).
 class VaultManagerModel {
-  private readonly vaults = new Set<string>();
-  private readonly positionOwner = new Map<string, string>();
-  private readonly positionVault = new Map<string, string>();
-  private readonly positionShares = new Map<string, number>();
+  private readonly vaults = new Map<string, {
+    owner: string;
+    shareAsset: string;
+    custody: string;
+    asyncRedeem: boolean;
+    redeemDelaySlots: number | undefined;
+    totalShares: number;
+    pendingAssets: number;
+  }>();
+  private readonly vaultByShareAsset = new Map<string, string>();
+  private readonly underlyingAssets = new Set<string>();
+  private readonly shareBalances = new Map<string, number>();
   private readonly requests = new Map<string, { owner: string; vault: string; shares: number; claimSlot: number; status: number }>();
 
-  registerVault(vaultId: string): void {
+  registerVault(
+    caller: string,
+    vaultId: string,
+    underlyingAsset: string,
+    shareAsset: string,
+    custody: string,
+    asyncRedeem: boolean
+  ): void {
     if (this.vaults.has(vaultId)) {
       throw new Error("vault exists");
     }
-    this.vaults.add(vaultId);
-  }
-
-  deposit(caller: string, vaultId: string, positionId: string, amount: number): void {
-    this.requireVault(vaultId);
-    requirePositiveSafeInteger(amount, "invalid deposit");
-    if (this.positionOwner.has(positionId)) {
-      this.requirePosition(caller, vaultId, positionId);
-    } else {
-      this.positionOwner.set(positionId, caller);
-      this.positionVault.set(positionId, vaultId);
-      this.positionShares.set(positionId, 0);
+    // A share token is the whole claim on a vault, so it names one vault only.
+    if (this.vaultByShareAsset.has(shareAsset)) {
+      throw new Error("share asset already bound");
     }
-    this.positionShares.set(positionId, (this.positionShares.get(positionId) ?? 0) + amount);
+    // Minting an asset a vault holds as backing would create it from nothing.
+    if (shareAsset === underlyingAsset || this.underlyingAssets.has(shareAsset)) {
+      throw new Error("share asset is underlying");
+    }
+    this.vaultByShareAsset.set(shareAsset, vaultId);
+    this.underlyingAssets.add(underlyingAsset);
+    this.vaults.set(vaultId, {
+      owner: caller,
+      shareAsset,
+      custody,
+      asyncRedeem,
+      redeemDelaySlots: undefined,
+      totalShares: 0,
+      pendingAssets: 0
+    });
   }
 
-  requestRedeem(caller: string, vaultId: string, requestId: string, positionId: string, shares: number, claimSlot: number): void {
-    this.requireVault(vaultId);
+  setRedeemDelay(caller: string, vaultId: string, delaySlots: number): void {
+    const vault = this.requireVault(vaultId);
+    if (vault.owner !== caller) {
+      throw new Error("vault owner mismatch");
+    }
+    if (!vault.asyncRedeem || !isSafeInteger(delaySlots) || delaySlots < 1 || delaySlots > 1_000_000) {
+      throw new Error("invalid redeem delay");
+    }
+    vault.redeemDelaySlots = delaySlots;
+  }
+
+  deposit(caller: string, vaultId: string, amount: number): void {
+    const vault = this.requireVault(vaultId);
+    requirePositiveSafeInteger(amount, "invalid deposit");
+    // A transfer from the custody account to itself moves nothing.
+    if (caller === vault.custody) {
+      throw new Error("self transfer");
+    }
+    this.creditShares(caller, vault.shareAsset, amount);
+    vault.totalShares += amount;
+  }
+
+  transferShares(from: string, to: string, vaultId: string, amount: number): void {
+    const vault = this.requireVault(vaultId);
+    this.debitShares(from, vault.shareAsset, amount);
+    this.creditShares(to, vault.shareAsset, amount);
+  }
+
+  requestRedeem(caller: string, vaultId: string, requestId: string, shares: number, blockHeight: number): number {
+    const vault = this.requireVault(vaultId);
     if (this.requests.has(requestId)) {
       throw new Error("request exists");
     }
     requirePositiveSafeInteger(shares, "invalid shares");
-    requireNonNegativeSafeInteger(claimSlot, "invalid claim slot");
-    this.requirePosition(caller, vaultId, positionId);
-    const currentShares = this.positionShares.get(positionId) ?? 0;
-    if (currentShares < shares) {
+    if (vault.totalShares < shares) {
       throw new Error("insufficient shares");
     }
-    this.positionShares.set(positionId, currentShares - shares);
+    this.debitShares(caller, vault.shareAsset, shares);
+    vault.totalShares -= shares;
+    vault.pendingAssets += shares;
+    const delay = vault.asyncRedeem ? vault.redeemDelaySlots ?? 1 : 0;
+    const claimSlot = blockHeight + delay;
     this.requests.set(requestId, { owner: caller, vault: vaultId, shares, claimSlot, status: 1 });
+    return claimSlot;
   }
 
-  claimRedeem(caller: string, requestId: string, blockHeight: number): void {
+  claimRedeem(caller: string, requestId: string, blockHeight: number): number {
     const request = this.requests.get(requestId);
     if (!request) {
       throw new Error("request missing");
     }
-    requireNonNegativeSafeInteger(blockHeight, "invalid block height");
     if (request.owner !== caller) {
       throw new Error("request owner mismatch");
     }
-    if (request.status !== 1) {
+    if (request.status !== 1 && request.status !== 3) {
       throw new Error("request not open");
     }
-    if (blockHeight < request.claimSlot) {
+    if (request.status === 1 && blockHeight < request.claimSlot) {
       throw new Error("claim not ready");
     }
+    this.requireVault(request.vault).pendingAssets -= request.shares;
     request.status = 2;
+    return request.shares;
   }
 
-  shares(positionId: string): number {
-    return this.positionShares.get(positionId) ?? 0;
+  shareBalance(holder: string, vaultId: string): number {
+    return this.shareBalances.get(`${holder}/${this.requireVault(vaultId).shareAsset}`) ?? 0;
   }
 
-  private requireVault(vaultId: string): void {
-    if (!this.vaults.has(vaultId)) {
+  private creditShares(holder: string, shareAsset: string, amount: number): void {
+    const key = `${holder}/${shareAsset}`;
+    this.shareBalances.set(key, (this.shareBalances.get(key) ?? 0) + amount);
+  }
+
+  // The ledger refuses to burn or move more share tokens than the holder has.
+  private debitShares(holder: string, shareAsset: string, amount: number): void {
+    const key = `${holder}/${shareAsset}`;
+    const balance = this.shareBalances.get(key) ?? 0;
+    if (balance < amount) {
+      throw new Error("insufficient share balance");
+    }
+    this.shareBalances.set(key, balance - amount);
+  }
+
+  private requireVault(vaultId: string) {
+    const vault = this.vaults.get(vaultId);
+    if (!vault) {
       throw new Error("vault missing");
     }
-  }
-
-  private requirePosition(caller: string, vaultId: string, positionId: string): void {
-    if (!this.positionOwner.has(positionId)) {
-      throw new Error("position missing");
-    }
-    if (this.positionOwner.get(positionId) !== caller) {
-      throw new Error("position owner mismatch");
-    }
-    if (this.positionVault.get(positionId) !== vaultId) {
-      throw new Error("position vault mismatch");
-    }
+    return vault;
   }
 }
 
+// `contracts/margin/portfolio_margin.ko`: an account belongs to the market of its first
+// deposit. Only that market's owner locks and releases exposure, and only up to what the
+// account owner approved.
 class PortfolioMarginModel {
   private readonly marketOwner = new Map<string, string>();
   private readonly accountOwner = new Map<string, string>();
+  private readonly accountMarket = new Map<string, string>();
   private readonly collateral = new Map<string, number>();
   private readonly exposure = new Map<string, number>();
+  private readonly approval = new Map<string, number>();
 
   registerMarket(caller: string, marketId: string): void {
     if (this.marketOwner.has(marketId)) {
@@ -583,26 +699,54 @@ class PortfolioMarginModel {
     this.marketOwner.set(marketId, caller);
   }
 
-  depositCollateral(caller: string, accountKey: string, amount: number): void {
+  depositCollateral(caller: string, marketId: string, accountKey: string, amount: number): void {
+    if (!this.marketOwner.has(marketId)) {
+      throw new Error("market missing");
+    }
     requirePositiveSafeInteger(amount, "invalid collateral");
     if (this.accountOwner.has(accountKey)) {
       this.requireAccountOwner(caller, accountKey);
+      this.requireAccountMarket(marketId, accountKey);
     } else {
       this.accountOwner.set(accountKey, caller);
+      this.accountMarket.set(accountKey, marketId);
     }
     this.collateral.set(accountKey, (this.collateral.get(accountKey) ?? 0) + amount);
   }
 
+  // The account owner's consent: the most the market owner may lock. It can be lowered to the
+  // exposure already locked, not below.
+  approveExposure(caller: string, marketId: string, accountKey: string, maxExposure: number): void {
+    this.requireAccountOwner(caller, accountKey);
+    this.requireAccountMarket(marketId, accountKey);
+    if (maxExposure < (this.exposure.get(accountKey) ?? 0)) {
+      throw new Error("approval below locked exposure");
+    }
+    this.approval.set(accountKey, maxExposure);
+  }
+
   lockExposure(caller: string, marketId: string, accountKey: string, exposureDelta: number): void {
-    const owner = this.marketOwner.get(marketId);
-    if (!owner) {
-      throw new Error("market missing");
+    this.requireMarketOwner(caller, marketId);
+    this.requireAccount(accountKey);
+    this.requireAccountMarket(marketId, accountKey);
+    requirePositiveSafeInteger(exposureDelta, "invalid exposure");
+    const next = (this.exposure.get(accountKey) ?? 0) + exposureDelta;
+    if (next > (this.approval.get(accountKey) ?? 0)) {
+      throw new Error("exposure not approved");
     }
-    requireNonNegativeSafeInteger(exposureDelta, "invalid exposure");
-    if (owner !== caller) {
-      this.requireAccountOwner(caller, accountKey);
+    this.exposure.set(accountKey, next);
+  }
+
+  releaseExposure(caller: string, marketId: string, accountKey: string, exposureDelta: number): void {
+    this.requireMarketOwner(caller, marketId);
+    this.requireAccount(accountKey);
+    this.requireAccountMarket(marketId, accountKey);
+    requirePositiveSafeInteger(exposureDelta, "invalid exposure");
+    const current = this.exposure.get(accountKey) ?? 0;
+    if (current < exposureDelta) {
+      throw new Error("insufficient exposure");
     }
-    this.exposure.set(accountKey, (this.exposure.get(accountKey) ?? 0) + exposureDelta);
+    this.exposure.set(accountKey, current - exposureDelta);
   }
 
   healthBps(accountKey: string): number {
@@ -613,12 +757,33 @@ class PortfolioMarginModel {
     return Math.floor(((this.collateral.get(accountKey) ?? 0) * 10_000) / exposure);
   }
 
-  private requireAccountOwner(caller: string, accountKey: string): void {
+  private requireMarketOwner(caller: string, marketId: string): void {
+    const owner = this.marketOwner.get(marketId);
+    if (!owner) {
+      throw new Error("market missing");
+    }
+    if (owner !== caller) {
+      throw new Error("market owner mismatch");
+    }
+  }
+
+  private requireAccount(accountKey: string): void {
     if (!this.accountOwner.has(accountKey)) {
       throw new Error("account missing");
     }
+  }
+
+  private requireAccountOwner(caller: string, accountKey: string): void {
+    this.requireAccount(accountKey);
     if (this.accountOwner.get(accountKey) !== caller) {
       throw new Error("account owner mismatch");
+    }
+  }
+
+  private requireAccountMarket(marketId: string, accountKey: string): void {
+    this.requireAccount(accountKey);
+    if (this.accountMarket.get(accountKey) !== marketId) {
+      throw new Error("account market mismatch");
     }
   }
 }
@@ -701,40 +866,83 @@ describe("Audit fix simulations", () => {
     bridge.finalizeInbound("proof-authority", "route", "unsafe", 1);
   });
 
-  test("margin exposure locks require the account owner or market owner", () => {
+  test("only the market owner locks exposure, and only up to what the account owner approved", () => {
     const margin = new PortfolioMarginModel();
     margin.registerMarket("market-controller", "perps");
-    margin.depositCollateral("alice", "alice-margin", 500);
+    margin.registerMarket("spot-controller", "spot");
+    margin.depositCollateral("alice", "perps", "alice-margin", 500);
+    // The first deposit binds the account to its market.
+    expect(() => margin.depositCollateral("alice", "spot", "alice-margin", 1)).toThrow("account market mismatch");
 
-    expect(() => margin.lockExposure("attacker", "perps", "alice-margin", 10_000)).toThrow("account owner mismatch");
-    expect(() => margin.lockExposure("attacker", "perps", "missing-margin", 10)).toThrow("account missing");
+    expect(() => margin.lockExposure("attacker", "perps", "alice-margin", 10_000)).toThrow("market owner mismatch");
+    // The account owner cannot lock exposure on its own account either.
+    expect(() => margin.lockExposure("alice", "perps", "alice-margin", 500)).toThrow("market owner mismatch");
+    expect(() => margin.lockExposure("market-controller", "perps", "missing-margin", 10)).toThrow("account missing");
+    expect(() => margin.lockExposure("spot-controller", "spot", "alice-margin", 10)).toThrow("account market mismatch");
+    expect(() => margin.lockExposure("market-controller", "perps", "alice-margin", 2_500)).toThrow("exposure not approved");
 
+    expect(() => margin.approveExposure("attacker", "perps", "alice-margin", 3_000)).toThrow("account owner mismatch");
+    expect(() => margin.approveExposure("alice", "spot", "alice-margin", 3_000)).toThrow("account market mismatch");
+    margin.approveExposure("alice", "perps", "alice-margin", 3_000);
     margin.lockExposure("market-controller", "perps", "alice-margin", 2_500);
     expect(margin.healthBps("alice-margin")).toBe(2_000);
-    margin.lockExposure("alice", "perps", "alice-margin", 500);
+    expect(() => margin.lockExposure("market-controller", "perps", "alice-margin", 501)).toThrow("exposure not approved");
+    margin.lockExposure("market-controller", "perps", "alice-margin", 500);
     expect(margin.healthBps("alice-margin")).toBe(1_666);
+
+    expect(() => margin.approveExposure("alice", "perps", "alice-margin", 2_999)).toThrow("approval below locked exposure");
+    expect(() => margin.releaseExposure("alice", "perps", "alice-margin", 1_000)).toThrow("market owner mismatch");
+    expect(() => margin.releaseExposure("market-controller", "perps", "alice-margin", 3_001)).toThrow("insufficient exposure");
+    margin.releaseExposure("market-controller", "perps", "alice-margin", 1_000);
+    expect(margin.healthBps("alice-margin")).toBe(2_500);
+    margin.approveExposure("alice", "perps", "alice-margin", 2_000);
   });
 
-  test("vault redemptions are scoped to position owner, position vault, and block-height claim readiness", () => {
+  test("a vault never mints its own or another vault's underlying asset", () => {
     const vault = new VaultManagerModel();
-    vault.registerVault("vault-a");
-    vault.registerVault("vault-b");
-    vault.deposit("alice", "vault-a", "position-a", 100);
+    expect(() => vault.registerVault("owner", "launch", "n3x", "n3x", "custody", true)).toThrow("share asset is underlying");
+    vault.registerVault("owner", "launch", "n3x", "vn3x", "custody", true);
+    expect(() => vault.registerVault("owner", "usdt-vault", "usdt", "n3x", "custody", true)).toThrow("share asset is underlying");
+    // A vault of launch vault share tokens still mints only its own token.
+    vault.registerVault("owner", "wrapped", "vn3x", "wvn3x", "custody", false);
+  });
 
-    expect(() => vault.deposit("bob", "vault-a", "position-a", 1)).toThrow("position owner mismatch");
-    expect(() => vault.requestRedeem("bob", "vault-a", "redeem-bob", "position-a", 10, 5)).toThrow(
-      "position owner mismatch"
-    );
-    expect(() => vault.requestRedeem("alice", "vault-b", "redeem-wrong-vault", "position-a", 10, 5)).toThrow(
-      "position vault mismatch"
-    );
+  test("vault shares are bearer tokens bound to one vault, and claim slots come from the vault's delay", () => {
+    const vault = new VaultManagerModel();
+    vault.registerVault("owner", "vault-a", "n3x", "share-a", "custody-a", true);
+    expect(() => vault.registerVault("owner", "vault-b", "n3x", "share-a", "custody-b", true)).toThrow("share asset already bound");
+    vault.registerVault("owner", "vault-sync", "n3x", "share-sync", "custody-sync", false);
 
-    vault.requestRedeem("alice", "vault-a", "redeem-a", "position-a", 40, 10);
-    expect(vault.shares("position-a")).toBe(60);
-    expect(() => vault.claimRedeem("alice", "redeem-a", 9)).toThrow("claim not ready");
-    expect(() => vault.claimRedeem("bob", "redeem-a", 10)).toThrow("request owner mismatch");
-    vault.claimRedeem("alice", "redeem-a", 10);
-    expect(() => vault.claimRedeem("alice", "redeem-a", 11)).toThrow("request not open");
+    expect(() => vault.deposit("custody-a", "vault-a", 1)).toThrow("self transfer");
+    vault.deposit("alice", "vault-a", 100);
+    expect(vault.shareBalance("alice", "vault-a")).toBe(100);
+
+    // Whoever holds the tokens may redeem them.
+    vault.transferShares("alice", "bob", "vault-a", 30);
+    expect(vault.requestRedeem("bob", "vault-a", "redeem-bob", 30, 5)).toBe(6);
+    expect(() => vault.requestRedeem("carol", "vault-a", "redeem-carol", 10, 5)).toThrow("insufficient share balance");
+    expect(() => vault.requestRedeem("alice", "vault-a", "redeem-bob", 10, 5)).toThrow("request exists");
+    expect(() => vault.requestRedeem("alice", "vault-a", "redeem-too-many", 71, 5)).toThrow("insufficient shares");
+
+    expect(() => vault.setRedeemDelay("alice", "vault-a", 10)).toThrow("vault owner mismatch");
+    expect(() => vault.setRedeemDelay("owner", "vault-a", 0)).toThrow("invalid redeem delay");
+    expect(() => vault.setRedeemDelay("owner", "vault-a", 1_000_001)).toThrow("invalid redeem delay");
+    expect(() => vault.setRedeemDelay("owner", "vault-sync", 10)).toThrow("invalid redeem delay");
+    vault.setRedeemDelay("owner", "vault-a", 10);
+    expect(vault.requestRedeem("alice", "vault-a", "redeem-a", 40, 10)).toBe(20);
+    expect(vault.shareBalance("alice", "vault-a")).toBe(30);
+    expect(() => vault.claimRedeem("alice", "redeem-a", 19)).toThrow("claim not ready");
+    expect(() => vault.claimRedeem("bob", "redeem-a", 20)).toThrow("request owner mismatch");
+    expect(() => vault.claimRedeem("alice", "missing", 20)).toThrow("request missing");
+    expect(vault.claimRedeem("alice", "redeem-a", 20)).toBe(40);
+    expect(() => vault.claimRedeem("alice", "redeem-a", 21)).toThrow("request not open");
+    // The earlier request keeps the claim slot it was given.
+    expect(vault.claimRedeem("bob", "redeem-bob", 6)).toBe(30);
+
+    // A synchronous vault's redemption is claimable in the same block.
+    vault.deposit("alice", "vault-sync", 50);
+    expect(vault.requestRedeem("alice", "vault-sync", "redeem-sync", 50, 7)).toBe(7);
+    expect(vault.claimRedeem("alice", "redeem-sync", 7)).toBe(50);
   });
 
   test("intent fills use block height for expiry and recorded fill slot", () => {
@@ -1015,7 +1223,7 @@ describe("Audit fix simulations", () => {
   });
 
   test("n3x partial redemptions cannot drain fee reserves as basket backing", () => {
-    const n3x = new N3xFeeReserveModel(100, 100);
+    const n3x = new N3xFeeReserveModel(100, 100, { usdt: 10_000, usdc: 0, kusd: 0 });
     const minted = n3x.mint({ usdt: 10_000, usdc: 0, kusd: 0 });
     expect(minted).toBe(9_900);
     expect(n3x.redeemableBacking()).toBe(9_900);
@@ -1040,7 +1248,7 @@ describe("Audit fix simulations", () => {
     expect(() => new N3xFeeReserveModel(0, 10_000)).toThrow("invalid fee");
     expect(() => new N3xFeeReserveModel(0.5, 0)).toThrow("invalid fee");
 
-    const n3x = new N3xFeeReserveModel(0, 0);
+    const n3x = new N3xFeeReserveModel(0, 0, { usdt: 5_000, usdc: 5_000, kusd: 0 });
     expect(n3x.mint({ usdt: 1, usdc: 1, kusd: 0 })).toBe(2);
     expect(() => n3x.redeem(1)).toThrow("zero redemption");
     expect(n3x.redeemableBacking()).toBe(2);
@@ -1049,7 +1257,7 @@ describe("Audit fix simulations", () => {
   });
 
   test("n3x rejects fractional and unsafe amounts without moving basket or reserves", () => {
-    const n3x = new N3xFeeReserveModel(100, 100);
+    const n3x = new N3xFeeReserveModel(100, 100, { usdt: 10_000, usdc: 0, kusd: 0 });
     expect(() => n3x.mint({ usdt: 1.5, usdc: 0, kusd: 0 })).toThrow("invalid usdt");
     expect(() => n3x.mint({ usdt: Number.MAX_SAFE_INTEGER + 1, usdc: 0, kusd: 0 })).toThrow("invalid usdt");
     expect(n3x.redeemableBacking()).toBe(0);
@@ -1063,8 +1271,27 @@ describe("Audit fix simulations", () => {
     expect(n3x.redeem(minted).paid).toEqual({ usdt: 9_801, usdc: 0, kusd: 0 });
   });
 
+  test("n3x deposits must stay within the target tolerance or move the basket toward its targets", () => {
+    expect(() => new N3xFeeReserveModel(0, 0, { usdt: 5_000, usdc: 2_500, kusd: 2_499 })).toThrow("invalid target");
+    const n3x = new N3xFeeReserveModel(0, 0, { usdt: 5_000, usdc: 2_500, kusd: 2_500 });
+    expect(() => n3x.mint({ usdt: 100, usdc: 200, kusd: 300 })).toThrow("deposit off target");
+    // 499 and 501 are 5 bps off their targets: refused at the default tolerance of zero.
+    expect(() => n3x.mint({ usdt: 1_000, usdc: 499, kusd: 501 })).toThrow("deposit off target");
+    expect(() => n3x.setTargetTolerance("attacker", 10)).toThrow("hub owner mismatch");
+    expect(() => n3x.setTargetTolerance("owner", 10_001)).toThrow("invalid target tolerance");
+    n3x.setTargetTolerance("owner", 10);
+    expect(n3x.mint({ usdt: 1_000, usdc: 499, kusd: 501 })).toBe(2_000);
+    expect(() => n3x.mint({ usdt: 0, usdc: 0, kusd: 100 })).toThrow("deposit off target");
+
+    // With no tolerance, a deposit that narrows the largest deviation is still accepted.
+    n3x.setTargetTolerance("owner", 0);
+    expect(n3x.mint({ usdt: 0, usdc: 1, kusd: 0 })).toBe(1);
+    expect(() => n3x.mint({ usdt: 0, usdc: 0, kusd: 1 })).toThrow("deposit off target");
+    expect(n3x.redeemableBacking()).toBe(2_001);
+  });
+
   test("n3x failed fee claims and invalid per-asset deposits leave reserves intact", () => {
-    const n3x = new N3xFeeReserveModel(100, 100);
+    const n3x = new N3xFeeReserveModel(100, 100, { usdt: 0, usdc: 10_000, kusd: 0 });
     expect(() => n3x.mint({ usdt: 0, usdc: -1, kusd: 0 })).toThrow("negative usdc");
     expect(() => n3x.mint({ usdt: 0, usdc: 0, kusd: 1.5 })).toThrow("invalid kusd");
     expect(n3x.mint({ usdt: 0, usdc: 10_000, kusd: 0 })).toBe(9_900);

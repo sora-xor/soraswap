@@ -457,23 +457,57 @@ function runLifecycleTick<T extends { status: string }>(
   };
 }
 
-function applyRangeGovernor(
-  pool: { feePips: number; activeBin: number; targetHasLiquidity: boolean; balances: { base: number; quote: number } },
-  governor: { enabled: boolean; maxFeePips: number; targetActiveBin: number; maxActiveBinDrift: number; nextSlot: number },
-  currentSlot: number
-): number {
-  if (governor.maxFeePips < 0) throw new Error("invalid max fee");
+type GovernorBin = { id: number; base: bigint; quote: bigint };
+
+type GovernorPool = {
+  feePips: number;
+  activeBin: number;
+  bins: readonly GovernorBin[];
+  // Reserves and minimums use the same fixed-point units as their native asset atom.
+  minBase: bigint;
+  baseAtom: bigint;
+  minQuote: bigint;
+  quoteAtom: bigint;
+};
+
+type RangeGovernor = {
+  enabled: boolean;
+  maxFeePips: number;
+  targetActiveBin: number;
+  maxActiveBinDrift: number;
+  cadenceSlots: number;
+  nextSlot: number;
+  lastSlot: number;
+  lastAction: number;
+};
+
+function applyRangeGovernor(pool: GovernorPool, governor: RangeGovernor, currentSlot: number): number {
+  if (governor.maxFeePips < 0 || governor.maxFeePips >= 1_000_000) throw new Error("invalid max fee");
   if (governor.maxActiveBinDrift < 0) throw new Error("invalid drift");
   if (!governor.enabled || currentSlot < governor.nextSlot) return 0;
   let actions = 0;
   if (pool.feePips > governor.maxFeePips) {
     pool.feePips = governor.maxFeePips;
-    actions += 1;
+    actions = 1;
   }
-  if (Math.abs(pool.activeBin - governor.targetActiveBin) > governor.maxActiveBinDrift && pool.targetHasLiquidity) {
-    pool.activeBin = governor.targetActiveBin;
-    actions += 2;
+  const active = pool.activeBin;
+  const target = governor.targetActiveBin;
+  if (governor.maxActiveBinDrift > 0 && Math.abs(active - target) > governor.maxActiveBinDrift) {
+    const indexed = pool.bins.some(bin => bin.id === target);
+    // A floored reserve is executable once at least one whole native atom exceeds the minimum.
+    const inventoryBlocksMove = pool.bins.some(bin => target < active
+      ? target < bin.id && bin.id <= active && bin.quote >= pool.minQuote + pool.quoteAtom
+      : active <= bin.id && bin.id < target && bin.base >= pool.minBase + pool.baseAtom);
+    if (indexed && !inventoryBlocksMove) {
+      pool.activeBin = target;
+      actions += 2;
+    } else {
+      actions += 4;
+    }
   }
+  governor.lastAction = actions;
+  governor.lastSlot = currentSlot;
+  governor.nextSlot = currentSlot + governor.cadenceSlots;
   return actions;
 }
 
@@ -650,22 +684,78 @@ describe("Trigger-native suite simulations", () => {
     expect(() => escrow.cancel("expired", "alice")).toThrow("escrow not open");
   });
 
-  test("range governor is disabled/not-due safe, rejects invalid bounds, avoids asset movement, and repairs only liquid internal drift", () => {
-    const pool = { feePips: 3_000, activeBin: 5, targetHasLiquidity: true, balances: { base: 1_000, quote: 2_000 } };
-    const balancesBefore = { ...pool.balances };
-    const governor = { enabled: false, maxFeePips: 2_500, targetActiveBin: 0, maxActiveBinDrift: 2, nextSlot: 10 };
-    expect(applyRangeGovernor(pool, governor, 20)).toBe(0);
-    governor.enabled = true;
-    expect(applyRangeGovernor(pool, governor, 9)).toBe(0);
-    expect(applyRangeGovernor(pool, governor, 20)).toBe(3);
-    expect(pool).toMatchObject({ feePips: 2_500, activeBin: 0, balances: balancesBefore });
+  describe("range governor", () => {
+    const target = 0;
+    const governor = () => ({
+      enabled: true, maxFeePips: 2_500, targetActiveBin: target, maxActiveBinDrift: 2,
+      cadenceSlots: 4, nextSlot: 10, lastSlot: 0, lastAction: 0,
+    });
+    const poolFor = (activeBin: number, bins: GovernorBin[]): GovernorPool => ({
+      activeBin, bins, feePips: 3_000,
+      minBase: 2n, baseAtom: 10n, minQuote: 3n, quoteAtom: 100n,
+    });
 
-    pool.activeBin = 8;
-    pool.targetHasLiquidity = false;
-    expect(applyRangeGovernor(pool, governor, 21)).toBe(0);
-    expect(pool.activeBin).toBe(8);
-    expect(() => applyRangeGovernor(pool, { ...governor, maxFeePips: -1 }, 21)).toThrow("invalid max fee");
-    expect(() => applyRangeGovernor(pool, { ...governor, maxActiveBinDrift: -1 }, 21)).toThrow("invalid drift");
+    test.each([
+      { active: 5, obstruction: 5, base: 0n, quote: 103n },
+      { active: 5, obstruction: 2, base: 0n, quote: 103n },
+      { active: -5, obstruction: -5, base: 12n, quote: 0n },
+      { active: -5, obstruction: -2, base: 12n, quote: 0n },
+    ])("blocks moving from $active across executable inventory at $obstruction", ({ active, obstruction, base, quote }) => {
+      const targetBin = { id: target, base: active < 0 ? 1_000n : 0n, quote: active > 0 ? 1_000n : 0n };
+      const pool = poolFor(active, [targetBin, { id: obstruction, base, quote }]);
+      const before = pool.bins.map(bin => ({ ...bin }));
+      const config = governor();
+      expect(applyRangeGovernor(pool, config, 10)).toBe(5);
+      expect(pool).toMatchObject({ activeBin: active, feePips: 2_500, bins: before });
+      expect(config).toMatchObject({ lastSlot: 10, lastAction: 5, nextSlot: 14 });
+      expect(applyRangeGovernor(pool, config, 14)).toBe(4);
+      expect(pool.bins).toEqual(before);
+    });
+
+    test.each([
+      { active: 5, targetBase: 0n, targetQuote: 1_000n },
+      { active: -5, targetBase: 1_000n, targetQuote: 0n },
+      { active: 5, targetBase: 0n, targetQuote: 0n },
+    ])("moves from $active through sub-atom dust to an indexed ($targetBase, $targetQuote) target", ({ active, targetBase, targetQuote }) => {
+      const pool = poolFor(active, [
+        { id: target, base: targetBase, quote: targetQuote },
+        { id: active, base: active > 0 ? 1_000n : 11n, quote: active < 0 ? 1_000n : 102n },
+        { id: active > 0 ? 2 : -2, base: 11n, quote: 102n },
+        { id: active > 0 ? -8 : 8, base: active < 0 ? 1_000n : 0n, quote: active > 0 ? 1_000n : 0n },
+      ]);
+      const before = pool.bins.map(bin => ({ ...bin }));
+      const config = governor();
+      expect(applyRangeGovernor(pool, config, 10)).toBe(3);
+      expect(pool).toMatchObject({ activeBin: target, feePips: 2_500, bins: before });
+      expect(config).toMatchObject({ lastSlot: 10, lastAction: 3, nextSlot: 14 });
+    });
+
+    test("records a missing target without moving", () => {
+      const pool = poolFor(5, [{ id: 5, base: 0n, quote: 0n }]);
+      const config = governor();
+      expect(applyRangeGovernor(pool, config, 10)).toBe(5);
+      expect(pool.activeBin).toBe(5);
+    });
+
+    test("respects disabled, due, zero and boundary drift settings", () => {
+      const pool = poolFor(5, [{ id: target, base: 0n, quote: 1_000n }]);
+      const config = governor();
+      config.enabled = false;
+      expect(applyRangeGovernor(pool, config, 20)).toBe(0);
+      config.enabled = true;
+      expect(applyRangeGovernor(pool, config, 9)).toBe(0);
+      expect(config).toMatchObject({ lastSlot: 0, lastAction: 0, nextSlot: 10 });
+      expect(pool).toMatchObject({ activeBin: 5, feePips: 3_000 });
+      config.maxActiveBinDrift = 0;
+      expect(applyRangeGovernor(pool, config, 10)).toBe(1);
+      expect(pool.activeBin).toBe(5);
+      config.maxActiveBinDrift = 5;
+      expect(applyRangeGovernor(pool, config, 14)).toBe(0);
+      expect(pool.activeBin).toBe(5);
+      expect(() => applyRangeGovernor(pool, { ...config, maxFeePips: -1 }, 20)).toThrow("invalid max fee");
+      expect(() => applyRangeGovernor(pool, { ...config, maxFeePips: 1_000_000 }, 20)).toThrow("invalid max fee");
+      expect(() => applyRangeGovernor(pool, { ...config, maxActiveBinDrift: -1 }, 20)).toThrow("invalid drift");
+    });
   });
 
   test("options and cover trigger lifecycle models keep finalized state immutable under replay and stale observations", () => {
@@ -688,6 +778,8 @@ describe("Trigger-native suite simulations", () => {
       expirySlot: 40,
       strikeBps: 10_000
     }, 1);
+    options.fundSeriesCollateral("writer", 1, 1_000, 1);
+    options.fundSeriesCollateral("writer", 2, 1_000, 1);
     const shoutPosition = options.buyShout("alice", 1, 1_000, 10);
     const outperformancePosition = options.buyOutperformance("bob", 2, 1_000, 10);
 
@@ -702,23 +794,39 @@ describe("Trigger-native suite simulations", () => {
       oracleSlot: 40,
       attestationHash: 400
     }, 40);
-    expect(options.exerciseOutperformancePosition("bob", outperformancePosition)).toBe(200);
-    expect(() => options.exerciseOutperformancePosition("bob", outperformancePosition)).toThrow("position inactive");
+    expect(options.exerciseOutperformancePosition("bob", outperformancePosition, 40)).toBe(200);
+    expect(() => options.exerciseOutperformancePosition("bob", outperformancePosition, 40)).toThrow("position inactive");
+    expect(() => options.settleExpiredPosition(outperformancePosition, 40)).toThrow("position inactive");
+    // Unused collateral went back to the writer: 1_000 + 30 - 100 and 1_000 + 30 - 200.
+    expect(options.seriesCollateral(1).freeCollateral).toBe(930);
+    expect(options.seriesCollateral(2).freeCollateral).toBe(830);
 
     const cover = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4 });
     cover.syncAutomation(10, false);
     cover.exitWithdrawalOnly();
+    cover.configureProductTerms({
+      minPremiumRateBps: 500,
+      minTermSlots: 2,
+      maxTermSlots: 64,
+      minBreachDurationSlots: 2,
+      minRequiredObservations: 2,
+      minPayout: 100,
+      minRangeWidthBps: 500
+    });
     cover.fundReserve(10_000);
     const policyId = cover.registerPolicy("carol", {
       lowerBound: 9_500,
       upperBound: 10_500,
       payoutAmount: 1_000,
-      monitoringWindowSlots: 2,
+      termSlots: 2,
+      breachDurationSlots: 2,
       requiredObservations: 2,
       coveredNotional: 1_500,
       premiumPaid: 50
     }, 0);
-    cover.expirePolicy(policyId, 2);
+    // Term end 2 plus the 4-slot stale window.
+    expect(() => cover.expirePolicy(policyId, 6)).toThrow("policy live");
+    cover.expirePolicy(policyId, 7);
     expect(cover.policy(policyId).status).toBe("expired");
     expect(() => cover.recordObservation(policyId, 12_000, 2, 0, 200, 3)).toThrow("policy not active");
     expect(() => cover.routeClaim("carol", policyId)).toThrow("policy not claimable");
@@ -732,7 +840,7 @@ describe("Trigger-native suite simulations", () => {
     const marketId = engine.registerMarket({
       asset: "xor#universal",
       maxLeverageBps: 100_000,
-      maintenanceMarginBps: 1_000,
+      maintenanceMarginBps: 900,
       liquidationFeeBps: 900,
       openInterestCap: 50_000,
       fundingBps: 100,
@@ -741,7 +849,7 @@ describe("Trigger-native suite simulations", () => {
       backlogLimit: 10,
       utilisationClampBps: 10_000,
       liquidationStressLimit: 4
-    });
+    }, 0);
     const oracle = (overrides: Partial<MarketOraclePublication> = {}): MarketOraclePublication => ({
       markPriceBps: 10_000,
       indexPriceBps: 10_000,

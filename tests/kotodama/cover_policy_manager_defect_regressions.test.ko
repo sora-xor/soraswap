@@ -1,0 +1,1857 @@
+module CoverPolicyManagerDefectRegressions {
+    koto_test { target: "../../contracts/cover/policy_manager.ko" }
+
+    // Every test drives the manager through its entry points with real
+    // balances: the cover account is a separate account and the seiyaku holds
+    // the transfer permission for the settlement asset. State is read
+    // directly only to assert on it.
+    fixture cover_market {
+        actor("owner");
+        actor("guardian");
+        actor("oracle");
+        actor("cover");
+        actor("buyer");
+        actor("holder");
+        actor("keeper");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("oracle", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("holder", "AssetOps");
+        grant_seiyaku_permission("cover", "AssetOps");
+        grant_seiyaku_permission("keeper", "Entry");
+        grant_seiyaku_permission("keeper", "AssetOps");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000);
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        register_account("cover");
+        grant_permission("owner", "read_assets:cover");
+        grant_permission("owner", "read_assets:buyer");
+        grant_permission("owner", "read_assets:holder");
+        grant_permission("buyer", "read_assets:cover");
+        grant_permission("holder", "read_assets:cover");
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn settlement() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn held(AccountId account) -> quantity {
+        return ledger::asset::balance(account: account, asset_definition: settlement());
+    }
+
+    // Oracle observations may be 120 slots old and 120 slots apart.
+    fn open_cover(int slot, quantity reserve) {
+        open_cover_with_stale(slot, reserve, 120);
+    }
+
+    fn open_cover_with_stale(int slot, quantity reserve, int stale_slots) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: settlement(),
+                cover_account: test::actor_account("cover"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
+                default_required_observations: 1,
+                oracle_stale_slots: stale_slots,
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "fund_reserve",
+            arguments: { amount: reserve },
+        );
+    }
+
+    // 5% of the payout, terms of 100 to 100_000 slots, a breach of at least
+    // 10 slots seen in at least 2 observations, payouts of at least 100,
+    // ranges at least 1% of their upper bound wide.
+    fn set_terms() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+        );
+    }
+
+    // A policy on the range [90, 110].
+    fn buy(quantity payout, int term, int duration, quantity premium) -> int {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: payout,
+                term_slots: term,
+                breach_duration_slots: duration,
+                required_observations: 2,
+                covered_notional: payout,
+                premium_paid: premium,
+            },
+        );
+    }
+
+    fn observe(int policy_id, decimal price, int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: price,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn units(int value) -> quantity {
+        return match quantity::try_from_int(value: value) {
+            Result::ok(amount) => amount,
+            Result::err(_) => {
+                test::assert(false);
+                0
+            },
+        };
+    }
+
+    fn status_of(int policy_id) -> int {
+        return CoverPolicyStatus.get(policy_id).unwrap_or(0);
+    }
+
+    // The live list is dense, each entry points back at its place, and the
+    // reservation is the sum of the live policies' payouts.
+    fn assert_live_list_consistent() {
+        var live = 0;
+        var reserved = zero_quantity();
+        for offset in range(80) {
+            let policy_id = offset + 1;
+            if policy_id < CoverNextPolicyId {
+                let status = status_of(policy_id);
+                let index = CoverPolicyLiveIndex.get(policy_id).unwrap_or(0);
+                if status == 1 || status == 2 {
+                    live = live + 1;
+                    reserved = reserved
+                        + CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity());
+                    test::assert(index >= 1 && index <= CoverLivePolicyCount);
+                    test::assert(CoverLivePolicyAt.get(index).unwrap_or(0) == policy_id);
+                } else {
+                    test::assert(index == 0);
+                }
+            }
+        }
+        // Every policy this suite creates is inside the 80 looked at above.
+        test::assert(CoverNextPolicyId <= 81);
+        test::assert(live == CoverLivePolicyCount);
+        test::assert(live <= 64);
+        test::assert(reserved == CoverReservedPayout);
+    }
+
+    // Custody: what the cover account holds is what was paid in less what was
+    // paid out, and it covers every live policy's payout.
+    fn assert_custody(quantity funded) {
+        let balance = held(test::actor_account("cover"));
+        test::assert(balance + CoverSettledPayouts == funded + CoverPremiumCollected);
+        test::assert(balance >= CoverReservedPayout);
+        assert_live_list_consistent();
+    }
+
+    // ---- Report 4: the owner sets the terms ----
+
+    #[test(fixture = "cover_market")]
+    fn registration_is_refused_until_the_owner_sets_terms() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 1000,
+            },
+            expected: PolicyManagerError::TermsNotConfigured,
+        );
+        set_terms();
+        test::assert(buy(1000, 1000, 10, 50) == 1);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn product_terms_are_owner_only_and_validated() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::OwnerMismatch,
+        );
+        // A zero rate, a rate above 100%, a zero term, a maximum below the
+        // minimum, a zero breach duration, a breach duration above the longest
+        // term, zero observations, more than 64 observations, a zero payout,
+        // a zero range width, a range width above 100%.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 0,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 10001,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 0,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 99,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 0,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 100001,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 0,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 65,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 0,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 0,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 10001,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::assert(CoverTermsConfigured == 0);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "buyer",
+                kotoage: "product_terms",
+                arguments: {},
+            ),
+            expected: (0, 0, 0, 0, 0, 0, units(0), 0),
+        );
+        set_terms();
+        test::assert(CoverTermsConfigured == 1);
+        test::assert(CoverMinPremiumRateBps == 500);
+        test::assert(CoverMinTermSlots == 100);
+        test::assert(CoverMaxTermSlots == 100000);
+        test::assert(CoverMinBreachDurationSlots == 10);
+        test::assert(CoverMinRequiredObservations == 2);
+        test::assert(CoverMinPayout == 100);
+        test::assert(CoverMinRangeWidthBps == 100);
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "buyer",
+                kotoage: "product_terms",
+                arguments: {},
+            ),
+            expected: (1, 500, 100, 100000, 10, 2, units(100), 100),
+        );
+    }
+
+    #[test(fixture = "cover_market")]
+    fn premium_below_the_minimum_rate_is_refused() {
+        open_cover(10, 100000);
+        set_terms();
+        // 5% of 1000 is 50.
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 49,
+            },
+            expected: PolicyManagerError::InvalidPremium,
+        );
+        test::assert(buy(1000, 1000, 10, 50) == 1);
+        // 5% of 1010 is 50.5: the minimum rounds up to 51.
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1010,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1010,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidPremium,
+        );
+        test::assert(buy(1010, 1000, 10, 51) == 2);
+        test::assert(CoverPremiumCollected == 101);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 101);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn terms_outside_the_owner_bounds_are_refused() {
+        open_cover(10, 100000);
+        set_terms();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 99,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 99,
+                premium_paid: 99,
+            },
+            expected: PolicyManagerError::InvalidPayout,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 99,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidTermSlots,
+        );
+        // A term the owner never offered would hold the reserve for ever.
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 100001,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidTermSlots,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 9,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidBreachDuration,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 1001,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidBreachDuration,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 1,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidRequiredObservations,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 65,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidRequiredObservations,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 110,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidBounds,
+        );
+        test::assert(CoverNextPolicyId == 1);
+        test::assert(CoverLivePolicyCount == 0);
+        test::assert(held(test::actor_account("buyer")) == 100000);
+    }
+
+    // A range is at least the owner's share of its upper bound wide, so the
+    // minimum premium does not buy a range the next price move leaves.
+    #[test(fixture = "cover_market")]
+    fn range_narrower_than_the_minimum_width_is_refused() {
+        open_cover(10, 100000);
+        set_terms();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 99999,
+                upper_bound: 100000,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::RangeTooNarrow,
+        );
+        // 1% of 1000 is 10: a width of 9 is refused, a width of 10 accepted.
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 991,
+                upper_bound: 1000,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::RangeTooNarrow,
+        );
+        test::assert(CoverNextPolicyId == 1);
+        test::assert(held(test::actor_account("buyer")) == 100000);
+        let policy_id = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 990,
+                upper_bound: 1000,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+        );
+        test::assert(policy_id == 1);
+        test::assert(CoverPolicyLowerBound.get(policy_id).unwrap_or(zero_decimal()) == 990);
+        test::assert(CoverPolicyUpperBound.get(policy_id).unwrap_or(zero_decimal()) == 1000);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 50);
+        // At the largest width the owner can ask for, only a range that
+        // starts at zero is wide enough.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 10000,
+            },
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 1,
+                upper_bound: 1000,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::RangeTooNarrow,
+        );
+        let widest = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 0,
+                upper_bound: 1000,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+        );
+        test::assert(widest == 2);
+        assert_custody(100000);
+    }
+
+    // The report's sequence: bounds no real price satisfies, the shortest
+    // terms, a premium of one unit, the whole free reserve as payout.
+    #[test(fixture = "cover_market")]
+    fn policy_bought_while_already_in_breach_is_not_paid() {
+        open_cover(10, 100000);
+        set_terms();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 0,
+                upper_bound: 1,
+                payout_amount: 100000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1,
+                premium_paid: 1,
+            },
+            expected: PolicyManagerError::InvalidPremium,
+        );
+        // Paying the full minimum premium still buys nothing for a breach
+        // that already holds: the price is never seen inside [0, 1].
+        let policy_id = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 0,
+                upper_bound: 1,
+                payout_amount: 100000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1,
+                premium_paid: 5000,
+            },
+        );
+        observe(policy_id, 100, 11);
+        observe(policy_id, 100, 20);
+        observe(policy_id, 100, 40);
+        observe(policy_id, 100, 100);
+        test::assert(status_of(policy_id) == 1);
+        test::assert(CoverPolicyArmed.get(policy_id).unwrap_or(0) == 0);
+        test::assert(CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0);
+        test::assert(CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0) == 0);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyNotClaimable,
+        );
+        // Term ends at 110; the last slot an observation could still be
+        // recorded for it is 230.
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 4);
+        test::assert(CoverReservedPayout == 0);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 5000);
+        test::assert(held(test::actor_account("cover")) == 105000);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn breach_counts_only_after_the_price_was_seen_inside_the_range() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 1000, 10, 50);
+        // Outside the range from the first observation: nothing counts.
+        observe(policy_id, 150, 11);
+        observe(policy_id, 150, 30);
+        test::assert(CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0);
+        test::assert(status_of(policy_id) == 1);
+        // Seen inside the range at 40; the breach that starts at 50 counts.
+        observe(policy_id, 100, 40);
+        test::assert(CoverPolicyArmed.get(policy_id).unwrap_or(0) == 1);
+        observe(policy_id, 150, 50);
+        test::assert(CoverPolicyBreachStartSlot.get(policy_id).unwrap_or(0) == 50);
+        observe(policy_id, 150, 59);
+        test::assert(status_of(policy_id) == 1);
+        observe(policy_id, 150, 60);
+        test::assert(status_of(policy_id) == 2);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 3);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 50 + 1000);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn observation_not_after_registration_is_refused() {
+        open_cover(10, 100000);
+        set_terms();
+        test::set_block_height(height: 50);
+        let policy_id = buy(1000, 1000, 10, 50);
+        test::set_block_height(height: 60);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 100,
+                oracle_slot: 40,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+            expected: PolicyManagerError::ObservationNotAfterRegistration,
+        );
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 100,
+                oracle_slot: 50,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+            expected: PolicyManagerError::ObservationNotAfterRegistration,
+        );
+        test::assert(CoverPolicyArmed.get(policy_id).unwrap_or(0) == 0);
+        test::assert(CoverPolicyLastOracleSlot.get(policy_id).unwrap_or(0) == -1);
+        observe(policy_id, 100, 51);
+        test::assert(CoverPolicyArmed.get(policy_id).unwrap_or(0) == 1);
+    }
+
+    // ---- Report 11: term and breach duration are two terms ----
+
+    // The report's sequence: registered at slot 1000 for 1000 slots, the
+    // price leaves the range at slot 1100 and never returns.
+    #[test(fixture = "cover_market")]
+    fn breach_starting_mid_term_becomes_claimable_after_the_term() {
+        open_cover(10, 100000);
+        set_terms();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 8,
+                enabled: 1,
+            },
+        );
+        test::set_block_height(height: 1000);
+        let policy_id = buy(500, 1000, 1000, 25);
+        observe(policy_id, 100, 1050);
+        for step in range(9) {
+            observe(policy_id, 150, 1100 + step * 100);
+        }
+        observe(policy_id, 150, 1999);
+        test::assert(CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0) == 899);
+        // The term is over at 2000 and the breach is 899 slots old.
+        test::set_block_height(height: 2000);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(status_of(policy_id) == 1);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyLive,
+        );
+        observe(policy_id, 150, 2099);
+        test::assert(status_of(policy_id) == 1);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(status_of(policy_id) == 1);
+        // 1000 slots of breach at 2100, 100 slots after the term.
+        observe(policy_id, 150, 2100);
+        test::assert(CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0) == 1000);
+        test::assert(status_of(policy_id) == 2);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(status_of(policy_id) == 2);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 3);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 25 + 500);
+        test::assert(CoverReservedPayout == 0);
+        test::assert(CoverLivePolicyCount == 0);
+    }
+
+    // A claimable policy whose owner never claims held its live slot and its
+    // reservation for good: only the owner could close it. After the claim
+    // window anyone holding AssetOps pushes the payout to the owner, which
+    // frees the slot; nobody else is ever paid.
+    #[test(fixture = "cover_market")]
+    fn unclaimed_payout_is_pushed_to_the_owner_after_the_claim_window() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 5000, 10, 50);
+        observe(policy_id, 100, 100);
+        observe(policy_id, 150, 2000);
+        observe(policy_id, 150, 2010);
+        test::assert(status_of(policy_id) == 2);
+        test::assert(CoverLivePolicyCount == 1);
+        let window = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "policy_claim_window",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert_eq(actual: window.0, expected: 2010);
+        test::assert_eq(actual: window.1, expected: 2010 + 7200);
+        // Inside the window only the owner claims.
+        test::set_block_height(height: 2010 + 7199);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "push_claim",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::ClaimWindowOpen,
+        );
+        // The lifecycle tick leaves a claimable policy alone; route_claim stays
+        // the owner's and expire_policy does not apply.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: { cadence_slots: 1, max_items_per_tick: 64, enabled: 1 },
+        );
+        test::set_block_height(height: 2010 + 7200);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(status_of(policy_id) == 2);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyNotActive,
+        );
+        let paid = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "push_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(paid == 1000);
+        test::assert(status_of(policy_id) == 3);
+        test::assert(held(test::actor_account("buyer")) == 100000 - 50 + 1000);
+        // The cover account paid out exactly the payout, all of it to the buyer.
+        test::assert(held(test::actor_account("cover")) == 100000 + 50 - 1000);
+        test::assert(CoverLivePolicyCount == 0);
+        test::assert(CoverReservedPayout == 0);
+        test::assert(CoverPolicyClaimPayout.get(policy_id).unwrap_or(zero_quantity()) == 1000);
+        assert_custody(100000);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "push_claim",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyNotClaimable,
+        );
+    }
+
+    #[test(fixture = "cover_market")]
+    fn push_claim_needs_a_claimable_policy() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 100, 10, 50);
+        test::set_block_height(height: 1000000);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "push_claim",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyNotClaimable,
+        );
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "push_claim",
+            arguments: { policy_id: 99 },
+            expected: PolicyManagerError::PolicyMissing,
+        );
+        let window = test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "policy_claim_window",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert_eq(actual: window.0, expected: 0);
+        test::assert_eq(actual: window.1, expected: 0);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn short_breach_inside_a_long_term_is_paid() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 5000, 10, 50);
+        observe(policy_id, 100, 100);
+        observe(policy_id, 150, 2000);
+        observe(policy_id, 150, 2005);
+        test::assert(status_of(policy_id) == 1);
+        observe(policy_id, 150, 2010);
+        test::assert(status_of(policy_id) == 2);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn breach_in_progress_at_term_end_that_ends_expires_the_policy() {
+        open_cover(10, 100000);
+        set_terms();
+        // Term 100 from slot 10: ends at 110. Breach duration 100.
+        let policy_id = buy(1000, 100, 100, 50);
+        observe(policy_id, 100, 20);
+        observe(policy_id, 150, 100);
+        observe(policy_id, 150, 180);
+        // 80 slots of breach, 70 slots after the term.
+        test::set_block_height(height: 300);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyLive,
+        );
+        // The price returns at 190: the breach ends and cannot restart.
+        test::set_block_height(height: 200);
+        observe(policy_id, 100, 190);
+        observe(policy_id, 150, 195);
+        test::assert(CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0);
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 4);
+        test::assert(CoverReservedPayout == 0);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 150,
+                oracle_slot: 231,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+            expected: PolicyManagerError::PolicyNotActive,
+        );
+    }
+
+    #[test(fixture = "cover_market")]
+    fn breach_in_progress_lapses_when_no_observation_can_continue_it() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 100, 100, 50);
+        observe(policy_id, 100, 20);
+        observe(policy_id, 150, 100);
+        observe(policy_id, 150, 180);
+        // An observation of slot 300 recorded at slot 420 would still
+        // continue the breach, so the policy stays open through 420.
+        test::set_block_height(height: 420);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyLive,
+        );
+        test::set_block_height(height: 421);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 4);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn late_observation_continues_a_breach_until_the_lapse() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 100, 100, 50);
+        observe(policy_id, 100, 20);
+        observe(policy_id, 150, 100);
+        observe(policy_id, 150, 180);
+        // Slot 300 is 120 after 180; it is recorded 120 slots late, at 420.
+        test::set_block_height(height: 420);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 150,
+                oracle_slot: 300,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+        test::assert(CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0) == 200);
+        test::assert(status_of(policy_id) == 2);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn breach_cannot_start_after_the_term() {
+        open_cover(10, 100000);
+        set_terms();
+        // Term ends at 110.
+        let policy_id = buy(1000, 100, 10, 50);
+        observe(policy_id, 100, 50);
+        // A breach whose first observation is slot 110 is inside the term,
+        // even when it is recorded late.
+        test::set_block_height(height: 230);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+            expected: PolicyManagerError::PolicyLive,
+        );
+        // One whose first observation is slot 111 is not.
+        observe(policy_id, 150, 111);
+        test::assert(CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0);
+        observe(policy_id, 150, 125);
+        test::assert(CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0);
+        test::assert(status_of(policy_id) == 1);
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(status_of(policy_id) == 4);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn breach_first_observed_in_the_last_slot_of_the_term_counts() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 100, 10, 50);
+        observe(policy_id, 100, 50);
+        test::set_block_height(height: 230);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 150,
+                oracle_slot: 110,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+        test::assert(CoverPolicyBreachStartSlot.get(policy_id).unwrap_or(0) == 110);
+        observe(policy_id, 150, 230);
+        test::assert(status_of(policy_id) == 2);
+    }
+
+    // ---- Report 18: the cap bounds live policies ----
+
+    #[test(fixture = "cover_market")]
+    fn terminal_policies_free_their_slots() {
+        open_cover(10, 100000);
+        set_terms();
+        for index in range(64) {
+            test::assert(buy(100, 100 + index, 10, 5) == index + 1);
+        }
+        test::assert(CoverLivePolicyCount == 64);
+        test::assert(CoverReservedPayout == 6400);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 100,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 100,
+                premium_paid: 5,
+            },
+            expected: PolicyManagerError::PolicyLimit,
+        );
+        // Policy 1 (term ends at 110) expires; policy 64 is paid.
+        observe(64, 100, 20);
+        observe(64, 150, 30);
+        observe(64, 150, 40);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: 64 },
+        );
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: 1 },
+        );
+        test::assert(CoverLivePolicyCount == 62);
+        test::assert(CoverReservedPayout == 6200);
+        assert_live_list_consistent();
+        test::assert(buy(100, 100, 10, 5) == 65);
+        test::assert(buy(100, 100, 10, 5) == 66);
+        test::assert(CoverLivePolicyCount == 64);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 100,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 100,
+                premium_paid: 5,
+            },
+            expected: PolicyManagerError::PolicyLimit,
+        );
+        assert_live_list_consistent();
+        // A closed policy keeps its record and cannot be closed twice.
+        test::assert(status_of(1) == 4);
+        test::assert(status_of(64) == 3);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: 1 },
+            expected: PolicyManagerError::PolicyNotActive,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: 64 },
+            expected: PolicyManagerError::PolicyNotClaimable,
+        );
+    }
+
+    #[test(fixture = "cover_market")]
+    fn lifecycle_tick_expires_live_policies_in_bounded_passes() {
+        open_cover(10, 100000);
+        set_terms();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 64,
+                enabled: 1,
+            },
+        );
+        // Terms of 100, 101, ... 163 slots from slot 10.
+        for index in range(64) {
+            buy(100, 100 + index, 10, 5);
+        }
+        // Nothing is expirable through slot 230.
+        test::set_block_height(height: 230);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLivePolicyCount == 64);
+        test::assert(CoverLifecycleLastProcessed == 64);
+        // At 262 the terms of 100 to 131 slots are over: 32 policies.
+        test::set_block_height(height: 262);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::set_block_height(height: 263);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLivePolicyCount == 31);
+        test::assert(CoverReservedPayout == 3100);
+        assert_live_list_consistent();
+        for index in range(64) {
+            let expected = index < 33 ? 4 : 1;
+            test::assert(status_of(index + 1) == expected);
+        }
+        // Everything is over at 294; one tick per slot empties the list.
+        for step in range(4) {
+            test::set_block_height(height: 294 + step);
+            test::invoke_kotoage_as(
+                actor: "keeper",
+                kotoage: "native_lifecycle_tick",
+                arguments: {},
+            );
+        }
+        test::assert(CoverLivePolicyCount == 0);
+        test::assert(CoverReservedPayout == 0);
+        assert_live_list_consistent();
+        // An empty list is a no-op tick.
+        test::set_block_height(height: 300);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLifecycleLastProcessed == 0);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn lifecycle_tick_respects_the_items_per_tick_budget() {
+        open_cover(10, 100000);
+        set_terms();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 2,
+                enabled: 1,
+            },
+        );
+        for index in range(5) {
+            buy(100, 100, 10, 5);
+        }
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLifecycleLastProcessed == 2);
+        test::assert(CoverLivePolicyCount == 3);
+        test::set_block_height(height: 232);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLivePolicyCount == 1);
+        test::set_block_height(height: 233);
+        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert(CoverLifecycleLastProcessed == 1);
+        test::assert(CoverLivePolicyCount == 0);
+        assert_live_list_consistent();
+    }
+
+    // ---- Report 22: safe mode ----
+
+    #[test(fixture = "cover_market")]
+    fn safe_mode_stops_new_policies_and_nothing_else() {
+        open_cover(10, 100000);
+        set_terms();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_automation",
+            arguments: {
+                executor: test::actor_account("keeper"),
+                job_id: 301,
+                cadence_slots: 3,
+                backlog_cap: 10,
+                safe_mode: 0,
+            },
+        );
+        let policy_id = buy(1000, 100, 10, 50);
+        observe(policy_id, 100, 11);
+        test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "heartbeat",
+            arguments: {
+                current_backlog: 0,
+                safe_mode: 1,
+            },
+        );
+        test::assert(CoverAutomationSafeMode == 1);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::AutomationUnsafe,
+        );
+        // The breach is observed, becomes claimable and is paid in safe mode.
+        observe(policy_id, 150, 20);
+        observe(policy_id, 150, 30);
+        test::assert(status_of(policy_id) == 2);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(held(test::actor_account("buyer")) == 100000 - 50 + 1000);
+    }
+
+    // `heartbeat` is open to the owner and to the executor the owner named,
+    // not to every `Entry` holder.
+    #[test(fixture = "cover_market")]
+    fn heartbeat_is_refused_for_an_entry_holder_that_is_not_the_executor() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "heartbeat",
+            arguments: {
+                current_backlog: 0,
+                safe_mode: 1,
+            },
+            expected: PolicyManagerError::OwnerMismatch,
+        );
+        test::assert(CoverAutomationSafeMode == 0);
+    }
+
+    // ---- Oracle stale window ----
+
+    #[test(fixture = "cover_market")]
+    fn stale_window_of_zero_is_refused_by_the_setter() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 0 },
+            expected: PolicyManagerError::InvalidOracleStaleSlots,
+        );
+        test::assert(CoverOracleStaleSlots == 120);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 1 },
+        );
+        test::assert(CoverOracleStaleSlots == 1);
+    }
+
+    // `hajimari` still accepts a window of zero. No breach can continue
+    // under it, so nothing is sold until the owner sets a real window.
+    #[test(fixture = "cover_market")]
+    fn registration_is_refused_while_the_stale_window_is_zero() {
+        open_cover_with_stale(10, 100000, 0);
+        set_terms();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 1000,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InvalidOracleStaleSlots,
+        );
+        test::assert(CoverNextPolicyId == 1);
+        test::assert(held(test::actor_account("buyer")) == 100000);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 120 },
+        );
+        test::assert(buy(1000, 1000, 10, 50) == 1);
+    }
+
+    // A breach in progress is measured with the window it started under or
+    // a larger one.
+    #[test(fixture = "cover_market")]
+    fn stale_window_cannot_shrink_while_a_policy_is_live() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 1000, 10, 50);
+        observe(policy_id, 100, 11);
+        observe(policy_id, 150, 20);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 5 },
+            expected: PolicyManagerError::OracleStaleSlotsShrinkWhileLive,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 119 },
+            expected: PolicyManagerError::OracleStaleSlotsShrinkWhileLive,
+        );
+        test::assert(CoverOracleStaleSlots == 120);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 200 },
+        );
+        test::assert(CoverOracleStaleSlots == 200);
+        // The breach that started at 20 is 10 slots old at 30 and is paid.
+        observe(policy_id, 150, 30);
+        test::assert(status_of(policy_id) == 2);
+        // A claimable policy is still live.
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 5 },
+            expected: PolicyManagerError::OracleStaleSlotsShrinkWhileLive,
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(CoverLivePolicyCount == 0);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_stale_slots",
+            arguments: { stale_slots: 5 },
+        );
+        test::assert(CoverOracleStaleSlots == 5);
+        assert_custody(100000);
+    }
+
+    // The owner can replace the oracle account while policies are live, so
+    // a lost or compromised key does not strand them. The breach the old
+    // account started continues under the new one.
+    #[test(fixture = "cover_market")]
+    fn oracle_account_can_be_replaced_while_a_policy_is_live() {
+        open_cover(10, 100000);
+        set_terms();
+        let policy_id = buy(1000, 1000, 10, 50);
+        observe(policy_id, 100, 11);
+        observe(policy_id, 150, 20);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_oracle_authority",
+            arguments: { oracle_authority: test::actor_account("keeper") },
+        );
+        test::set_block_height(height: 30);
+        test::expect_reject_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 150,
+                oracle_slot: 30,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+            expected: PolicyManagerError::OracleAuthorityMismatch,
+        );
+        // The new account is still bound by the slot order.
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 100,
+                oracle_slot: 20,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+            expected: PolicyManagerError::OracleSlotReplay,
+        );
+        test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: 150,
+                oracle_slot: 30,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+        test::assert(status_of(policy_id) == 2);
+    }
+
+    // ---- Transfers from an account to itself ----
+
+    #[test(fixture = "cover_market")]
+    fn cover_account_cannot_buy_a_policy_from_itself() {
+        open_cover(10, 100000);
+        set_terms();
+        test::expect_reject_as(
+            actor: "cover",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 400,
+            },
+            expected: PolicyManagerError::SelfTransfer,
+        );
+        test::assert(CoverPremiumCollected == 0);
+        test::assert(CoverNextPolicyId == 1);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn cover_account_cannot_fund_itself() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "cover",
+            kotoage: "fund_reserve",
+            arguments: { amount: 5 },
+            expected: PolicyManagerError::SelfTransfer,
+        );
+    }
+
+    #[test(fixture = "cover_market")]
+    fn surplus_cannot_be_withdrawn_to_the_cover_account() {
+        open_cover(10, 100000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: {
+                recipient: test::actor_account("cover"),
+                amount: 5,
+            },
+            expected: PolicyManagerError::SelfTransfer,
+        );
+    }
+
+    // ---- Custody ----
+
+    #[test(fixture = "cover_market")]
+    fn reserve_is_premiums_plus_funding_less_payouts_through_a_scripted_sequence() {
+        open_cover(10, 5000);
+        set_terms();
+        assert_custody(5000);
+        let first = buy(1000, 100, 10, 50);
+        assert_custody(5000);
+        let second = buy(2000, 200, 20, 100);
+        assert_custody(5000);
+        let third = test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 2150,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 2150,
+                premium_paid: 150,
+            },
+        );
+        assert_custody(5000);
+        // 5000 + 300 held, 5150 reserved: 150 is free, less than any payout
+        // net of its premium.
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::InsufficientReserve,
+        );
+        assert_custody(5000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: 151,
+            },
+            expected: PolicyManagerError::InsufficientReserve,
+        );
+        observe(first, 100, 20);
+        observe(second, 100, 20);
+        observe(third, 100, 20);
+        assert_custody(5000);
+        observe(first, 150, 30);
+        observe(third, 150, 30);
+        observe(first, 150, 40);
+        assert_custody(5000);
+        test::assert(status_of(first) == 2);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: first },
+        );
+        assert_custody(5000);
+        test::assert(CoverSettledPayouts == 1000);
+        // The third policy's breach ends; the second never breaches.
+        observe(third, 100, 45);
+        assert_custody(5000);
+        test::set_block_height(height: 231);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: third },
+        );
+        assert_custody(5000);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "fund_reserve",
+            arguments: { amount: 700 },
+        );
+        assert_custody(5700);
+        test::set_block_height(height: 331);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "expire_policy",
+            arguments: { policy_id: second },
+        );
+        assert_custody(5700);
+        test::assert(CoverReservedPayout == 0);
+        test::assert(CoverLivePolicyCount == 0);
+        // 5700 funded + 300 premiums - 1000 paid.
+        test::assert(held(test::actor_account("cover")) == 5000);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: 5000,
+            },
+        );
+        test::assert(held(test::actor_account("cover")) == 0);
+    }
+
+    // A fixed pseudo-random walk over register, observe, claim and expire.
+    // Each step moves the chain forward and either buys a policy, publishes
+    // one price to every active policy, claims, or expires. A call must
+    // succeed when the state allows it and be refused when it does not, and
+    // custody is checked after every step against the test's own count of
+    // open policies and their payouts. Returns registrations + 100 * claims
+    // + 10_000 * expiries.
+    fn random_walk(int seed_start) -> int {
+        open_cover(10, 3000);
+        set_terms();
+        let decimal inside = 100;
+        let decimal outside = 150;
+        var seed = seed_start;
+        var slot = 10;
+        var registered = 0;
+        var claimed = 0;
+        var expired = 0;
+        var open_payouts = zero_quantity();
+        for step in range(40) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            let action = (seed / 65536) % 8;
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            let pick = (seed / 65536) % 1024;
+            slot = slot + 1 + pick % 30;
+            test::set_block_height(height: slot);
+            let policy_count = CoverNextPolicyId - 1;
+            if policy_count == 0 || (action < 2 && policy_count < 10) {
+                // Payout 100 to 1000 at 5%, term 100 to 400, breach 10 to 40.
+                let payout = units(100 + (pick % 10) * 100);
+                let premium = units(5 + (pick % 10) * 5);
+                let balance = held(test::actor_account("cover"));
+                if balance + premium >= CoverReservedPayout + payout {
+                    buy(payout, 100 + (pick % 4) * 100, 10 + (pick % 4) * 10, premium);
+                    registered = registered + 1;
+                    open_payouts = open_payouts + payout;
+                } else {
+                    test::expect_reject_as(
+                        actor: "buyer",
+                        kotoage: "register_policy",
+                        arguments: {
+                            lower_bound: 90,
+                            upper_bound: 110,
+                            payout_amount: payout,
+                            term_slots: 100 + (pick % 4) * 100,
+                            breach_duration_slots: 10 + (pick % 4) * 10,
+                            required_observations: 2,
+                            covered_notional: payout,
+                            premium_paid: premium,
+                        },
+                        expected: PolicyManagerError::InsufficientReserve,
+                    );
+                }
+            } else {
+                let picked = 1 + pick % policy_count;
+                if action < 6 {
+                    // One price for every active policy; three in four are
+                    // outside the range.
+                    let price = action == 2 ? inside : outside;
+                    for offset in range(10) {
+                        if offset < policy_count && status_of(offset + 1) == 1 {
+                            observe(offset + 1, price, slot);
+                        }
+                    }
+                    if status_of(picked) != 1 {
+                        test::expect_reject_as(
+                            actor: "oracle",
+                            kotoage: "record_observation",
+                            arguments: {
+                                policy_id: picked,
+                                observed_price: price,
+                                oracle_slot: slot,
+                                status_flags: 0,
+                                attestation_hash: 7,
+                            },
+                            expected: PolicyManagerError::PolicyNotActive,
+                        );
+                    }
+                } else {
+                    if action == 6 {
+                        if status_of(picked) != 2 {
+                            test::expect_reject_as(
+                                actor: "buyer",
+                                kotoage: "route_claim",
+                                arguments: { policy_id: picked },
+                                expected: PolicyManagerError::PolicyNotClaimable,
+                            );
+                        }
+                        for offset in range(10) {
+                            if offset < policy_count && status_of(offset + 1) == 2 {
+                                test::invoke_kotoage_as(
+                                    actor: "buyer",
+                                    kotoage: "route_claim",
+                                    arguments: { policy_id: offset + 1 },
+                                );
+                                claimed = claimed + 1;
+                                open_payouts = open_payouts
+                                    - CoverPolicyPayoutAmount
+                                        .get(offset + 1)
+                                        .unwrap_or(zero_quantity());
+                            }
+                        }
+                    } else {
+                        for offset in range(10) {
+                            if offset < policy_count {
+                                let policy_id = offset + 1;
+                                let status = status_of(policy_id);
+                                let term_end = CoverPolicyRegistrationSlot
+                                        .get(policy_id)
+                                        .unwrap_or(0)
+                                    + CoverPolicyTermSlots.get(policy_id).unwrap_or(0);
+                                let in_breach = CoverPolicyObservationCount
+                                        .get(policy_id)
+                                        .unwrap_or(0)
+                                    > 0;
+                                let last = CoverPolicyLastOracleSlot.get(policy_id).unwrap_or(0);
+                                if status == 1
+                                    && slot > term_end + 120
+                                    && (!in_breach || slot > last + 240)
+                                {
+                                    test::invoke_kotoage_as(
+                                        actor: "owner",
+                                        kotoage: "expire_policy",
+                                        arguments: { policy_id: policy_id },
+                                    );
+                                    expired = expired + 1;
+                                    open_payouts = open_payouts
+                                        - CoverPolicyPayoutAmount
+                                            .get(policy_id)
+                                            .unwrap_or(zero_quantity());
+                                } else {
+                                    if policy_id == picked {
+                                        test::expect_any_reject_as(
+                                            actor: "owner",
+                                            kotoage: "expire_policy",
+                                            arguments: { policy_id: policy_id },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let balance = held(test::actor_account("cover"));
+            test::assert(balance + CoverSettledPayouts == 3000 + CoverPremiumCollected);
+            test::assert(CoverReservedPayout == open_payouts);
+            test::assert(balance >= open_payouts);
+            test::assert(CoverLivePolicyCount == registered - claimed - expired);
+        }
+        // The same again from the stored policies and the live list.
+        assert_custody(3000);
+        return registered + 100 * claimed + 10000 * expired;
+    }
+
+    #[test(fixture = "cover_market")]
+    fn reserve_is_premiums_plus_funding_less_payouts_through_random_walk_1() {
+        let reached = random_walk(20261209);
+        test::assert(reached % 100 >= 5);
+        test::assert((reached / 100) % 100 >= 1);
+        test::assert(reached / 10000 >= 1);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn reserve_is_premiums_plus_funding_less_payouts_through_random_walk_2() {
+        let reached = random_walk(753);
+        test::assert(reached % 100 >= 5);
+        test::assert((reached / 100) % 100 >= 1);
+        test::assert(reached / 10000 >= 1);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn reserve_is_premiums_plus_funding_less_payouts_through_random_walk_3() {
+        let reached = random_walk(4242);
+        test::assert(reached % 100 >= 5);
+        test::assert((reached / 100) % 100 >= 1);
+        test::assert(reached / 10000 >= 1);
+    }
+}

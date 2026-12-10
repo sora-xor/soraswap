@@ -1,0 +1,225 @@
+module EpochAuctionDefectRegressions {
+    koto_test { target: "../../contracts/batch_amm/epoch_auction.ko" }
+
+    // Every test here drives the auction through its public entry points with
+    // real balances: custody is a separate account and the seiyaku holds the
+    // transfer permission for both assets.
+    fixture auction_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("bidder", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("asker", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        caller("owner");
+        grant_permission("owner", "read_assets:sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV");
+        grant_permission("owner", "read_assets:sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("bidder", "AssetOps");
+        grant_seiyaku_permission("asker", "AssetOps");
+        grant_seiyaku_permission("custody", "AssetOps");
+        set_balance("bidder", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000);
+        set_balance("asker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("custody", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 500);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn base_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn quote_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn open_auction() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                guardian: test::actor_account("custody"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_paused", arguments: {});
+    }
+
+    fn configure(int epoch_id, int start_slot, int end_slot, int max_orders) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: epoch_id,
+                start_slot: start_slot,
+                end_slot: end_slot,
+                lower_tick: 1000000,
+                upper_tick: 3000000,
+                tick_step: 1000000,
+                max_orders: max_orders,
+            },
+        );
+    }
+
+    fn bid(Name order_id, quantity amount, int limit_tick) {
+        test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "submit_order",
+            arguments: { order_id: order_id, side: 1, amount: amount, limit_tick: limit_tick },
+        );
+    }
+
+    fn ask(Name order_id, quantity amount, int limit_tick) {
+        test::invoke_kotoage_as(
+            actor: "asker",
+            kotoage: "submit_order",
+            arguments: { order_id: order_id, side: 2, amount: amount, limit_tick: limit_tick },
+        );
+    }
+
+    fn close_at(int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+    }
+
+    // Epoch 1: a bid of 20 quote at 2.0 meets an ask of 10 base at 1.0 and
+    // clears 10 base at 2.0. The ask stays unsettled while epoch 2 runs.
+    fn run_first_epoch() {
+        open_auction();
+        configure(1, 1, 10, 4);
+        bid(Name::parse("bidone"), 20, 2000000);
+        ask(Name::parse("askone"), 10, 1000000);
+        close_at(10);
+        test::assert_eq(actual: EpochClearingTick, expected: 2000000);
+        test::assert_eq(actual: EpochClearingBase, expected: 10);
+    }
+
+    #[test(fixture = "auction_market")]
+    fn second_epoch_orders_are_matched_and_settled() {
+        run_first_epoch();
+        configure(2, 10, 20, 4);
+        bid(Name::parse("bidtwo"), 30, 3000000);
+        ask(Name::parse("asktwo"), 10, 1000000);
+        close_at(20);
+        test::assert_eq(actual: EpochId, expected: 2);
+        test::assert_eq(actual: EpochClearingTick, expected: 3000000);
+        test::assert_eq(actual: EpochClearingBase, expected: 10);
+        let base_out = test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("bidtwo") },
+        );
+        test::assert_eq(actual: base_out, expected: 10);
+        let quote_out = test::invoke_kotoage_as(
+            actor: "asker",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("asktwo") },
+        );
+        test::assert_eq(actual: quote_out, expected: 30);
+    }
+
+    #[test(fixture = "auction_market")]
+    fn matched_first_epoch_order_settles_after_second_epoch_has_orders() {
+        run_first_epoch();
+        configure(2, 10, 20, 4);
+        bid(Name::parse("bidtwo"), 30, 3000000);
+        ask(Name::parse("asktwo"), 10, 1000000);
+        let quote_out = test::invoke_kotoage_as(
+            actor: "asker",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("askone") },
+        );
+        test::assert_eq(actual: quote_out, expected: 20);
+        let base_out = test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("bidone") },
+        );
+        test::assert_eq(actual: base_out, expected: 10);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("asker"),
+                asset_definition: quote_asset(),
+            ),
+            expected: 20,
+        );
+    }
+
+    fn submit_then_cancel(Name order_id) {
+        bid(order_id, 1, 1000000);
+        test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "cancel_order",
+            arguments: { order_id: order_id },
+        );
+    }
+
+    // One unit of quote, submitted and cancelled over and over, must not use
+    // up the epoch: a cancelled order gives its place back, and the epoch's
+    // index range stays inside the bounded close scan.
+    #[test(fixture = "auction_market")]
+    fn cancelled_orders_give_their_place_back() {
+        open_auction();
+        configure(1, 1, 10, 2);
+        submit_then_cancel(Name::parse("dustone"));
+        submit_then_cancel(Name::parse("dusttwo"));
+        submit_then_cancel(Name::parse("dustthree"));
+        submit_then_cancel(Name::parse("dustfour"));
+        submit_then_cancel(Name::parse("dustfive"));
+        submit_then_cancel(Name::parse("dustsix"));
+        test::assert_eq(actual: EpochOrderCount, expected: 0);
+        test::assert(NextOrderIndex - EpochFirstOrderIndexById.get(1).unwrap_or(0) <= 2);
+        bid(Name::parse("realbid"), 20, 2000000);
+        ask(Name::parse("realask"), 10, 1000000);
+        close_at(10);
+        test::assert_eq(actual: EpochClearingTick, expected: 2000000);
+        test::assert_eq(actual: EpochClearingBase, expected: 10);
+        let base_out = test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("realbid") },
+        );
+        test::assert_eq(actual: base_out, expected: 10);
+        let quote_out = test::invoke_kotoage_as(
+            actor: "asker",
+            kotoage: "settle_order",
+            arguments: { order_id: Name::parse("realask") },
+        );
+        test::assert_eq(actual: quote_out, expected: 20);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("bidder"),
+                asset_definition: quote_asset(),
+            ),
+            expected: 980,
+        );
+    }
+
+    // The custody account holds other traders' escrow. An order it submits
+    // would move nothing and still be paid out of that escrow.
+    #[test(fixture = "auction_market")]
+    fn custody_account_cannot_submit_an_order() {
+        open_auction();
+        configure(1, 1, 10, 4);
+        test::expect_reject_as(
+            actor: "custody",
+            kotoage: "submit_order",
+            arguments: {
+                order_id: Name::parse("selfbid"),
+                side: 1,
+                amount: 20,
+                limit_tick: 2000000,
+            },
+            expected: EpochAuctionError::SelfTransfer,
+        );
+        test::assert(!OrderOwner.contains(Name::parse("selfbid")));
+        test::assert_eq(actual: EpochOrderCount, expected: 0);
+    }
+}

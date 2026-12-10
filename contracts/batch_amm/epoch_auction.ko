@@ -43,6 +43,7 @@ seiyaku EpochAuction {
         LimitTickOutsideGrid = 33,
         LimitTickMisaligned = 34,
         AssetDefinitionMissing = 35,
+        SelfTransfer = 36,
     }
 
     state int AuctionInitialized;
@@ -77,7 +78,10 @@ seiyaku EpochAuction {
 
     state StateMap<int, int> EpochFirstOrderIndexById;
     state int NextOrderIndex;
+    state int EpochFreeSlotCount;
+    state StateMap<int, int> EpochFreeSlot;
     state StateMap<int, Name> OrderByIndex;
+    state StateMap<Name, int> OrderSlot;
     state StateMap<Name, AccountId> OrderOwner;
     state StateMap<Name, int> OrderEpoch;
     state StateMap<Name, int> OrderSide;
@@ -341,7 +345,8 @@ seiyaku EpochAuction {
         AssetDefinitionId asset,
         quantity amount,
     ) {
-        if amount > zero_quantity() && source != destination {
+        if amount > zero_quantity() {
+            require(source != destination, EpochAuctionError::SelfTransfer);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,
@@ -443,6 +448,7 @@ seiyaku EpochAuction {
         EpochAskBaseAtClearing = zero_quantity();
         EpochLastCloseSlot = 0;
         NextOrderIndex = 1;
+        EpochFreeSlotCount = 0;
     }
 
     view fn main() authorize(anyone) -> int {
@@ -496,7 +502,7 @@ seiyaku EpochAuction {
         EpochBidBaseAtClearing = zero_quantity();
         EpochAskBaseAtClearing = zero_quantity();
         EpochLastCloseSlot = 0;
-        NextOrderIndex = 1;
+        EpochFreeSlotCount = 0;
         persist_current_epoch_state();
         ledger::trigger::set_enabled(trigger: close_trigger_name(), enabled: 1 == 1);
     }
@@ -532,9 +538,19 @@ seiyaku EpochAuction {
             asset: asset,
             amount: amount,
         );
-        let index = NextOrderIndex;
-        NextOrderIndex = index + 1;
+        // A cancelled order's slot is reused, so the epoch never spans more
+        // than `EpochMaxOrders` indexes and the bounded scans see every order.
+        var index = NextOrderIndex;
+        if EpochFreeSlotCount > 0 {
+            EpochFreeSlotCount = EpochFreeSlotCount - 1;
+            index = EpochFreeSlot
+                .get(EpochFreeSlotCount)
+                .expect(EpochAuctionError::OrderIndexCorrupt);
+        } else {
+            NextOrderIndex = index + 1;
+        }
         OrderByIndex[index] = order_id;
+        OrderSlot[order_id] = index;
         OrderOwner[order_id] = context::authority();
         OrderEpoch[order_id] = EpochId;
         OrderSide[order_id] = side;
@@ -562,6 +578,11 @@ seiyaku EpochAuction {
         let side = OrderSide.get(order_id).unwrap_or(0);
         let amount = order_amount_value(order_id);
         OrderStatus[order_id] = 2;
+        EpochFreeSlot[EpochFreeSlotCount] = OrderSlot
+            .get(order_id)
+            .expect(EpochAuctionError::OrderIndexCorrupt);
+        EpochFreeSlotCount = EpochFreeSlotCount + 1;
+        EpochOrderCount = EpochOrderCount - 1;
         if side == 1 {
             OrderQuoteRefund[order_id] = amount;
             move_asset_if_needed(

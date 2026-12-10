@@ -84,6 +84,14 @@ module LaunchpadSaleFactoryV1Regressions {
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        // The local test host installs no executor, so the pair the factory
+        // reads once through `executor_config()` is written directly.
+        ExecutorBaseAsset[SeedExecutorContract] = AssetDefinitionId::parse(
+            "62Fk4FPcMuLvW5QjDGNF2a4jAmjM",
+        );
+        ExecutorQuoteAsset[SeedExecutorContract] = AssetDefinitionId::parse(
+            "6pEP9RjNoZ7beWkT3pLfKoM1dyfi",
+        );
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "init_sale",
@@ -416,5 +424,1936 @@ module LaunchpadSaleFactoryV1Regressions {
         );
         test::assert(NextSaleIndex == 1);
         test::assert(!SaleAsset.contains(Name::parse("token_sale")));
+    }
+
+    // Accounts are spelled out because exact transfer permissions name the
+    // source bucket as `asset#account`. The executor address is a placeholder:
+    // the local test host installs only the factory, so no nested call can run.
+    fixture launchpad_custody_actors {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("seller", AccountId::parse("sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX"));
+        actor(
+            "attacker",
+            AccountId::parse("sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD"),
+        );
+        actor("buyer", AccountId::parse("sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5"));
+        actor("treasury", AccountId::parse("sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN"));
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("seller", "AssetOps");
+        grant_seiyaku_permission("seller", "Entry");
+        grant_seiyaku_permission("attacker", "AssetOps");
+        grant_seiyaku_permission("attacker", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        // The factory's own account in this host, to call it as an authority.
+        actor(
+            "factory_self",
+            AccountId::parse("sorauﾛ1PLqaNAXｺｵdqｻZUQphGﾜﾑLy8DﾇWaGpYﾏXHggﾈｽPｵPECM3L"),
+        );
+        grant_seiyaku_permission("factory_self", "AssetOps");
+        // Holds no permission on the factory.
+        actor(
+            "bystander",
+            AccountId::parse("sorauﾛ1PtヱvpﾂXxﾗｦヰ3oｻﾕxERｺ7y1ﾉBaｳｴQﾕｳｷvｶPｿqvﾗhXRHX2N"),
+        );
+        caller("owner");
+        register_account("treasury");
+        grant_permission("owner", "read_assets:seiyaku_subject");
+        grant_permission(
+            "owner",
+            "read_assets:sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX",
+        );
+        grant_permission(
+            "owner",
+            "read_assets:sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5",
+        );
+        grant_permission(
+            "owner",
+            "read_assets:sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN",
+        );
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        set_balance("seller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
+        set_balance("attacker", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 100000);
+        set_balance("attacker", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 100000);
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"6pEP9RjNoZ7beWkT3pLfKoM1dyfi#sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"6TEAJqbb8oEPmLncoNiMRbLEK6tw#sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD\"}",
+            ),
+        );
+        grant_seiyaku_effect_permission(
+            Json::parse(
+                "{\"type\":\"CanTransferAsset\",\"asset\":\"5N3DQmQr8sx9bKRU87WVkqQR6D2j#sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD\"}",
+            ),
+        );
+    }
+
+    // The payment asset and the sale token of the honest sales. The tests
+    // that reach the pair check bind them as the executor's base and quote.
+    fn xor() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn token() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn worthless_payment() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+    }
+
+    fn worthless_token() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+    }
+
+    fn held(AccountId account, AssetDefinitionId asset) -> quantity {
+        return ledger::asset::balance(account: account, asset_definition: asset);
+    }
+
+    // The local test host installs no executor, so the pair the factory
+    // reads once through `executor_config()` is written directly.
+    fn bind_executor_pair() {
+        ExecutorBaseAsset[SeedExecutorContract] = xor();
+        ExecutorQuoteAsset[SeedExecutorContract] = token();
+    }
+
+    // Audit finding 3. The executor seeds its one fixed pair out of the shared
+    // factory account, so a sale of other assets must never reach it: here the
+    // hostile sale would spend the honest sale's 10_000 XOR and 20_000 tokens.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn sale_of_other_assets_cannot_plan_or_run_seeding_over_shared_custody() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("honest"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("honest"),
+                allocation: Name::parse("honest_alloc"),
+                payment_amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 20000,
+            },
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("honest") },
+        );
+        test::invoke_kotoage_as(
+            actor: "attacker",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("hostile"),
+                sale_asset: worthless_token(),
+                payment_asset: worthless_payment(),
+                treasury: test::actor_account("attacker"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "attacker",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("hostile"),
+                allocation: Name::parse("hostile_alloc"),
+                payment_amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "attacker",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("hostile"),
+                amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "attacker",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("hostile"),
+                amount: 20000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "attacker",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("hostile") },
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 10000);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 30000);
+        test::expect_reject_as(
+            actor: "attacker",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("hostile"),
+                payment_amount: 10000,
+                sale_amount: 20000,
+            },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::assert(!SeedPaymentAmount.contains(Name::parse("hostile")));
+        // Even with a plan written past the entry point, seeding stops before
+        // the executor is called.
+        SeedPaymentAmount[Name::parse("hostile")] = 10000;
+        SeedSaleAmount[Name::parse("hostile")] = 20000;
+        test::expect_reject_as(
+            actor: "attacker",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("hostile") },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::expect_reject_as(
+            actor: "attacker",
+            kotoage: "finalize_sale_activation",
+            arguments: {
+                sale: Name::parse("hostile"),
+                claim_inventory_amount: 0,
+            },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::assert_eq(actual: Seeded.get(Name::parse("hostile")).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 10000);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 30000);
+        test::assert_eq(
+            actual: Raised.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 10000,
+        );
+        test::assert_eq(
+            actual: ClaimInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 10000,
+        );
+        test::assert_eq(
+            actual: SeedInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 20000,
+        );
+        // The honest sale is of the executor pair and keeps its seed plan.
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("honest"),
+                payment_amount: 4000,
+                sale_amount: 20000,
+            },
+        );
+        test::assert_eq(
+            actual: SeedPaymentAmount.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 4000,
+        );
+        test::assert_eq(
+            actual: SeedSaleAmount.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 20000,
+        );
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn seed_pair_must_match_in_both_roles() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("swapped"),
+                sale_asset: xor(),
+                payment_asset: token(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("other_token"),
+                sale_asset: worthless_token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("other_payment"),
+                sale_asset: token(),
+                payment_asset: worthless_payment(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("matching"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("swapped"),
+                payment_amount: 1,
+                sale_amount: 1,
+            },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("other_token"),
+                payment_amount: 1,
+                sale_amount: 1,
+            },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("other_payment"),
+                payment_amount: 1,
+                sale_amount: 1,
+            },
+            expected: SaleFactoryError::SeedPairMismatch,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("matching"),
+                payment_amount: 1,
+                sale_amount: 1,
+            },
+        );
+        test::assert_eq(
+            actual: SeedPaymentAmount.get(Name::parse("matching")).unwrap_or(zero_quantity()),
+            expected: 1,
+        );
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn seeding_is_bounded_by_the_sales_own_raise_and_seed_inventory() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("honest"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("honest"),
+                allocation: Name::parse("honest_alloc"),
+                payment_amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 20000,
+            },
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("honest") },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("honest"),
+                payment_amount: 10001,
+                sale_amount: 20000,
+            },
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::InsufficientPaymentProceeds,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("honest"),
+                payment_amount: 10000,
+                sale_amount: 20001,
+            },
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::InsufficientSeedInventory,
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 10000);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 30000);
+    }
+
+    // Audit finding 10. A successful sale that nobody seeds used to hold its
+    // buyers for ever: no claim without seeding, no refund after success.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn unseeded_successful_sale_refunds_after_the_seed_deadline_and_never_seeds() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("honest"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("honest"),
+                allocation: Name::parse("honest_alloc"),
+                payment_amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 20000,
+            },
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("honest") },
+        );
+        test::assert_eq(
+            actual: SeedDeadlineSlot.get(Name::parse("honest")).unwrap_or(0),
+            expected: 50 + DEFAULT_SEED_GRACE_SLOTS,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage(
+                kotoage: "seed_window",
+                arguments: { sale: Name::parse("honest") },
+            ),
+            expected: (DEFAULT_SEED_GRACE_SLOTS, 50 + DEFAULT_SEED_GRACE_SLOTS),
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "configure_seed_liquidity",
+            arguments: {
+                sale: Name::parse("honest"),
+                payment_amount: 4000,
+                sale_amount: 20000,
+            },
+        );
+        // The deadline slot is the last one in which the sale can be seeded.
+        test::set_block_height(height: 50 + DEFAULT_SEED_GRACE_SLOTS);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+            expected: SaleFactoryError::SaleSuccessful,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::SaleSuccessful,
+        );
+        test::set_block_height(height: 50 + DEFAULT_SEED_GRACE_SLOTS + 1);
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::SeedDeadlinePassed,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "finalize_sale_activation",
+            arguments: {
+                sale: Name::parse("honest"),
+                claim_inventory_amount: 0,
+            },
+            expected: SaleFactoryError::SeedDeadlinePassed,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "claim_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+            expected: SaleFactoryError::SaleNotSeeded,
+        );
+        let refunded = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+        );
+        test::assert_eq(actual: refunded, expected: 10000);
+        test::assert_eq(
+            actual: held(account: test::actor_account("buyer"), asset: xor()),
+            expected: 100000,
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 0);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+            expected: SaleFactoryError::AllocationRefunded,
+        );
+        // No claim and no seeding can need the inventory any more.
+        let withdrawn = test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+        );
+        test::assert_eq(actual: withdrawn, expected: 30000);
+        test::assert_eq(
+            actual: held(account: test::actor_account("seller"), asset: token()),
+            expected: 100000,
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 0);
+        test::assert_eq(
+            actual: ClaimInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::assert_eq(
+            actual: SeedInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::NothingWithdrawable,
+        );
+        // A refund has been paid, so seeding stays refused however long anyone waits.
+        test::set_block_height(height: 50 + DEFAULT_SEED_GRACE_SLOTS + 1000000);
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::SeedDeadlinePassed,
+        );
+    }
+
+    // Audit finding 22, launchpad item, seeded state; and the other half of
+    // finding 10: once a sale is seeded no refund is possible.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn seeded_sale_never_refunds_and_releases_only_inventory_no_claim_can_need() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("honest"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("honest"),
+                allocation: Name::parse("honest_alloc"),
+                payment_amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 12000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("honest"),
+                amount: 5000,
+            },
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("honest") },
+        );
+        // The local test host cannot run the executor call inside
+        // `seed_liquidity`, so the flag it sets is written directly. The 5_000
+        // of seed inventory stands for what a seed plan left unused.
+        Seeded[Name::parse("honest")] = 1;
+        // Half of the claim window has passed: the buyer takes 5_000 of 10_000.
+        test::set_block_height(height: 150);
+        let first_claim = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "claim_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+        );
+        test::assert_eq(actual: first_claim, expected: 5000);
+        test::expect_reject_as(
+            actor: "attacker",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::SaleOwnerMismatch,
+        );
+        // 12_000 claim inventory less the 10_000 sold, plus the 5_000 seed remainder.
+        let withdrawn = test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+        );
+        test::assert_eq(actual: withdrawn, expected: 7000);
+        test::assert_eq(
+            actual: held(account: test::actor_account("seller"), asset: token()),
+            expected: 90000,
+        );
+        // What stays is exactly what the buyer has not claimed yet.
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 5000);
+        test::assert_eq(
+            actual: ClaimInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 5000,
+        );
+        test::assert_eq(
+            actual: SeedInventory.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::NothingWithdrawable,
+        );
+        // Past the seed deadline a seeded sale still never refunds or seeds again.
+        test::set_block_height(height: 50 + DEFAULT_SEED_GRACE_SLOTS + 1);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+            expected: SaleFactoryError::SaleSeeded,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "seed_liquidity",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::SaleSeeded,
+        );
+        let last_claim = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "claim_allocation",
+            arguments: { allocation: Name::parse("honest_alloc") },
+        );
+        test::assert_eq(actual: last_claim, expected: 5000);
+        test::assert_eq(
+            actual: held(account: test::actor_account("buyer"), asset: token()),
+            expected: 10000,
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 0);
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("honest") },
+            expected: SaleFactoryError::NothingWithdrawable,
+        );
+    }
+
+    // Audit finding 22, launchpad item, failed state.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn failed_sale_returns_all_of_its_own_inventory_and_nothing_of_another_sale() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("failing"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("failing"),
+                allocation: Name::parse("failing_alloc"),
+                payment_amount: 3000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("failing"),
+                amount: 10000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("failing"),
+                amount: 20000,
+            },
+        );
+        // A second sale of the same token keeps its inventory in the same account.
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("open"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_claim_inventory",
+            arguments: {
+                sale: Name::parse("open"),
+                amount: 500,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "deposit_seed_inventory",
+            arguments: {
+                sale: Name::parse("open"),
+                amount: 700,
+            },
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("failing") },
+            expected: SaleFactoryError::SaleOpen,
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("failing") },
+        );
+        test::assert_eq(actual: Successful.get(Name::parse("failing")).unwrap_or(1), expected: 0);
+        // The exits stay open while the factory is withdrawal-only.
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "attacker",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("failing") },
+            expected: SaleFactoryError::SaleOwnerMismatch,
+        );
+        let withdrawn = test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("failing") },
+        );
+        test::assert_eq(actual: withdrawn, expected: 30000);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: token()), expected: 1200);
+        test::assert_eq(
+            actual: ClaimInventory.get(Name::parse("failing")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::assert_eq(
+            actual: SeedInventory.get(Name::parse("failing")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::assert_eq(
+            actual: ClaimInventory.get(Name::parse("open")).unwrap_or(zero_quantity()),
+            expected: 500,
+        );
+        test::assert_eq(
+            actual: SeedInventory.get(Name::parse("open")).unwrap_or(zero_quantity()),
+            expected: 700,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("failing") },
+            expected: SaleFactoryError::NothingWithdrawable,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "withdraw_inventory",
+            arguments: { sale: Name::parse("open") },
+            expected: SaleFactoryError::SaleOpen,
+        );
+        let refunded = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("failing_alloc") },
+        );
+        test::assert_eq(actual: refunded, expected: 3000);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 0);
+        test::assert_eq(
+            actual: held(account: test::actor_account("buyer"), asset: xor()),
+            expected: 100000,
+        );
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn seed_grace_is_an_owner_setting_and_a_closed_sale_keeps_its_deadline() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::assert_eq(actual: SeedGraceSlots, expected: DEFAULT_SEED_GRACE_SLOTS);
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "set_seed_grace_slots",
+            arguments: { slots: 10 },
+            expected: SaleFactoryError::OwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "set_seed_grace_slots",
+            arguments: { slots: 10 },
+            expected: test::Rejection::PermissionDenied,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_seed_grace_slots",
+            arguments: { slots: 0 },
+            expected: SaleFactoryError::InvalidSeedGrace,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_seed_grace_slots",
+            arguments: { slots: MAX_SEED_GRACE_SLOTS + 1 },
+            expected: SaleFactoryError::InvalidSeedGrace,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("first"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("first"),
+                allocation: Name::parse("first_alloc"),
+                payment_amount: 10,
+            },
+        );
+        test::set_block_height(height: 50);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("first") },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_seed_grace_slots",
+            arguments: { slots: 10 },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("second"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("second"),
+                allocation: Name::parse("second_alloc"),
+                payment_amount: 10,
+            },
+        );
+        test::set_block_height(height: 60);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("second") },
+        );
+        test::assert_eq(
+            actual: SeedDeadlineSlot.get(Name::parse("first")).unwrap_or(0),
+            expected: 50 + DEFAULT_SEED_GRACE_SLOTS,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage(
+                kotoage: "seed_window",
+                arguments: { sale: Name::parse("second") },
+            ),
+            expected: (10, 70),
+        );
+        test::set_block_height(height: 71);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("first_alloc") },
+            expected: SaleFactoryError::SaleSuccessful,
+        );
+        let refunded = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("second_alloc") },
+        );
+        test::assert_eq(actual: refunded, expected: 10);
+    }
+
+    // A refund needs a closed sale. Only the sale owner and the lifecycle tick
+    // used to close one, so an absent owner and a disabled lifecycle held the
+    // buyers for ever. A due sale is now closed by whoever asks.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn anyone_closes_a_due_sale_and_its_buyer_refunds_without_the_owner() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("failing"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("failing"),
+                allocation: Name::parse("failing_alloc"),
+                payment_amount: 3000,
+            },
+        );
+        test::assert_eq(actual: LaunchLifecycleEnabled, expected: 0);
+        test::set_block_height(height: 99);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("failing") },
+            expected: SaleFactoryError::SaleNotDue,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("failing_alloc") },
+            expected: SaleFactoryError::SaleOpen,
+        );
+        // Past the whole claim window. The lifecycle is disabled, so the tick
+        // closes nothing, and closing stays open while the factory is withdrawal-only.
+        test::set_block_height(height: 500);
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(actor: "buyer", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: Closed.get(Name::parse("failing")).unwrap_or(0), expected: 0);
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("failing") },
+        );
+        test::assert_eq(actual: Closed.get(Name::parse("failing")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: Successful.get(Name::parse("failing")).unwrap_or(1), expected: 0);
+        test::assert_eq(actual: NextSaleIndex, expected: 1);
+        let refunded = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("failing_alloc") },
+        );
+        test::assert_eq(actual: refunded, expected: 3000);
+        test::assert_eq(
+            actual: held(account: test::actor_account("buyer"), asset: xor()),
+            expected: 100000,
+        );
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 0);
+        test::expect_reject_as(
+            actor: "bystander",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("failing") },
+            expected: SaleFactoryError::SaleClosed,
+        );
+        test::expect_reject_as(
+            actor: "bystander",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("never_created") },
+            expected: SaleFactoryError::SaleMissing,
+        );
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn a_due_sale_closed_by_anyone_records_what_the_tick_records_at_that_slot() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("by_hand"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("by_hand"),
+                allocation: Name::parse("hand_alloc"),
+                payment_amount: 6000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("by_tick"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("by_tick"),
+                allocation: Name::parse("tick_alloc"),
+                payment_amount: 6000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("low_by_hand"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("low_by_hand"),
+                allocation: Name::parse("low_hand_alloc"),
+                payment_amount: 4000,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("low_by_tick"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("low_by_tick"),
+                allocation: Name::parse("low_tick_alloc"),
+                payment_amount: 4000,
+            },
+        );
+        // The lifecycle is enabled here only to compare with it; nobody ticks
+        // before the bystander has closed its two sales.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 8,
+                enabled: 1,
+            },
+        );
+        test::set_block_height(height: 170);
+        test::invoke_kotoage_as(
+            actor: "bystander",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("by_hand") },
+        );
+        test::invoke_kotoage_as(
+            actor: "bystander",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("low_by_hand") },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: Closed.get(Name::parse("by_tick")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: Closed.get(Name::parse("low_by_tick")).unwrap_or(0), expected: 1);
+        // The seed deadline counts from the slot of the close.
+        test::assert_eq(actual: Successful.get(Name::parse("by_hand")).unwrap_or(0), expected: 1);
+        test::assert_eq(
+            actual: SeedDeadlineSlot.get(Name::parse("by_hand")).unwrap_or(0),
+            expected: 170 + DEFAULT_SEED_GRACE_SLOTS,
+        );
+        test::assert_eq(actual: Successful.get(Name::parse("by_tick")).unwrap_or(0), expected: 1);
+        test::assert_eq(
+            actual: SeedDeadlineSlot.get(Name::parse("by_tick")).unwrap_or(0),
+            expected: 170 + DEFAULT_SEED_GRACE_SLOTS,
+        );
+        test::assert_eq(
+            actual: Successful.get(Name::parse("low_by_hand")).unwrap_or(1),
+            expected: 0,
+        );
+        test::assert(!SeedDeadlineSlot.contains(Name::parse("low_by_hand")));
+        test::assert_eq(
+            actual: Successful.get(Name::parse("low_by_tick")).unwrap_or(1),
+            expected: 0,
+        );
+        test::assert(!SeedDeadlineSlot.contains(Name::parse("low_by_tick")));
+        test::set_block_height(height: 170 + DEFAULT_SEED_GRACE_SLOTS);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("hand_alloc") },
+            expected: SaleFactoryError::SaleSuccessful,
+        );
+        test::set_block_height(height: 170 + DEFAULT_SEED_GRACE_SLOTS + 1);
+        let refunded = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "refund_allocation",
+            arguments: { allocation: Name::parse("hand_alloc") },
+        );
+        test::assert_eq(actual: refunded, expected: 6000);
+    }
+
+    // An `Entry` holder could hold every open slot with sales that become due
+    // in the far future.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn sale_duration_is_bounded_by_an_owner_setting() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::assert_eq(actual: MaxSaleDurationSlots, expected: DEFAULT_MAX_SALE_DURATION_SLOTS);
+        test::assert_eq(
+            actual: test::invoke_kotoage(kotoage: "max_sale_duration_slots", arguments: {}),
+            expected: DEFAULT_MAX_SALE_DURATION_SLOTS,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("too_long"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 1,
+                claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 2,
+            },
+            expected: SaleFactoryError::SaleTooLong,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("too_long"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: worthless_token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 1,
+                claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 2,
+            },
+            expected: SaleFactoryError::SaleTooLong,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("at_the_default_bound"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS,
+                claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 1,
+            },
+        );
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "set_max_sale_duration_slots",
+            arguments: { slots: 50 },
+            expected: SaleFactoryError::OwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "set_max_sale_duration_slots",
+            arguments: { slots: 50 },
+            expected: test::Rejection::PermissionDenied,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_max_sale_duration_slots",
+            arguments: { slots: 0 },
+            expected: SaleFactoryError::InvalidSaleDuration,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "set_max_sale_duration_slots",
+            arguments: { slots: MAX_SALE_DURATION_LIMIT_SLOTS + 1 },
+            expected: SaleFactoryError::InvalidSaleDuration,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_max_sale_duration_slots",
+            arguments: { slots: 50 },
+        );
+        // The bound runs from the slot of creation.
+        test::set_block_height(height: 10);
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("too_long"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: 61,
+                claim_end_slot: 70,
+            },
+            expected: SaleFactoryError::SaleTooLong,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("at_the_new_bound"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: 60,
+                claim_end_slot: 70,
+            },
+        );
+        // A sale created under the earlier bound keeps its terms.
+        test::assert_eq(
+            actual: ClaimStartSlot.get(Name::parse("at_the_default_bound")).unwrap_or(0),
+            expected: DEFAULT_MAX_SALE_DURATION_SLOTS,
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 3);
+    }
+
+    // Audit finding 18. The limit of 64 bounds the lifecycle scan, which only
+    // has open sales to visit, so it counts open sales. No sale stays open past
+    // the duration bound unless everyone lets it: here a third party frees all 64.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn sixty_four_sales_at_the_duration_bound_are_closed_by_anyone_and_free_every_slot() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let List<Name, 64> sales = [
+            Name::parse("fill_01"),
+            Name::parse("fill_02"),
+            Name::parse("fill_03"),
+            Name::parse("fill_04"),
+            Name::parse("fill_05"),
+            Name::parse("fill_06"),
+            Name::parse("fill_07"),
+            Name::parse("fill_08"),
+            Name::parse("fill_09"),
+            Name::parse("fill_10"),
+            Name::parse("fill_11"),
+            Name::parse("fill_12"),
+            Name::parse("fill_13"),
+            Name::parse("fill_14"),
+            Name::parse("fill_15"),
+            Name::parse("fill_16"),
+            Name::parse("fill_17"),
+            Name::parse("fill_18"),
+            Name::parse("fill_19"),
+            Name::parse("fill_20"),
+            Name::parse("fill_21"),
+            Name::parse("fill_22"),
+            Name::parse("fill_23"),
+            Name::parse("fill_24"),
+            Name::parse("fill_25"),
+            Name::parse("fill_26"),
+            Name::parse("fill_27"),
+            Name::parse("fill_28"),
+            Name::parse("fill_29"),
+            Name::parse("fill_30"),
+            Name::parse("fill_31"),
+            Name::parse("fill_32"),
+            Name::parse("fill_33"),
+            Name::parse("fill_34"),
+            Name::parse("fill_35"),
+            Name::parse("fill_36"),
+            Name::parse("fill_37"),
+            Name::parse("fill_38"),
+            Name::parse("fill_39"),
+            Name::parse("fill_40"),
+            Name::parse("fill_41"),
+            Name::parse("fill_42"),
+            Name::parse("fill_43"),
+            Name::parse("fill_44"),
+            Name::parse("fill_45"),
+            Name::parse("fill_46"),
+            Name::parse("fill_47"),
+            Name::parse("fill_48"),
+            Name::parse("fill_49"),
+            Name::parse("fill_50"),
+            Name::parse("fill_51"),
+            Name::parse("fill_52"),
+            Name::parse("fill_53"),
+            Name::parse("fill_54"),
+            Name::parse("fill_55"),
+            Name::parse("fill_56"),
+            Name::parse("fill_57"),
+            Name::parse("fill_58"),
+            Name::parse("fill_59"),
+            Name::parse("fill_60"),
+            Name::parse("fill_61"),
+            Name::parse("fill_62"),
+            Name::parse("fill_63"),
+            Name::parse("fill_64"),
+        ];
+        for sale in sales {
+            test::invoke_kotoage_as(
+                actor: "seller",
+                kotoage: "init_sale",
+                arguments: {
+                    sale: sale,
+                    sale_asset: token(),
+                    payment_asset: xor(),
+                    treasury: test::actor_account("treasury"),
+                    unit_price: 1,
+                    soft_cap: 1,
+                    hard_cap: 10,
+                    claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS,
+                    claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 100,
+                },
+            );
+        }
+        test::assert_eq(actual: NextSaleIndex, expected: 65);
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("one_too_many"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS,
+                claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 100,
+            },
+            expected: SaleFactoryError::SaleLimit,
+        );
+        // Their owner never closes them and the lifecycle is disabled.
+        test::set_block_height(height: DEFAULT_MAX_SALE_DURATION_SLOTS - 1);
+        test::expect_reject_as(
+            actor: "bystander",
+            kotoage: "close_due_sale",
+            arguments: { sale: Name::parse("fill_01") },
+            expected: SaleFactoryError::SaleNotDue,
+        );
+        test::set_block_height(height: DEFAULT_MAX_SALE_DURATION_SLOTS);
+        for sale in sales {
+            test::invoke_kotoage_as(
+                actor: "bystander",
+                kotoage: "close_due_sale",
+                arguments: { sale: sale },
+            );
+        }
+        test::assert_eq(actual: NextSaleIndex, expected: 1);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("after_the_cap"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 100,
+                claim_end_slot: DEFAULT_MAX_SALE_DURATION_SLOTS + 200,
+            },
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 2);
+        test::assert_eq(
+            actual: SaleByIndex.get(1).unwrap_or(missing_name()),
+            expected: Name::parse("after_the_cap"),
+        );
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn closing_a_sale_hands_its_slot_to_the_last_open_sale() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("alpha"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("beta"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("gamma"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("alpha") },
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 3);
+        test::assert_eq(
+            actual: SaleByIndex.get(1).unwrap_or(missing_name()),
+            expected: Name::parse("gamma"),
+        );
+        test::assert_eq(actual: SaleIndex.get(Name::parse("gamma")).unwrap_or(0), expected: 1);
+        test::assert_eq(
+            actual: SaleByIndex.get(2).unwrap_or(missing_name()),
+            expected: Name::parse("beta"),
+        );
+        test::assert(!SaleByIndex.contains(3));
+        test::assert(!SaleIndex.contains(Name::parse("alpha")));
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("beta") },
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 2);
+        test::assert_eq(
+            actual: SaleByIndex.get(1).unwrap_or(missing_name()),
+            expected: Name::parse("gamma"),
+        );
+        test::assert(!SaleByIndex.contains(2));
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("alpha") },
+            expected: SaleFactoryError::SaleClosed,
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "close_sale",
+            arguments: { sale: Name::parse("gamma") },
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 1);
+        test::assert(!SaleByIndex.contains(1));
+    }
+
+    #[test(fixture = "launchpad_custody_actors")]
+    fn lifecycle_tick_closes_due_sales_and_keeps_the_open_index_dense() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("early_a"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("late"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 300,
+                claim_end_slot: 400,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("early_b"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 1,
+                max_items_per_tick: 8,
+                enabled: 1,
+            },
+        );
+        test::set_block_height(height: 150);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: Closed.get(Name::parse("early_a")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: Closed.get(Name::parse("early_b")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: Closed.get(Name::parse("late")).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: NextSaleIndex, expected: 2);
+        test::assert_eq(
+            actual: SaleByIndex.get(1).unwrap_or(missing_name()),
+            expected: Name::parse("late"),
+        );
+        test::assert_eq(actual: SaleIndex.get(Name::parse("late")).unwrap_or(0), expected: 1);
+        test::set_block_height(height: 350);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: Closed.get(Name::parse("late")).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: NextSaleIndex, expected: 1);
+        test::assert_eq(actual: LaunchLifecycleLastProcessed, expected: 1);
+        test::set_block_height(height: 351);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+        test::assert_eq(actual: LaunchLifecycleLastProcessed, expected: 0);
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("next"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10000,
+                claim_start_slot: 400,
+                claim_end_slot: 500,
+            },
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 2);
+    }
+
+    // A transfer from the factory account to itself moves nothing. Proceeds or
+    // token surplus "released" to such a treasury would stay in the shared
+    // account with no sale able to claim them.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn treasury_cannot_be_the_factory_account() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::expect_reject_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("stranded"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: FactoryAccount,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 10,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::SelfTransfer,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "create_token_sale",
+            arguments: {
+                sale: Name::parse("stranded"),
+                owning_domain: DomainId::parse("launchpad-tokens.universal"),
+                sale_asset: worthless_token(),
+                payment_asset: xor(),
+                treasury: FactoryAccount,
+                initial_supply: 150,
+                claim_inventory: 100,
+                seed_inventory: 25,
+                unit_price: 1,
+                soft_cap: 1,
+                hard_cap: 100,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+            expected: SaleFactoryError::SelfTransfer,
+        );
+        test::assert_eq(actual: NextSaleIndex, expected: 1);
+        test::assert(!SaleAsset.contains(Name::parse("stranded")));
+    }
+
+    // The same skip on the way in recorded a contribution nobody paid: the sale
+    // would count 5_000 raised and could seed with other sales' payments.
+    #[test(fixture = "launchpad_custody_actors")]
+    fn factory_account_cannot_fund_a_sale_from_itself() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                executor_contract: b"\x01",
+                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "seller",
+            kotoage: "init_sale",
+            arguments: {
+                sale: Name::parse("honest"),
+                sale_asset: token(),
+                payment_asset: xor(),
+                treasury: test::actor_account("treasury"),
+                unit_price: 1,
+                soft_cap: 5000,
+                hard_cap: 10000,
+                claim_start_slot: 100,
+                claim_end_slot: 200,
+            },
+        );
+        test::assert_eq(actual: test::actor_account("factory_self"), expected: FactoryAccount);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: xor()), expected: 0);
+        test::expect_reject_as(
+            actor: "factory_self",
+            kotoage: "contribute_recorded",
+            arguments: {
+                sale: Name::parse("honest"),
+                allocation: Name::parse("unbacked"),
+                payment_amount: 5000,
+            },
+            expected: SaleFactoryError::SelfTransfer,
+        );
+        test::assert_eq(
+            actual: Raised.get(Name::parse("honest")).unwrap_or(zero_quantity()),
+            expected: 0,
+        );
+        test::assert(!AllocationSale.contains(Name::parse("unbacked")));
     }
 }

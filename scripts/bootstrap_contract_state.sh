@@ -67,6 +67,14 @@ if [[ "$mode" == "local" \
   exit 1
 fi
 rwa_release_enabled="$(soraswap_rwa_release_enabled_setting_for_env "$mode")" || exit 1
+pool_bin_step="${SORASWAP_POOL_BIN_STEP:-1}"
+pool_max_bins_per_swap="${SORASWAP_POOL_MAX_BINS_PER_SWAP:-8}"
+pool_seed_next_base="${SORASWAP_POOL_SEED_NEXT_BASE:-0}"
+pool_seed_far_quote="${SORASWAP_POOL_SEED_FAR_QUOTE:-0}"
+soraswap_require_positive_integer_at_most_setting "SORASWAP_POOL_BIN_STEP" "$pool_bin_step" 100000 || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_POOL_MAX_BINS_PER_SWAP" "$pool_max_bins_per_swap" 64 || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_POOL_SEED_NEXT_BASE" "$pool_seed_next_base" 0 || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_POOL_SEED_FAR_QUOTE" "$pool_seed_far_quote" 0 || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_POOL_FEE_PIPS" "$pool_fee_pips" 999999 || exit 1
 soraswap_require_integer_setting "SORASWAP_POOL_ACTIVE_BIN" "$pool_active_bin" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_TRIGGER_LIFECYCLE_CADENCE_SLOTS" "$trigger_lifecycle_cadence_slots" || exit 1
@@ -229,13 +237,10 @@ vault_account="$(treasury_account_for_mode "$mode")"
 n3x_vault_account="${SORASWAP_N3X_VAULT_ACCOUNT:-$n3x_hub_contract_subject}"
 dlmm_pool_vault_account="${SORASWAP_DLMM_POOL_VAULT_ACCOUNT:-$dlmm_pool_contract_subject}"
 dlmm_router_guardian_account="${SORASWAP_DLMM_ROUTER_GUARDIAN_ACCOUNT:-$SORASWAP_AUTHORITY}"
-pool_bin_step="${SORASWAP_POOL_BIN_STEP:-1}"
 pool_seed_base="${SORASWAP_POOL_SEED_BASE:-1000}"
 pool_seed_quote="${SORASWAP_POOL_SEED_QUOTE:-1000}"
-pool_seed_next_base="${SORASWAP_POOL_SEED_NEXT_BASE:-1000}"
 pool_seed_next_quote="${SORASWAP_POOL_SEED_NEXT_QUOTE:-1000}"
 pool_seed_far_base="${SORASWAP_POOL_SEED_FAR_BASE:-1000}"
-pool_seed_far_quote="${SORASWAP_POOL_SEED_FAR_QUOTE:-1000}"
 pool_position_id="${SORASWAP_POOL_POSITION_ID:-smoke_dlmm_lp}"
 pool_position_base="${SORASWAP_POOL_POSITION_BASE:-500}"
 pool_position_quote="${SORASWAP_POOL_POSITION_QUOTE:-500}"
@@ -243,13 +248,14 @@ pool_position_min_shares_out="${SORASWAP_POOL_POSITION_MIN_SHARES_OUT:-1}"
 pool_impact_cap_bps="${SORASWAP_POOL_IMPACT_CAP_BPS:-10000}"
 pool_min_reserve_base="${SORASWAP_POOL_MIN_RESERVE_BASE:-0}"
 pool_min_reserve_quote="${SORASWAP_POOL_MIN_RESERVE_QUOTE:-0}"
-pool_max_bins_per_swap="${SORASWAP_POOL_MAX_BINS_PER_SWAP:-8}"
 pool_bin_liquidity_cap="${SORASWAP_POOL_BIN_LIQUIDITY_CAP:-0}"
 n3x_target_usdt_bps="${SORASWAP_N3X_TARGET_USDT_BPS:-3334}"
 n3x_target_usdc_bps="${SORASWAP_N3X_TARGET_USDC_BPS:-3333}"
 n3x_target_kusd_bps="${SORASWAP_N3X_TARGET_KUSD_BPS:-3333}"
 n3x_mint_fee_bps="${SORASWAP_N3X_MINT_FEE_BPS:-100}"
 n3x_redeem_fee_bps="${SORASWAP_N3X_REDEEM_FEE_BPS:-100}"
+# Without a tolerance only exactly proportional deposits pass the hub's target check.
+n3x_target_tolerance_bps="${SORASWAP_N3X_TARGET_TOLERANCE_BPS:-10}"
 if [[ "$mode" == "testnet" || "$mode" == "production" ]]; then
   sale_name="${SORASWAP_SALE_NAME:-genesis_sale_usdt}"
 else
@@ -261,7 +267,7 @@ referral_parent_share_bps="${SORASWAP_REFERRAL_SMOKE_PARENT_SHARE_BPS:-3000}"
 perps_funding_bps="${SORASWAP_PERPS_SMOKE_FUNDING_BPS:-100}"
 perps_max_leverage_bps="${SORASWAP_PERPS_SMOKE_MAX_LEVERAGE_BPS:-50000}"
 perps_maintenance_margin_bps="${SORASWAP_PERPS_SMOKE_MAINTENANCE_MARGIN_BPS:-500}"
-perps_liquidation_fee_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS:-1000}"
+perps_liquidation_fee_bps="${SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS:-500}"
 perps_open_interest_cap="${SORASWAP_PERPS_MARKET_OPEN_INTEREST_CAP:-80000}"
 perps_funding_interval_slots="${SORASWAP_PERPS_MARKET_FUNDING_INTERVAL_SLOTS:-4}"
 perps_oracle_stale_slots="${SORASWAP_PERPS_MARKET_ORACLE_STALE_SLOTS:-120}"
@@ -286,6 +292,15 @@ options_factory_pause_threshold_bps="${SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BP
 options_factory_bump_percent_bps="${SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS:-1500}"
 cover_required_observations="${SORASWAP_COVER_REQUIRED_OBSERVATIONS:-3}"
 cover_oracle_stale_slots="${SORASWAP_COVER_ORACLE_STALE_SLOTS:-120}"
+# Product terms: no cover policy sells until the owner sets them. The defaults
+# admit the smoke and trader UI policies (range [90,110] is 1,818 bps wide).
+cover_min_premium_rate_bps="${SORASWAP_COVER_MIN_PREMIUM_RATE_BPS:-500}"
+cover_min_term_slots="${SORASWAP_COVER_MIN_TERM_SLOTS:-10}"
+cover_max_term_slots="${SORASWAP_COVER_MAX_TERM_SLOTS:-100000}"
+cover_min_breach_duration_slots="${SORASWAP_COVER_MIN_BREACH_DURATION_SLOTS:-10}"
+cover_min_required_observations="${SORASWAP_COVER_MIN_REQUIRED_OBSERVATIONS:-2}"
+cover_min_payout="${SORASWAP_COVER_MIN_PAYOUT:-1}"
+cover_min_range_width_bps="${SORASWAP_COVER_MIN_RANGE_WIDTH_BPS:-1000}"
 perps_collateral_pool_bootstrap_deposit="${SORASWAP_PERPS_COLLATERAL_POOL_BOOTSTRAP_DEPOSIT:-200}"
 bridge_asset_key="${SORASWAP_BRIDGE_ASSET_KEY:-genesis_bridge_asset}"
 bridge_route="${SORASWAP_BRIDGE_ROUTE:-eth_sora_usdt}"
@@ -299,6 +314,7 @@ usdt_id="$(asset_definition_id_for_alias "$config" usdt#soraswap.universal)"
 usdc_id="$(asset_definition_id_for_alias "$config" usdc#soraswap.universal)"
 kusd_id="$(asset_definition_id_for_alias "$config" kusd#soraswap.universal)"
 n3x_id="$(asset_definition_id_for_alias "$config" n3x#soraswap.universal)"
+vn3x_id="$(asset_definition_id_for_alias "$config" vn3x#soraswap.universal)"
 bridge_local_asset="${SORASWAP_BRIDGE_LOCAL_ASSET:-$usdt_id}"
 epoch_auction_start_slot="${SORASWAP_EPOCH_AUCTION_START_SLOT:-0}"
 epoch_auction_end_slot="${SORASWAP_EPOCH_AUCTION_END_SLOT:-0}"
@@ -326,21 +342,22 @@ soraswap_launch_rwa_shares="${SORASWAP_LAUNCH_RWA_SHARES:-1000}"
 soraswap_launch_dlmm_hook_id="${SORASWAP_LAUNCH_DLMM_HOOK_ID:-dynamic_fee}"
 soraswap_launch_dlmm_hook_phase="${SORASWAP_LAUNCH_DLMM_HOOK_PHASE:-1}"
 soraswap_launch_dlmm_hook_max_fee_pips="${SORASWAP_LAUNCH_DLMM_HOOK_MAX_FEE_PIPS:-5000}"
+# TWAMM limits; the defaults are the hook manager's own (one whole unit per slice).
+twamm_min_slice_base="${SORASWAP_TWAMM_MIN_SLICE_BASE:-1}"
+twamm_min_slice_quote="${SORASWAP_TWAMM_MIN_SLICE_QUOTE:-1}"
+twamm_max_wait_slots="${SORASWAP_TWAMM_MAX_WAIT_SLOTS:-7200}"
+twamm_max_consecutive_skips="${SORASWAP_TWAMM_MAX_CONSECUTIVE_SKIPS:-32}"
 
-soraswap_require_positive_integer_setting "SORASWAP_POOL_BIN_STEP" "$pool_bin_step" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_BASE" "$pool_seed_base" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_QUOTE" "$pool_seed_quote" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_NEXT_BASE" "$pool_seed_next_base" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_NEXT_QUOTE" "$pool_seed_next_quote" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_FAR_BASE" "$pool_seed_far_base" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_SEED_FAR_QUOTE" "$pool_seed_far_quote" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_POSITION_BASE" "$pool_position_base" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_POSITION_QUOTE" "$pool_position_quote" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_POSITION_MIN_SHARES_OUT" "$pool_position_min_shares_out" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_IMPACT_CAP_BPS" "$pool_impact_cap_bps" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_MIN_RESERVE_BASE" "$pool_min_reserve_base" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_MIN_RESERVE_QUOTE" "$pool_min_reserve_quote" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_POOL_MAX_BINS_PER_SWAP" "$pool_max_bins_per_swap" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_POOL_BIN_LIQUIDITY_CAP" "$pool_bin_liquidity_cap" || exit 1
 if (( pool_bin_liquidity_cap > 0 && pool_bin_liquidity_cap < pool_min_reserve_base )); then
   echo "SORASWAP_POOL_BIN_LIQUIDITY_CAP must be 0 or greater than or equal to SORASWAP_POOL_MIN_RESERVE_BASE; got cap='$pool_bin_liquidity_cap' min_base='$pool_min_reserve_base'" >&2
@@ -359,6 +376,7 @@ if (( n3x_target_usdt_bps + n3x_target_usdc_bps + n3x_target_kusd_bps != 10000 )
 fi
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_N3X_MINT_FEE_BPS" "$n3x_mint_fee_bps" 9999 || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_N3X_REDEEM_FEE_BPS" "$n3x_redeem_fee_bps" 9999 || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_N3X_TARGET_TOLERANCE_BPS" "$n3x_target_tolerance_bps" 10000 || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_REFERRAL_SMOKE_CLAIM_THRESHOLD" "$referral_claim_threshold" || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_REFERRAL_SMOKE_DIRECT_SHARE_BPS" "$referral_direct_share_bps" 10000 || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_REFERRAL_SMOKE_PARENT_SHARE_BPS" "$referral_parent_share_bps" 10000 || exit 1
@@ -366,14 +384,20 @@ if (( referral_direct_share_bps + referral_parent_share_bps != 10000 )); then
   echo "SORASWAP_REFERRAL_SMOKE_DIRECT_SHARE_BPS and SORASWAP_REFERRAL_SMOKE_PARENT_SHARE_BPS must sum to 10000; got '$referral_direct_share_bps+$referral_parent_share_bps'" >&2
   exit 1
 fi
-soraswap_require_integer_setting "SORASWAP_PERPS_SMOKE_FUNDING_BPS" "$perps_funding_bps" || exit 1
+# These mirror the perps engine's market risk bounds so a refused market
+# registration fails here with the setting name instead of on chain.
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_PERPS_SMOKE_FUNDING_BPS" "$perps_funding_bps" 10000 || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_PERPS_SMOKE_MAX_LEVERAGE_BPS" "$perps_max_leverage_bps" || exit 1
 if (( perps_max_leverage_bps <= 10000 )); then
   echo "SORASWAP_PERPS_SMOKE_MAX_LEVERAGE_BPS must be greater than 10000; got '$perps_max_leverage_bps'" >&2
   exit 1
 fi
 soraswap_require_positive_integer_at_most_setting "SORASWAP_PERPS_SMOKE_MAINTENANCE_MARGIN_BPS" "$perps_maintenance_margin_bps" 10000 || exit 1
-soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS" "$perps_liquidation_fee_bps" 10000 || exit 1
+if (( perps_maintenance_margin_bps * perps_max_leverage_bps >= 100000000 )); then
+  echo "SORASWAP_PERPS_SMOKE_MAINTENANCE_MARGIN_BPS must stay below the initial margin of SORASWAP_PERPS_SMOKE_MAX_LEVERAGE_BPS (maintenance * leverage < 100000000); got '$perps_maintenance_margin_bps*$perps_max_leverage_bps'" >&2
+  exit 1
+fi
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_PERPS_SMOKE_LIQUIDATION_FEE_BPS" "$perps_liquidation_fee_bps" "$perps_maintenance_margin_bps" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_PERPS_MARKET_OPEN_INTEREST_CAP" "$perps_open_interest_cap" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_MARKET_FUNDING_INTERVAL_SLOTS" "$perps_funding_interval_slots" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_MARKET_ORACLE_STALE_SLOTS" "$perps_oracle_stale_slots" || exit 1
@@ -397,7 +421,20 @@ soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUM
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BPS" "$options_factory_pause_threshold_bps" 10000 || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS" "$options_factory_bump_percent_bps" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_COVER_REQUIRED_OBSERVATIONS" "$cover_required_observations" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_COVER_ORACLE_STALE_SLOTS" "$cover_oracle_stale_slots" || exit 1
+# A stale window of zero lets no breach continue; the manager sells no policy under it.
+soraswap_require_positive_integer_setting "SORASWAP_COVER_ORACLE_STALE_SLOTS" "$cover_oracle_stale_slots" || exit 1
+# These mirror configure_product_terms, which refuses other values with InvalidPolicyTerms.
+soraswap_require_positive_integer_at_most_setting "SORASWAP_COVER_MIN_PREMIUM_RATE_BPS" "$cover_min_premium_rate_bps" 10000 || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_COVER_MIN_TERM_SLOTS" "$cover_min_term_slots" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_COVER_MAX_TERM_SLOTS" "$cover_max_term_slots" || exit 1
+if (( cover_max_term_slots < cover_min_term_slots )); then
+  echo "SORASWAP_COVER_MAX_TERM_SLOTS must be at least SORASWAP_COVER_MIN_TERM_SLOTS; got '$cover_max_term_slots' < '$cover_min_term_slots'" >&2
+  exit 1
+fi
+soraswap_require_positive_integer_at_most_setting "SORASWAP_COVER_MIN_BREACH_DURATION_SLOTS" "$cover_min_breach_duration_slots" "$cover_max_term_slots" || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_COVER_MIN_REQUIRED_OBSERVATIONS" "$cover_min_required_observations" 64 || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_COVER_MIN_PAYOUT" "$cover_min_payout" || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_COVER_MIN_RANGE_WIDTH_BPS" "$cover_min_range_width_bps" 10000 || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_COLLATERAL_POOL_BOOTSTRAP_DEPOSIT" "$perps_collateral_pool_bootstrap_deposit" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_LISTING_FEE_AMOUNT" "$bridge_listing_fee_amount" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_REMOTE_DOMAIN" "$bridge_remote_domain" || exit 1
@@ -425,6 +462,17 @@ if [[ "$rwa_release_enabled" == "1" \
 fi
 soraswap_require_positive_integer_at_most_setting "SORASWAP_LAUNCH_DLMM_HOOK_PHASE" "$soraswap_launch_dlmm_hook_phase" 3 || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_LAUNCH_DLMM_HOOK_MAX_FEE_PIPS" "$soraswap_launch_dlmm_hook_max_fee_pips" 999999 || exit 1
+# These mirror configure_twamm_limits, which refuses other values with InvalidLimit.
+soraswap_require_positive_integer_setting "SORASWAP_TWAMM_MIN_SLICE_BASE" "$twamm_min_slice_base" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_TWAMM_MIN_SLICE_QUOTE" "$twamm_min_slice_quote" || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_TWAMM_MAX_WAIT_SLOTS" "$twamm_max_wait_slots" 1000000 || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_TWAMM_MAX_CONSECUTIVE_SKIPS" "$twamm_max_consecutive_skips" 1000000 || exit 1
+# The liquidity executor seeds one fixed pair: the sale factory refuses a sale
+# whose asset is not the executor's quote asset (SeedPairMismatch).
+if [[ "$launchpad_sale_asset_id" != "$launchpad_pool_quote_asset_id" ]]; then
+  echo "SORASWAP_LAUNCHPAD_SALE_ASSET_ID and SORASWAP_LAUNCHPAD_POOL_QUOTE_ASSET_ID must name the same asset; got '$launchpad_sale_asset_id' and '$launchpad_pool_quote_asset_id'" >&2
+  exit 1
+fi
 
 echo "bootstrap contract state via $(soraswap_display_path "$config")"
 
@@ -1049,71 +1097,24 @@ dlmm_seed_snapshot_json() {
     }'
 }
 
-dlmm_live_reserve_totals_json() {
-  local next_bin_id="$1"
-  local far_bin_id="$2"
-  local active_json next_json far_json
-
-  active_json="$(view_result_json "$dlmm_pool_contract" "mirror_bin" "$(jq -cn --arg bin_id "$pool_active_bin" '{bin_id: $bin_id}')")"
-  next_json="$(view_result_json "$dlmm_pool_contract" "mirror_bin" "$(jq -cn --arg bin_id "$next_bin_id" '{bin_id: $bin_id}')")"
-  far_json="$(view_result_json "$dlmm_pool_contract" "mirror_bin" "$(jq -cn --arg bin_id "$far_bin_id" '{bin_id: $bin_id}')")"
-
-  jq -cn \
-    --argjson active "$active_json" \
-    --argjson next "$next_json" \
-    --argjson far "$far_json" \
-    '{
-      base: (($active[0] // 0) + ($next[0] // 0) + ($far[0] // 0)),
-      quote: (($active[1] // 0) + ($next[1] // 0) + ($far[1] // 0))
-    }'
-}
-
 ensure_dlmm_pool_custody_balances() {
-  local next_bin_id="$1"
-  local far_bin_id="$2"
-  local reserve_totals_json expected_base expected_quote actual_base actual_quote
-  local topup_base topup_quote authority_base authority_quote
-
-  reserve_totals_json="$(dlmm_live_reserve_totals_json "$next_bin_id" "$far_bin_id")"
-  expected_base="$(jq -r '.base' <<<"$reserve_totals_json")"
-  expected_quote="$(jq -r '.quote' <<<"$reserve_totals_json")"
-  actual_base="$(asset_value_for_account_id "$config" "$xor_id" "$dlmm_pool_vault_account")"
-  actual_quote="$(asset_value_for_account_id "$config" "$usdt_id" "$dlmm_pool_vault_account")"
-
-  if (( actual_base >= expected_base && actual_quote >= expected_quote )); then
-    echo "bootstrap skip: dlmm pool custody balances cover live reserve totals"
-    return 0
+  local snapshot before_base before_quote topups topup_base topup_quote
+  snapshot="$(soraswap_dlmm_book_snapshot "$config" "$dlmm_pool_contract" "$SORASWAP_SMOKE_GAS_LIMIT" "${pool_live_active_bin:-$pool_active_bin}" "$pool_active_bin")" || return 1
+  before_base="$(asset_value_for_account_id "$config" "$xor_id" "$dlmm_pool_vault_account")"
+  before_quote="$(asset_value_for_account_id "$config" "$usdt_id" "$dlmm_pool_vault_account")"
+  topups="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" custody-shortfall --balances "$before_base" "$before_quote" <<<"$snapshot")" || return 1
+  read -r topup_base topup_quote <<<"$topups"
+  if [[ "$topup_base" != 0 ]]; then
+    transfer_asset_balance_between_accounts "$config" "$SORASWAP_AUTHORITY" "$dlmm_pool_vault_account" "$xor_id" "$topup_base" || return 1
   fi
-
-  topup_base=$(( expected_base - actual_base ))
-  topup_quote=$(( expected_quote - actual_quote ))
-  (( topup_base < 0 )) && topup_base=0
-  (( topup_quote < 0 )) && topup_quote=0
-  authority_base="$(asset_value_for_account_id "$config" "$xor_id" "$SORASWAP_AUTHORITY")"
-  authority_quote="$(asset_value_for_account_id "$config" "$usdt_id" "$SORASWAP_AUTHORITY")"
-  if (( authority_base < topup_base || authority_quote < topup_quote )); then
-    fail_bootstrap_diff \
-      "dlmm pool custody funding" \
-      "$(jq -cn --argjson base "$topup_base" --argjson quote "$topup_quote" '{required_base: $base, required_quote: $quote}')" \
-      "$(jq -cn --argjson base "$authority_base" --argjson quote "$authority_quote" '{authority_base: $base, authority_quote: $quote}')"
+  if [[ "$topup_quote" != 0 ]]; then
+    transfer_asset_balance_between_accounts "$config" "$SORASWAP_AUTHORITY" "$dlmm_pool_vault_account" "$usdt_id" "$topup_quote" || return 1
   fi
-
-  if (( topup_base > 0 )); then
-    echo "bootstrap apply: dlmm pool custody base top-up"
-    transfer_asset_balance_between_accounts "$config" "$SORASWAP_AUTHORITY" "$dlmm_pool_vault_account" "$xor_id" "$topup_base"
-  fi
-  if (( topup_quote > 0 )); then
-    echo "bootstrap apply: dlmm pool custody quote top-up"
-    transfer_asset_balance_between_accounts "$config" "$SORASWAP_AUTHORITY" "$dlmm_pool_vault_account" "$usdt_id" "$topup_quote"
-  fi
-
-  actual_base="$(asset_value_for_account_id "$config" "$xor_id" "$dlmm_pool_vault_account")"
-  actual_quote="$(asset_value_for_account_id "$config" "$usdt_id" "$dlmm_pool_vault_account")"
-  if (( actual_base < expected_base || actual_quote < expected_quote )); then
-    fail_bootstrap_diff \
-      "dlmm pool custody balances" \
-      "$(jq -cn --argjson base "$expected_base" --argjson quote "$expected_quote" '{base: $base, quote: $quote}')" \
-      "$(jq -cn --argjson base "$actual_base" --argjson quote "$actual_quote" '{base: $base, quote: $quote}')"
+  if [[ "$topups" != "0 0" ]]; then
+    before_base="$(asset_value_for_account_id "$config" "$xor_id" "$dlmm_pool_vault_account")"
+    before_quote="$(asset_value_for_account_id "$config" "$usdt_id" "$dlmm_pool_vault_account")"
+    topups="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" custody-shortfall --balances "$before_base" "$before_quote" <<<"$snapshot")" || return 1
+    [[ "$topups" == "0 0" ]] || { echo "DLMM custody shortfall after funding: $topups" >&2; return 1; }
   fi
 }
 
@@ -1240,7 +1241,6 @@ warmup_policy_payload='{"policy_id":"1"}'
 warmup_job_payload="$(jq -cn --arg job "warmup" '{job: $job}')"
 warmup_escrow_payload="$(jq -cn --arg escrow_id "warmup" '{escrow_id: $escrow_id}')"
 warmup_quote_mint_payload='{"usdt_in":"0","usdc_in":"0","kusd_in":"0"}'
-warmup_quote_direct_payload='{"reserve_in":"1","reserve_out":"1","amount_in":"1","fee_pips":"0"}'
 
 # The first IVM execution against a freshly deployed debug localnet can be
 # slow enough to trip the single-peer consensus timeout. Prewarm each contract
@@ -1281,16 +1281,21 @@ if [[ "$bootstrap_scope" == "full" ]]; then
   provision_transfer_effect "$rwa_market_contract" "$SORASWAP_AUTHORITY" "$n3x_id"
   provision_transfer_effect "$dlmm_hooks_manager_contract" "$SORASWAP_AUTHORITY" "$xor_id"
   provision_transfer_effect "$dlmm_hooks_manager_contract" "$SORASWAP_AUTHORITY" "$usdt_id"
-  provision_mint_and_burn_effects "$vaults_manager_contract" "$n3x_id" "$SORASWAP_AUTHORITY"
+  # The launch vault mints and burns its own share token only, never n3x.
+  provision_mint_and_burn_effects "$vaults_manager_contract" "$vn3x_id" "$SORASWAP_AUTHORITY"
   provision_transfer_effect "$farms_farm_contract" "$vault_account" "$n3x_id"
   provision_transfer_effect "$farms_farm_contract" "$vault_account" "$xor_id"
   provision_transfer_effect "$referral_registry_contract" "$vault_account" "$xor_id"
   provision_transfer_effect "$sccp_bridge_contract" "$SORASWAP_AUTHORITY" "$bridge_local_asset"
   provision_transfer_effect "$sccp_bridge_contract" "$SORASWAP_AUTHORITY" "$xor_id"
+  if (( bridge_asset_home_domain == 0 )); then
+    # A SORA-home bridge asset is locked into the treasury vault and released from it.
+    provision_transfer_effect "$sccp_bridge_contract" "$vault_account" "$bridge_local_asset"
+  fi
 fi
 
 warm_view "$n3x_hub_contract" quote_mint "$warmup_quote_mint_payload"
-warm_view "$dlmm_router_contract" quote_direct "$warmup_quote_direct_payload"
+warm_view "$dlmm_router_contract" mirror_state
 warm_view "$dlmm_pool_contract" pool_config
 warm_view "$batch_epoch_auction_contract" epoch_state
 warm_view "$escrow_conditional_escrow_contract" escrow_state "$warmup_escrow_payload"
@@ -1354,6 +1359,14 @@ ensure_init_or_skip \
   "$n3x_expected_json" \
   "hajimari" \
   "$n3x_init_payload"
+apply_step_and_expect \
+  "n3x hub target tolerance" \
+  "$n3x_hub_contract" \
+  "target_tolerance_bps" \
+  null \
+  "$n3x_target_tolerance_bps" \
+  "set_target_tolerance_bps" \
+  "$(jq -cn --arg tolerance_bps "$n3x_target_tolerance_bps" '{ tolerance_bps: $tolerance_bps }')"
 
 ensure_view_predicate_or_apply \
   "epoch auction init" \
@@ -1570,19 +1583,24 @@ apply_step_and_expect \
   "set_paused" \
   '{"paused":"0"}'
 
-next_bin_id=$(( pool_active_bin + pool_bin_step ))
-far_bin_id=$(( pool_active_bin + (2 * pool_bin_step) ))
-ensure_dlmm_pool_custody_balances "$next_bin_id" "$far_bin_id"
+next_bin_id=$(( pool_active_bin - 1 ))
+far_bin_id=$(( pool_active_bin + 1 ))
+ensure_dlmm_pool_custody_balances
 # Seed share value follows each bin price at scale 28.
 dlmm_seed_shares="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" seed \
+  --fee "$pool_fee_pips" --base-scale "$(soraswap_asset_scale_for_definition "$config" "$xor_id")" \
+  --quote-scale "$(soraswap_asset_scale_for_definition "$config" "$usdt_id")" \
+  --cap "$pool_bin_liquidity_cap" --min-shares "$pool_position_min_shares_out" \
   --active "$pool_active_bin" --step "$pool_bin_step" --initial "$pool_seed_base" "$pool_seed_quote" \
   --position "$pool_position_base" "$pool_position_quote" --next "$pool_seed_next_base" "$pool_seed_next_quote" \
   --far "$pool_seed_far_base" "$pool_seed_far_quote")"
-read -r expected_active_share_supply expected_position_shares expected_next_share_supply expected_far_share_supply <<<"$dlmm_seed_shares"
-dlmm_seed_empty_json='{"active_bin":[0,0,0,0,0],"next_bin":[0,0,0,0,0],"far_bin":[0,0,0,0,0],"position":[0,0,0,0,0,0,0]}'
+read -r expected_active_share_supply expected_position_shares expected_next_share_supply expected_far_share_supply expected_base expected_quote expected_growth_base expected_growth_quote expected_fee_base expected_fee_quote <<<"$dlmm_seed_shares"
+dlmm_seed_empty_json='{"active_bin":[0,0,0,0,0,0,0],"next_bin":[0,0,0,0,0,0,0],"far_bin":[0,0,0,0,0,0,0],"position":[0,0,0,0,0,0,0]}'
 dlmm_seed_expected_json="$(jq -cn \
-  --argjson active_base "$(( pool_seed_base + pool_position_base ))" \
-  --argjson active_quote "$(( pool_seed_quote + pool_position_quote ))" \
+  --argjson active_base "$expected_base" \
+  --argjson active_quote "$expected_quote" \
+  --argjson gb "$expected_growth_base" --argjson gq "$expected_growth_quote" \
+  --argjson fb "$expected_fee_base" --argjson fq "$expected_fee_quote" \
   --argjson active_share_supply "$expected_active_share_supply" \
   --argjson next_base "$pool_seed_next_base" \
   --argjson next_quote "$pool_seed_next_quote" \
@@ -1593,10 +1611,10 @@ dlmm_seed_expected_json="$(jq -cn \
   --argjson active_bin "$pool_active_bin" \
   --argjson position_shares "$expected_position_shares" \
   '{
-    active_bin: [ $active_base, $active_quote, $active_share_supply, 0, 0 ],
-    next_bin: [ $next_base, $next_quote, $next_share_supply, 0, 0 ],
-    far_bin: [ $far_base, $far_quote, $far_share_supply, 0, 0 ],
-    position: [ 1, $active_bin, $position_shares, 0, 0, 0, 0 ]
+    active_bin: [ $active_base, $active_quote, $active_share_supply, $gb, $gq, $fb, $fq ],
+    next_bin: [ $next_base, $next_quote, $next_share_supply, 0, 0, 0, 0 ],
+    far_bin: [ $far_base, $far_quote, $far_share_supply, 0, 0, 0, 0 ],
+    position: [ 1, $active_bin, $position_shares, $gb, $gq, 0, 0 ]
   }')"
 ensure_dlmm_seed_state "$next_bin_id" "$far_bin_id" "$dlmm_seed_empty_json" "$dlmm_seed_expected_json"
 
@@ -1670,6 +1688,11 @@ ensure_contract_permission "$config" "$launchpad_guardian_account" "$launchpad_s
 ensure_contract_permission "$config" "$launchpad_guardian_account" "$launchpad_liquidity_executor_contract" Admin
 ensure_contract_permission "$config" "$launchpad_guardian_account" "$vaults_manager_contract" Admin
 ensure_contract_permission "$config" "$launchpad_guardian_account" "$dlmm_hooks_manager_contract" Admin
+if [[ -n "$sccp_bridge_contract" ]]; then
+  # The bridge guardian (bridge_authorities[2]) pauses an asset through
+  # emergency_pause_asset, which requires the Admin call role.
+  ensure_contract_permission "$config" "$launchpad_guardian_account" "$sccp_bridge_contract" Admin
+fi
 
 launchpad_executor_expected_json="$(jq -cn \
   --arg pool_contract "$dlmm_pool_contract_blob_hex" \
@@ -2359,6 +2382,21 @@ cover_manager_live_json="$(jq -cn \
   '[ $settlement_asset, $cover_account, $oracle_authority, 0, $required_observations, 0, 0, 0, $oracle_stale_slots ]')"
 cover_automation_expected_json='[1,301,3,10,0,0,0]'
 sync_cover_manager_oracle_stale_slots() {
+  local current_json live_json current_stale live_count
+  # The manager refuses to shrink the window while a policy is live
+  # (OracleStaleSlotsShrinkWhileLive): a smaller window could end a breach in progress.
+  current_json="$(view_result_json "$cover_policy_manager_contract" "manager_config" null 2>/dev/null || true)"
+  if json_value_present "$current_json"; then
+    current_stale="$(jq -r '.[8] // 0' <<<"$current_json")"
+    if [[ "$current_stale" == <-> ]] && (( cover_oracle_stale_slots < current_stale )); then
+      live_json="$(view_result_json "$cover_policy_manager_contract" "live_policy_count" null)"
+      live_count="$(jq -r 'tonumber' <<<"$live_json")"
+      if [[ "$live_count" != "0" ]]; then
+        echo "SORASWAP_COVER_ORACLE_STALE_SLOTS=$cover_oracle_stale_slots would shrink the live cover window of $current_stale slots while $live_count policies are live; keep it at least $current_stale until no policy is live" >&2
+        return 1
+      fi
+    fi
+  fi
   ensure_view_predicate_or_apply \
     "cover manager oracle stale slots" \
     "$cover_policy_manager_contract" \
@@ -2404,6 +2442,40 @@ ensure_init_or_skip_with_live_predicate \
    and $actual[2] == $expected[2]
    and $actual[4] == $expected[4]'
 sync_cover_manager_oracle_stale_slots
+cover_product_terms_expected_json="$(jq -cn \
+  --argjson rate "$cover_min_premium_rate_bps" \
+  --argjson min_term "$cover_min_term_slots" \
+  --argjson max_term "$cover_max_term_slots" \
+  --argjson min_breach "$cover_min_breach_duration_slots" \
+  --argjson min_observations "$cover_min_required_observations" \
+  --argjson min_payout "$cover_min_payout" \
+  --argjson min_width "$cover_min_range_width_bps" \
+  '[ 1, $rate, $min_term, $max_term, $min_breach, $min_observations, $min_payout, $min_width ]')"
+ensure_view_predicate_or_apply \
+  "cover product terms" \
+  "$cover_policy_manager_contract" \
+  "product_terms" \
+  null \
+  "$cover_product_terms_expected_json" \
+  "configure_product_terms" \
+  "$(jq -cn \
+    --arg min_premium_rate_bps "$cover_min_premium_rate_bps" \
+    --arg min_term_slots "$cover_min_term_slots" \
+    --arg max_term_slots "$cover_max_term_slots" \
+    --arg min_breach_duration_slots "$cover_min_breach_duration_slots" \
+    --arg min_required_observations "$cover_min_required_observations" \
+    --arg min_payout "$cover_min_payout" \
+    --arg min_range_width_bps "$cover_min_range_width_bps" \
+    '{
+      min_premium_rate_bps: $min_premium_rate_bps,
+      min_term_slots: $min_term_slots,
+      max_term_slots: $max_term_slots,
+      min_breach_duration_slots: $min_breach_duration_slots,
+      min_required_observations: $min_required_observations,
+      min_payout: $min_payout,
+      min_range_width_bps: $min_range_width_bps
+    }')" \
+  '($actual | length) == 8 and ([$actual[] | tonumber] == [$expected[] | tonumber])'
 ensure_step_from_prior_or_skip_with_live_predicate \
   "cover manager exit withdrawal only" \
   "$cover_policy_manager_contract" \
@@ -2668,6 +2740,10 @@ ensure_init_or_skip \
   "hajimari" \
   null
 
+# The launch vault holds n3x and mints its own share token vn3x. The vault
+# manager refuses a share token that is any vault's underlying asset
+# (ShareAssetIsUnderlying), so no vault can mint n3x, and a share token names
+# one vault (ShareAssetAlreadyBound); the smoke scripts exercise this vault.
 launch_vault_view_payload="$(jq -cn --arg vault_id "$soraswap_launch_vault_id" '{vault_id: $vault_id}')"
 ensure_step_from_prior_or_skip \
   "soraswap launch vault" \
@@ -2680,11 +2756,24 @@ ensure_step_from_prior_or_skip \
   "$(jq -cn \
     --arg vault_id "$soraswap_launch_vault_id" \
     --arg underlying_asset "$n3x_id" \
-    --arg share_asset "$n3x_id" \
+    --arg share_asset "$vn3x_id" \
     --arg custody_account "$vaults_manager_contract_subject" \
     --arg strategy_code "$soraswap_launch_vault_strategy_code" \
     --arg async_redeem "$soraswap_launch_vault_async_redeem" \
     '{vault_id:$vault_id, underlying_asset:$underlying_asset, share_asset:$share_asset, custody_account:$custody_account, strategy_code:$strategy_code, async_redeem:$async_redeem}')"
+# A launch vault registered with any other share token (n3x before vn3x
+# existed) would keep minting it; stop rather than build on that binding.
+launch_vault_binding_expected_json="$(jq -cn \
+  --arg underlying_asset "$n3x_id" \
+  --arg share_asset "$vn3x_id" \
+  --arg custody_account "$vaults_manager_contract_subject" \
+  '[$underlying_asset, $share_asset, $custody_account]')"
+launch_vault_binding_json="$(view_result_json "$vaults_manager_contract" "vault_binding" "$launch_vault_view_payload")"
+if ! json_equals "$launch_vault_binding_json" "$launch_vault_binding_expected_json"; then
+  fail_bootstrap_diff "soraswap launch vault binding" "$launch_vault_binding_expected_json" "$launch_vault_binding_json" || true
+  exit 1
+fi
+echo "bootstrap check: launch vault holds n3x and mints vn3x"
 ensure_view_predicate_or_apply \
   "vaults trigger lifecycle" \
   "$vaults_manager_contract" \
@@ -2839,6 +2928,31 @@ ensure_view_predicate_or_apply \
    and (($actual[4] // 0) >= 0)
    and (($actual[5] // 0) >= 0)
    and (($actual[6] // 0) >= 0)'
+twamm_limits_expected_json="$(jq -cn \
+  --argjson min_slice_base "$twamm_min_slice_base" \
+  --argjson min_slice_quote "$twamm_min_slice_quote" \
+  --argjson max_wait_slots "$twamm_max_wait_slots" \
+  --argjson max_consecutive_skips "$twamm_max_consecutive_skips" \
+  '[ $min_slice_base, $min_slice_quote, $max_wait_slots, $max_consecutive_skips ]')"
+ensure_view_predicate_or_apply \
+  "dlmm hook manager twamm limits" \
+  "$dlmm_hooks_manager_contract" \
+  "twamm_limits" \
+  null \
+  "$twamm_limits_expected_json" \
+  "configure_twamm_limits" \
+  "$(jq -cn \
+    --arg min_slice_base "$twamm_min_slice_base" \
+    --arg min_slice_quote "$twamm_min_slice_quote" \
+    --arg max_wait_slots "$twamm_max_wait_slots" \
+    --arg max_consecutive_skips "$twamm_max_consecutive_skips" \
+    '{
+      min_slice_base: $min_slice_base,
+      min_slice_quote: $min_slice_quote,
+      max_wait_slots: $max_wait_slots,
+      max_consecutive_skips: $max_consecutive_skips
+    }')" \
+  '($actual | length) == 4 and ([$actual[] | tonumber] == [$expected[] | tonumber])'
 
 launch_hook_view_payload="$(jq -cn --arg hook_id "$soraswap_launch_dlmm_hook_id" '{hook_id: $hook_id}')"
 ensure_step_from_prior_or_skip \

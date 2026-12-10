@@ -1,0 +1,657 @@
+module SccpBridgeDefectRegressions {
+    koto_test { target: "../../contracts/bridge/sccp_bridge.ko" }
+
+    // The bridge is driven through its public entry points with real
+    // balances. The vault of the Sora-home asset is its own account.
+    fixture bridge_market {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("vault", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("sender", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        caller("owner");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:sender");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("sender", "AssetOps");
+        grant_seiyaku_permission("vault", "AssetOps");
+        set_balance("sender", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    // The owner is treasury and proof authority. One Sora-home asset is
+    // registered with a zero listing fee, bound to the vault and routed, and
+    // the sender has locked 100.
+    fn open_bridge_with_one_lock() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: asset(),
+                treasury: test::actor_account("owner"),
+                listing_fee_amount: 0,
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_bridge_asset",
+            arguments: { asset_key: Name::parse("xor"), asset: asset(), home_domain: 0, decimals: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "bind_asset_vault",
+            arguments: { asset_key: Name::parse("xor"), vault_account: test::actor_account("vault") },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("ethereum"), asset_key: Name::parse("xor"), remote_domain: 1 },
+        );
+        let nonce = test::invoke_kotoage_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("real"),
+                recipient: Name::parse("0xabc"),
+                amount: 100,
+            },
+        );
+        test::assert_eq(actual: nonce, expected: 1);
+    }
+
+    // A lock by the vault account would move nothing and still record an
+    // outbound transfer for the remote chain to honour.
+    #[test(fixture = "bridge_market")]
+    fn vault_account_cannot_lock_to_remote() {
+        open_bridge_with_one_lock();
+        test::expect_reject_as(
+            actor: "vault",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("unbacked"),
+                recipient: Name::parse("0xabc"),
+                amount: 100,
+            },
+            expected: SccpBridgeError::SelfTransfer,
+        );
+        test::assert(!OutboundRoute.contains(Name::parse("unbacked")));
+        test::assert_eq(actual: NextOutboundNonce.get(Name::parse("ethereum")).unwrap_or(0), expected: 2);
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("vault"),
+                asset_definition: asset(),
+            ),
+            expected: 100,
+        );
+    }
+
+    // Kept on purpose: a proven inbound release addressed to the vault
+    // account leaves the tokens where they are and consumes the message.
+    #[test(fixture = "bridge_market")]
+    fn inbound_release_to_the_vault_account_is_consumed_without_a_transfer() {
+        open_bridge_with_one_lock();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("tovault"),
+                recipient: test::actor_account("vault"),
+                amount: 40,
+            },
+        );
+        test::assert_eq(actual: ConsumedInbound.get(Name::parse("tovault")).unwrap_or(0), expected: 1);
+        // The 40 now belong to the vault account as recipient, not to the bridge.
+        test::assert_eq(actual: AssetLockedTotal.get(Name::parse("xor")).unwrap_or(0), expected: 60);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("tosender"),
+                recipient: test::actor_account("sender"),
+                amount: 60,
+            },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("vault"),
+                asset_definition: asset(),
+            ),
+            expected: 40,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("sender"),
+                asset_definition: asset(),
+            ),
+            expected: 60,
+        );
+        test::assert_eq(actual: AssetLockedTotal.get(Name::parse("xor")).unwrap_or(0), expected: 0);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("nothingleft"),
+                recipient: test::actor_account("sender"),
+                amount: 1,
+            },
+            expected: SccpBridgeError::ReleaseExceedsLocked,
+        );
+    }
+
+    // Every role has its own account. The vault account is a shared treasury:
+    // it holds 49,000 of the asset that never went through the bridge. A
+    // second ledger asset stands for a remote-home token the bridge mints.
+    fixture bridge_roles {
+        actor(
+            "owner",
+            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+            "0x0909090909090909090909090909090909090909090909090909090909090909",
+        );
+        actor("guardian");
+        actor("prover");
+        actor("operator");
+        actor("sender");
+        actor("vault");
+        caller("owner");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:sender");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("prover", "Admin");
+        grant_seiyaku_permission("prover", "Entry");
+        grant_seiyaku_permission("prover", "AssetOps");
+        grant_seiyaku_permission("operator", "Admin");
+        grant_seiyaku_permission("operator", "Entry");
+        grant_seiyaku_permission("operator", "AssetOps");
+        grant_seiyaku_permission("sender", "AssetOps");
+        set_balance("sender", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 2000);
+        set_balance("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 49000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        register_asset_definition(AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"));
+        grant_seiyaku_effect_permission("mint_asset:6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+        grant_seiyaku_effect_permission("burn_asset:6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+    }
+
+    fn wrapped_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+    }
+
+    fn balance_of_vault() -> quantity {
+        return ledger::asset::balance(account: test::actor_account("vault"), asset_definition: asset());
+    }
+
+    fn balance_of_sender() -> quantity {
+        return ledger::asset::balance(account: test::actor_account("sender"), asset_definition: asset());
+    }
+
+    // The operator registers the Sora-home asset `xor`, binds it to the vault
+    // and owns the route `ethereum`. The proof authority opens the governed
+    // route `polygon` on the same asset. The sender locks 1,000 through
+    // `ethereum`, so the vault account holds 50,000.
+    fn open_bridge_with_roles() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                listing_fee_asset: asset(),
+                treasury: test::actor_account("owner"),
+                listing_fee_amount: 0,
+                proof_authority: test::actor_account("prover"),
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "register_bridge_asset",
+            arguments: { asset_key: Name::parse("xor"), asset: asset(), home_domain: 0, decimals: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "bind_asset_vault",
+            arguments: { asset_key: Name::parse("xor"), vault_account: test::actor_account("vault") },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("ethereum"), asset_key: Name::parse("xor"), remote_domain: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("govmsg"),
+                route: Name::parse("polygon"),
+                asset_key: Name::parse("xor"),
+                remote_domain: 2,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("ethereum"),
+                transfer: Name::parse("locked"),
+                recipient: Name::parse("0xabc"),
+                amount: 1000,
+            },
+        );
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+    }
+
+    // A second asset key for the same ledger asset and the same vault account,
+    // with its own route `aliasroute`. The registry accepts it today.
+    fn register_second_key_for_the_same_asset() {
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "register_bridge_asset",
+            arguments: { asset_key: Name::parse("xoralias"), asset: asset(), home_domain: 0, decimals: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "bind_asset_vault",
+            arguments: { asset_key: Name::parse("xoralias"), vault_account: test::actor_account("vault") },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("aliasroute"), asset_key: Name::parse("xoralias"), remote_domain: 5 },
+        );
+    }
+
+    fn guardian_pauses_xor() {
+        test::invoke_kotoage_as(
+            actor: "guardian",
+            kotoage: "emergency_pause_asset",
+            arguments: { asset_key: Name::parse("xor") },
+        );
+    }
+
+    fn release_is_paused(Name route, Name message_id) {
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: route,
+                message_id: message_id,
+                recipient: test::actor_account("sender"),
+                amount: 100,
+            },
+            expected: SccpBridgeError::AssetPaused,
+        );
+        test::assert_eq(actual: ConsumedInbound.get(message_id).unwrap_or(0), expected: 0);
+    }
+
+    fn lock_is_paused(Name route, Name transfer) {
+        test::expect_reject_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: { route: route, transfer: transfer, recipient: Name::parse("0xabc"), amount: 1 },
+            expected: SccpBridgeError::AssetPaused,
+        );
+        test::assert(!OutboundRoute.contains(transfer));
+    }
+
+    // Audit report, finding 15, first bypass: after the guardian's pause the
+    // route owner resumes the route.
+    #[test(fixture = "bridge_roles")]
+    fn route_owner_resume_does_not_lift_a_guardian_pause() {
+        open_bridge_with_roles();
+        guardian_pauses_xor();
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "resume_route",
+            arguments: { route: Name::parse("ethereum") },
+        );
+        test::assert_eq(actual: RouteEnabled.get(Name::parse("ethereum")).unwrap_or(0), expected: 1);
+        release_is_paused(Name::parse("ethereum"), Name::parse("afterresume"));
+        lock_is_paused(Name::parse("ethereum"), Name::parse("afterresume"));
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+        test::assert_eq(actual: balance_of_sender(), expected: 1000);
+    }
+
+    // Second bypass: the proof authority replays the public governance
+    // message of a governed route, which re-enables the route.
+    #[test(fixture = "bridge_roles")]
+    fn governed_activation_replay_does_not_lift_a_guardian_pause() {
+        open_bridge_with_roles();
+        guardian_pauses_xor();
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("govmsg"),
+                route: Name::parse("polygon"),
+                asset_key: Name::parse("xor"),
+                remote_domain: 2,
+            },
+        );
+        test::assert_eq(actual: RouteEnabled.get(Name::parse("polygon")).unwrap_or(0), expected: 1);
+        release_is_paused(Name::parse("polygon"), Name::parse("afterreplay"));
+        lock_is_paused(Name::parse("polygon"), Name::parse("afterreplay"));
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+    }
+
+    // Third bypass: a new route is opened on the paused asset, governed by the
+    // proof authority or plain by the asset's registrant.
+    #[test(fixture = "bridge_roles")]
+    fn route_opened_after_a_guardian_pause_is_blocked() {
+        open_bridge_with_roles();
+        guardian_pauses_xor();
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "activate_route_governed",
+            arguments: {
+                message_id: Name::parse("newmsg"),
+                route: Name::parse("tron"),
+                asset_key: Name::parse("xor"),
+                remote_domain: 3,
+            },
+        );
+        release_is_paused(Name::parse("tron"), Name::parse("newgoverned"));
+        lock_is_paused(Name::parse("tron"), Name::parse("newgoverned"));
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("bsc"), asset_key: Name::parse("xor"), remote_domain: 4 },
+        );
+        release_is_paused(Name::parse("bsc"), Name::parse("newplain"));
+        lock_is_paused(Name::parse("bsc"), Name::parse("newplain"));
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+    }
+
+    // The pause is on the ledger asset, so a second asset key registered for
+    // the same asset is paused with it, whether it existed before the pause
+    // or is registered afterwards.
+    #[test(fixture = "bridge_roles")]
+    fn second_key_of_a_paused_asset_is_paused_with_it() {
+        open_bridge_with_roles();
+        register_second_key_for_the_same_asset();
+        guardian_pauses_xor();
+        release_is_paused(Name::parse("aliasroute"), Name::parse("viaalias"));
+        lock_is_paused(Name::parse("aliasroute"), Name::parse("viaalias"));
+        let custody = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "asset_custody",
+            arguments: { asset_key: Name::parse("xoralias") },
+        );
+        test::assert_eq(actual: custody.0, expected: 1);
+
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "register_bridge_asset",
+            arguments: { asset_key: Name::parse("xorlate"), asset: asset(), home_domain: 0, decimals: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "bind_asset_vault",
+            arguments: { asset_key: Name::parse("xorlate"), vault_account: test::actor_account("vault") },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("lateroute"), asset_key: Name::parse("xorlate"), remote_domain: 6 },
+        );
+        lock_is_paused(Name::parse("lateroute"), Name::parse("vialate"));
+    }
+
+    // Only the bridge owner lifts the pause. The guardian, the route owner and
+    // the proof authority hold the `Admin` call role here and are still refused.
+    #[test(fixture = "bridge_roles")]
+    fn only_the_owner_lifts_a_guardian_pause() {
+        open_bridge_with_roles();
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "emergency_pause_asset",
+            arguments: { asset_key: Name::parse("xor") },
+            expected: SccpBridgeError::BridgeGuardianMismatch,
+        );
+        guardian_pauses_xor();
+        test::expect_reject_as(
+            actor: "guardian",
+            kotoage: "lift_asset_pause",
+            arguments: { asset_key: Name::parse("xor") },
+            expected: SccpBridgeError::BridgeOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "lift_asset_pause",
+            arguments: { asset_key: Name::parse("xor") },
+            expected: SccpBridgeError::BridgeOwnerMismatch,
+        );
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "lift_asset_pause",
+            arguments: { asset_key: Name::parse("xor") },
+            expected: SccpBridgeError::BridgeOwnerMismatch,
+        );
+        release_is_paused(Name::parse("ethereum"), Name::parse("stillpaused"));
+
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "lift_asset_pause",
+            arguments: { asset_key: Name::parse("xor") },
+        );
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("afterlift"),
+                recipient: test::actor_account("sender"),
+                amount: 100,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("polygon"),
+                transfer: Name::parse("afterlift"),
+                recipient: Name::parse("0xabc"),
+                amount: 1,
+            },
+        );
+        let custody = test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "asset_custody",
+            arguments: { asset_key: Name::parse("xor") },
+        );
+        test::assert_eq(actual: custody.0, expected: 0);
+        test::assert_eq(actual: custody.1, expected: 901);
+        test::assert_eq(actual: balance_of_vault(), expected: 49901);
+
+        // The owner can set the same pause.
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "emergency_pause_asset",
+            arguments: { asset_key: Name::parse("xor") },
+        );
+        release_is_paused(Name::parse("ethereum"), Name::parse("ownerpaused"));
+    }
+
+    // A remote-home asset is minted on release and burned on lock, so it has
+    // no locked total. The guardian pause blocks both directions all the same
+    // and leaves other ledger assets alone.
+    #[test(fixture = "bridge_roles")]
+    fn remote_home_asset_has_no_locked_total_and_can_be_paused() {
+        open_bridge_with_roles();
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "register_bridge_asset",
+            arguments: { asset_key: Name::parse("weth"), asset: wrapped_asset(), home_domain: 1, decimals: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "bind_asset_vault",
+            arguments: { asset_key: Name::parse("weth"), vault_account: test::actor_account("vault") },
+        );
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "activate_route",
+            arguments: { route: Name::parse("wethroute"), asset_key: Name::parse("weth"), remote_domain: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("wethroute"),
+                message_id: Name::parse("minted"),
+                recipient: test::actor_account("sender"),
+                amount: 500,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("wethroute"),
+                transfer: Name::parse("burned"),
+                recipient: Name::parse("0xabc"),
+                amount: 200,
+            },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("sender"), asset_definition: wrapped_asset()),
+            expected: 300,
+        );
+        test::assert(!AssetLockedTotal.contains(Name::parse("weth")));
+
+        test::invoke_kotoage_as(
+            actor: "guardian",
+            kotoage: "emergency_pause_asset",
+            arguments: { asset_key: Name::parse("weth") },
+        );
+        release_is_paused(Name::parse("wethroute"), Name::parse("mintpaused"));
+        lock_is_paused(Name::parse("wethroute"), Name::parse("burnpaused"));
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("xornotpaused"),
+                recipient: test::actor_account("sender"),
+                amount: 100,
+            },
+        );
+        test::assert_eq(actual: balance_of_vault(), expected: 49900);
+    }
+
+    // Audit report, finding 15, second part: 1,000 locked through the bridge,
+    // 50,000 in the vault account, an inbound release of 50,000.
+    #[test(fixture = "bridge_roles")]
+    fn inbound_release_is_bounded_by_what_was_locked() {
+        open_bridge_with_roles();
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("drain"),
+                recipient: test::actor_account("sender"),
+                amount: 50000,
+            },
+            expected: SccpBridgeError::ReleaseExceedsLocked,
+        );
+        test::assert_eq(actual: ConsumedInbound.get(Name::parse("drain")).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+        test::assert_eq(actual: balance_of_sender(), expected: 1000);
+
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("ethereum"),
+                message_id: Name::parse("backed"),
+                recipient: test::actor_account("sender"),
+                amount: 1000,
+            },
+        );
+        test::assert_eq(actual: balance_of_vault(), expected: 49000);
+        test::assert_eq(actual: balance_of_sender(), expected: 2000);
+        test::assert_eq(actual: AssetLockedTotal.get(Name::parse("xor")).unwrap_or(0), expected: 0);
+
+        // Nothing is locked any more. The 49,000 are not the bridge's.
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("polygon"),
+                message_id: Name::parse("onemore"),
+                recipient: test::actor_account("sender"),
+                amount: 1,
+            },
+            expected: SccpBridgeError::ReleaseExceedsLocked,
+        );
+        test::assert_eq(actual: balance_of_vault(), expected: 49000);
+    }
+
+    // The locked total is kept per asset key. A second key bound to the same
+    // asset and vault account cannot release what was locked through the first.
+    #[test(fixture = "bridge_roles")]
+    fn locked_total_is_kept_per_asset_key() {
+        open_bridge_with_roles();
+        register_second_key_for_the_same_asset();
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("aliasroute"),
+                message_id: Name::parse("viaalias"),
+                recipient: test::actor_account("sender"),
+                amount: 1,
+            },
+            expected: SccpBridgeError::ReleaseExceedsLocked,
+        );
+        test::invoke_kotoage_as(
+            actor: "sender",
+            kotoage: "lock_to_remote",
+            arguments: {
+                route: Name::parse("aliasroute"),
+                transfer: Name::parse("aliaslock"),
+                recipient: Name::parse("0xabc"),
+                amount: 10,
+            },
+        );
+        test::expect_reject_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("aliasroute"),
+                message_id: Name::parse("viaalias"),
+                recipient: test::actor_account("sender"),
+                amount: 11,
+            },
+            expected: SccpBridgeError::ReleaseExceedsLocked,
+        );
+        test::invoke_kotoage_as(
+            actor: "prover",
+            kotoage: "finalize_inbound",
+            arguments: {
+                route: Name::parse("aliasroute"),
+                message_id: Name::parse("viaalias"),
+                recipient: test::actor_account("sender"),
+                amount: 10,
+            },
+        );
+        test::assert_eq(actual: AssetLockedTotal.get(Name::parse("xoralias")).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: AssetLockedTotal.get(Name::parse("xor")).unwrap_or(0), expected: 1000);
+        test::assert_eq(actual: balance_of_vault(), expected: 50000);
+    }
+}

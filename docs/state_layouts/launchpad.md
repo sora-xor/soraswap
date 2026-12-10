@@ -3,11 +3,14 @@
 Sale factory singleton state:
 - immutable initialization: `FactoryInitialized`, `FactoryOwner`, `FactoryGuardian`, `FactoryAccount`, `SeedExecutorContract`
 - fail-closed mode: `FactoryWithdrawalOnly`
-- bounded lifecycle: `LaunchLifecycleCadenceSlots`, `LaunchLifecycleMaxItems`, `LaunchLifecycleEnabled`, `LaunchLifecycleNextSlot`, `LaunchLifecycleCursor`, `LaunchLifecycleLastSlot`, `LaunchLifecycleLastProcessed`, `NextSaleIndex`, `SaleByIndex`
+- seed deadline setting: `SeedGraceSlots`
+- sale duration bound: `MaxSaleDurationSlots`
+- executor pair, keyed by the executor contract address and written once: `ExecutorBaseAsset`, `ExecutorQuoteAsset`
+- bounded lifecycle: `LaunchLifecycleCadenceSlots`, `LaunchLifecycleMaxItems`, `LaunchLifecycleEnabled`, `LaunchLifecycleNextSlot`, `LaunchLifecycleCursor`, `LaunchLifecycleLastSlot`, `LaunchLifecycleLastProcessed`, `NextSaleIndex`, `SaleByIndex`, `SaleIndex`
 
 Per-sale maps:
 - identity and terms: `SaleOwner`, `SaleAsset`, `PaymentAsset`, `Treasury`, `UnitPrice`, `SoftCap`, `HardCap`, `ClaimStartSlot`, `ClaimEndSlot`
-- lifecycle totals: `Raised`, `Sold`, `Closed`, `Successful`, `Seeded`
+- lifecycle totals: `Raised`, `Sold`, `Closed`, `Successful`, `Seeded`, `SeedDeadlineSlot`
 - custody accounting: `SeedInventory`, `ClaimInventory`, `ClaimedSupply`, `RefundedPayment`, `TreasuryPaymentReleased`
 - token creation: `SaleTokenCreated`, `SaleTokenInitialSupply`
 - seed plan and result: `SeedPaymentAmount`, `SeedSaleAmount`, `SeedPaymentUsed`, `SeedSaleUsed`, `SeedActivationShares`
@@ -73,6 +76,10 @@ View tuple fields returned by `activation_state(sale)`:
 1. seeded
 2. activation shares
 
+View tuple fields returned by `seed_window(sale)`:
+1. seed grace in slots, applied to sales that close from now on
+2. the sale's seed deadline slot; 0 unless it closed as successful
+
 View tuple fields returned by `mirror_allocation()`:
 1. allocation exists
 2. payment amount
@@ -102,8 +109,10 @@ Notes:
 - The factory owns per-sale plans and returned share attribution. The executor intentionally stores only aggregate execution totals; it cannot select a per-sale position or bin.
 - The pool owns the single `launchpad_executor` position at its immutable initialization bin. No launchpad position, vault, or bin maps exist in either launchpad contract.
 - `Raised` tracks payment-side proceeds. `RefundedPayment`, `SeedPaymentUsed`, and `TreasuryPaymentReleased` are the mutually constrained disposition totals for those proceeds.
-- `ClaimInventory` tracks remaining contributor inventory and `ClaimedSupply` tracks settled inventory. `SeedInventory` tracks the independent sale-asset balance available for DLMM seeding.
+- `ClaimInventory` tracks remaining contributor inventory and `ClaimedSupply` tracks settled inventory. `SeedInventory` tracks the independent sale-asset balance available for DLMM seeding. After seeding, `ClaimInventory` never falls below `Sold - ClaimedSupply`; `withdraw_inventory(...)` lowers it to exactly that amount and sets `SeedInventory` to zero. For a failed sale and for a successful sale past its seed deadline it sets both to zero.
+- `SeedDeadlineSlot` is written once, when the sale closes as successful, from the `SeedGraceSlots` of that slot. Seeding requires a block height at or below it and a refund of a successful sale requires a block height above it, so no sale is both seeded and refunded.
+- `ExecutorBaseAsset` and `ExecutorQuoteAsset` hold the pair read from the pinned executor. Seeding requires `PaymentAsset` to equal the first and `SaleAsset` to equal the second.
 - `create_token_sale(...)` backs both inventory counters with the newly minted factory balance and sends only unreserved supply to the treasury. `SaleTokenCreated` and `SaleTokenInitialSupply` distinguish this atomic creation flow from `init_sale(...)` with an existing asset.
 - The sale asset's immutable owning domain is recorded in the native asset definition. Creation requires that domain to belong to `FactoryAccount`; missing or foreign ownership rolls back the entire sale and leaves its index and inventory unchanged.
-- Claim and lifecycle scheduling uses chain `block_height()`, and only `contribute_recorded(...)` creates allocations. `SaleByIndex` and the hard sale limit bound every trigger scan.
+- Claim and lifecycle scheduling uses chain `block_height()`, and only `contribute_recorded(...)` creates allocations. `SaleByIndex` holds the open sales at indexes 1 to `NextSaleIndex - 1` without gaps and `SaleIndex` is its inverse. Closing a sale moves the last open sale into its index. The limit of 64 open sales bounds every trigger scan. `MaxSaleDurationSlots` bounds `ClaimStartSlot` at creation, and a sale can be closed by any caller from that slot.
 - All configured assets use Global balances. Transfers omit the data space argument, and exact transfer permissions identify the unscoped source asset.

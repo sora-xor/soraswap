@@ -16,6 +16,7 @@ seiyaku ReferralRegistry {
         BelowClaimThreshold = 11,
         RewardAssetMissing = 12,
         InvalidRewardPrecision = 13,
+        SelfTransfer = 14,
     }
 
     state AssetDefinitionId RewardAsset;
@@ -74,7 +75,8 @@ seiyaku ReferralRegistry {
         AssetDefinitionId asset,
         quantity amount,
     ) {
-        if amount > 0 && source != destination {
+        if amount > 0 {
+            require(source != destination, ReferralError::SelfTransfer);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,

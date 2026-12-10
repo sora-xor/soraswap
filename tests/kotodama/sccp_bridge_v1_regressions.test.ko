@@ -14,6 +14,10 @@ module SccpBridgeV1Regressions {
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_permission("guardian", "Admin");
         grant_seiyaku_permission("guardian", "Entry");
+        // `outbound_transfer_id_is_replay_protected` locks one unit from the
+        // owner into a vault held by the guardian account.
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
     }
 
     fn seed_initialized_bridge(AccountId owner, AccountId guardian) {
@@ -294,6 +298,7 @@ module SccpBridgeV1Regressions {
         seed_home_asset(owner: owner);
         seed_home_vault(owner: owner);
         seed_home_route(owner: owner);
+        RouteVaultAccount[Name::parse("ethereum")] = guardian;
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "lock_to_remote",
@@ -340,6 +345,9 @@ module SccpBridgeV1Regressions {
         seed_home_asset(owner: owner);
         seed_home_vault(owner: owner);
         seed_home_route(owner: owner);
+        // The route is seeded, not locked into: record the one unit the
+        // release below takes out of the locked total.
+        AssetLockedTotal[Name::parse("xor")] = 1;
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "finalize_inbound",

@@ -637,19 +637,19 @@ contract_view_fixture="$(
     jq -cn \
       --arg code_hash_hex "$contract_view_fixture_code_hash" \
       --arg abi_hash_hex "$contract_view_fixture_abi_hash" \
-      '{ok:true,dataspace:"universal",contract_address:"irohac1fixture",code_hash_hex:$code_hash_hex,abi_hash_hex:$abi_hash_hex,entrypoint:"mirror_bin",result:["1","2","3","1.5","2.5"]}'
+      '{ok:true,dataspace:"universal",contract_address:"irohac1fixture",code_hash_hex:$code_hash_hex,abi_hash_hex:$abi_hash_hex,entrypoint:"mirror_bin",result:["1","2","3","1.5","2.5","7","11"]}'
   }
   submit_contract_view fixture irohac1fixture mirror_bin 500000 '{"bin_id":"7"}'
 )"
 jq -e '
   keys == ["abi_hash_hex", "code_hash_hex", "contract_address", "dataspace", "entrypoint", "normalized_result", "ok", "result"]
   and .ok == true
-  and .result == ["1", "2", "3", "1.5", "2.5"]
-  and .normalized_result == [1, 2, 3, 1.5, 2.5]
+  and .result == ["1", "2", "3", "1.5", "2.5", "7", "11"]
+  and .normalized_result == [1, 2, 3, 1.5, 2.5, 7, 11]
 ' <<<"$contract_view_fixture" >/dev/null
-[[ "$(contract_view_result_json "$contract_view_fixture")" == "[1,2,3,1.5,2.5]" ]]
-contract_view_named="$(contract_view_result_object "$contract_view_fixture" base quote supply base_fees quote_fees)"
-jq -e '. == {base:1, quote:2, supply:3, base_fees:1.5, quote_fees:2.5}' <<<"$contract_view_named" >/dev/null
+[[ "$(contract_view_result_json "$contract_view_fixture")" == "[1,2,3,1.5,2.5,7,11]" ]]
+contract_view_named="$(contract_view_result_object "$contract_view_fixture" base quote supply base_growth quote_growth base_pot quote_pot)"
+jq -e '. == {base:1, quote:2, supply:3, base_growth:1.5, quote_growth:2.5, base_pot:7, quote_pot:11}' <<<"$contract_view_named" >/dev/null
 router_mirror_fixture='{"ok":true,"entrypoint":"mirror_state","result":["1","3000","0"],"normalized_result":[1,3000,0]}'
 jq -e '. == {soraswap_dlmm_router_initialized:1, soraswap_dlmm_router_default_fee_pips:3000, soraswap_dlmm_router_paused:0}' \
   <<<"$(dlmm_router_mirror_state_object "$router_mirror_fixture")" >/dev/null
@@ -657,7 +657,7 @@ if tuple_error="$(contract_view_result_object "$contract_view_fixture" base quot
   echo "contract tuple decoder accepted fewer field names than values" >&2
   exit 1
 fi
-[[ "$tuple_error" == *"irohac1fixture mirror_bin returned 5 tuple fields, expected 2"* ]]
+[[ "$tuple_error" == *"irohac1fixture mirror_bin returned 7 tuple fields, expected 2"* ]]
 if contract_view_result_object '{"ok":true,"result":["1"]}' base >/dev/null 2>&1; then
   echo "contract tuple decoder accepted a response without normalized values" >&2
   exit 1
@@ -3439,7 +3439,7 @@ rg -Fq 'The first-release deployment rejects mismatched existing state rather th
 rg -Fq 'view fn configured_base_asset() authorize(anyone) -> AssetDefinitionId {' "$ROOT/contracts/dlmm/dlmm_pool.ko"
 rg -Fq 'view fn configured_quote_asset() authorize(anyone) -> AssetDefinitionId {' "$ROOT/contracts/dlmm/dlmm_pool.ko"
 rg -Fq 'view fn configured_vault_account() authorize(anyone) -> AccountId {' "$ROOT/contracts/dlmm/dlmm_pool.ko"
-rg -Fq 'Pool assets, custody, launchpad executor, launchpad bin, fees, and risk limits are fixed at `hajimari(...)`' "$ROOT/docs/interface_specs/dlmm.md"
+rg -Fq 'Pool assets, custody, launchpad executor, launchpad bin, initial fee, and risk limits are set at `hajimari(...)`' "$ROOT/docs/interface_specs/dlmm.md"
 rg -Fq 'immutable binding: `BaseAsset`, `QuoteAsset`, `VaultAccount`, `LaunchpadExecutorAccount`, `InitializationBin`' "$ROOT/docs/state_layouts/dlmm.md"
 rg -Fq 'Pool instances are asset-agnostic at `hajimari(...)`' "$ROOT/README.md"
 rg -Fq 'the Taira release binds every deployed pair explicitly in its immutable deployment record' "$ROOT/README.md"
@@ -5259,7 +5259,6 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg perps_restore_trigger_lifecycle "$(fixture_tx_hash 72)" \
   --arg intent_open "$(fixture_tx_hash 5)" \
   --arg intent_fill "$(fixture_tx_hash 6)" \
-  --arg vault_register "$(fixture_tx_hash 7)" \
   --arg vault_deposit "$(fixture_tx_hash 8)" \
   --arg vault_request_redeem "$(fixture_tx_hash 9)" \
   --arg vault_claim_redeem "$(fixture_tx_hash 10)" \
@@ -5339,7 +5338,6 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     perps_restore_trigger_lifecycle: $perps_restore_trigger_lifecycle,
     intent_open: $intent_open,
     intent_fill: $intent_fill,
-    vault_register: $vault_register,
     vault_deposit: $vault_deposit,
     vault_request_redeem: $vault_request_redeem,
     vault_claim_redeem: $vault_claim_redeem,
@@ -5393,23 +5391,26 @@ jq -cn \
       intent_replay: "fixture intent replay rejection",
       unregistered_operator: "fixture unregistered operator rejection",
       unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
+      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
+      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
       duplicate_rwa_issue: "",
       disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
     },
     expectations: {twamm_start_slot: 100},
     view_results: {
       perps_liquidation_state: [0,0,0,1,0,0,1],
-      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8490,8490,0],
+      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8420,8420,0],
       perps_liquidation_position_liquidation_state: [0,5,7],
       intent_state: [1,2,10,9,30,100,1,1,10,0.03],
+      vault_state_before: [1,1,1,0,0],
       vault_state: [1,1,1,15,15],
       operator_state: [1,100,125,8000,11,0,0],
       margin_account_health: [1,0,0,10000,1],
       rwa_market_state: [0,0,0,0],
       twamm_order_state: [1,20,20,0,0,0,100,4,1],
       dlmm_hook_quote: [20,18,20,19,1],
-      n3x_quote_mint: 594,
-      n3x_quote_redeem: 591,
+      n3x_quote_mint: 891,
+      n3x_quote_redeem: 885,
       dlmm_router_quote_bin: 9,
       n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
       dlmm_router_mirror_state: [1,3000,0],
@@ -7031,23 +7032,26 @@ jq -cn \
       intent_replay: "fixture intent replay rejection",
       unregistered_operator: "fixture unregistered operator rejection",
       unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
+      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
+      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
       duplicate_rwa_issue: "fixture duplicate RWA issue rejection",
       disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
     },
 	    expectations: {twamm_start_slot: 100},
     view_results: {
 	      perps_liquidation_state: [0,0,0,1,0,0,1],
-	      perps_liquidation_position_state: [1,4,1,0,0,0,-151,10000,8490,8490,0],
-	      perps_liquidation_position_liquidation_state: [0,20,29],
+	      perps_liquidation_position_state: [1,4,1,0,0,0,-158,10000,8420,8420,0],
+	      perps_liquidation_position_liquidation_state: [0,10,32],
 	      intent_state: [1,2,10,9,30,291,1,1,10,0.03],
+	      vault_state_before: [1,1,1,0,0],
 	      vault_state: [1,1,1,15,15],
 	      operator_state: [1,100,125,8000,11,0,0],
 	      margin_account_health: [1,0,0,10000,1],
 	      rwa_market_state: [1,105,800,1],
 	      twamm_order_state: [1,20,20,0,0,0,100,4,1],
 	      dlmm_hook_quote: [20,18,20,19,1],
-	      n3x_quote_mint: 594,
-	      n3x_quote_redeem: 591,
+	      n3x_quote_mint: 891,
+	      n3x_quote_redeem: 885,
 	      dlmm_router_quote_bin: 9,
 	      n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
 	      dlmm_router_mirror_state: [1,3000,0],
@@ -12048,7 +12052,7 @@ jq -n \
 	    },
     view_results: {
       perps_liquidation_state: [0,0,0,1,0,0,1],
-      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8490,8490,0],
+      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8420,8420,0],
       perps_liquidation_position_liquidation_state: [0,1,1],
       perps_collateral_pool: ["fixture-perps-account",200,0,200]
     }
@@ -12080,12 +12084,15 @@ jq -cn \
       intent_replay: "fixture intent replay rejection",
       unregistered_operator: "fixture unregistered operator rejection",
       unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
+      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
+      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
       duplicate_rwa_issue: "",
       disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
     },
     expectations: {twamm_start_slot: 100},
     view_results: {
       intent_state: [1,2,10,9,30,100,1,1,10,0.03],
+      vault_state_before: [1,1,1,0,0],
       vault_state: [1,1,1,15,15],
       operator_state: [1,100,125,8000,11,0,0],
       margin_account_health: [1,0,0,10000,1],
@@ -12190,8 +12197,8 @@ jq -cn \
   '{
     tx_hashes: $tx_hashes,
     view_results: {
-      n3x_quote_mint: 594,
-      n3x_quote_redeem: 591,
+      n3x_quote_mint: 891,
+      n3x_quote_redeem: 885,
       dlmm_router_quote_bin: 9,
       n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
       dlmm_router_mirror_state: [1,3000,0],
@@ -14016,28 +14023,6 @@ invalid_mutating_pool_swap_in_status=0
 [[ "$invalid_mutating_pool_swap_in_status" != "0" ]]
 rg -Fq "SORASWAP_POOL_SMOKE_SWAP_IN must be a positive JSON number" "$invalid_mutating_pool_swap_in_output"
 
-invalid_mutating_vault_async_output="$TMP_DIR/mutating-vault-async.out"
-invalid_mutating_vault_async_status=0
-(
-  export SORASWAP_PUBLIC_ENV=testnet
-  export SORASWAP_ALLOW_TESTNET_MUTATIONS=1
-  export SORASWAP_VAULT_SMOKE_ASYNC_REDEEM=true
-  run_repo_zsh_script "$ROOT/scripts/smoke_public_mutating.sh"
-) >"$invalid_mutating_vault_async_output" 2>&1 || invalid_mutating_vault_async_status="$?"
-[[ "$invalid_mutating_vault_async_status" != "0" ]]
-rg -Fq "SORASWAP_VAULT_SMOKE_ASYNC_REDEEM must be 0 or 1; got 'true'" "$invalid_mutating_vault_async_output"
-
-invalid_mutating_vault_strategy_output="$TMP_DIR/mutating-vault-strategy.out"
-invalid_mutating_vault_strategy_status=0
-(
-  export SORASWAP_PUBLIC_ENV=testnet
-  export SORASWAP_ALLOW_TESTNET_MUTATIONS=1
-  export SORASWAP_VAULT_SMOKE_STRATEGY_CODE=-1
-  run_repo_zsh_script "$ROOT/scripts/smoke_public_mutating.sh"
-) >"$invalid_mutating_vault_strategy_output" 2>&1 || invalid_mutating_vault_strategy_status="$?"
-[[ "$invalid_mutating_vault_strategy_status" != "0" ]]
-rg -Fq "SORASWAP_VAULT_SMOKE_STRATEGY_CODE must be a nonnegative integer" "$invalid_mutating_vault_strategy_output"
-
 invalid_mutating_perps_scan_output="$TMP_DIR/mutating-perps-scan.out"
 invalid_mutating_perps_scan_status=0
 (
@@ -14789,6 +14774,17 @@ invalid_bootstrap_pool_bin_status=0
 [[ "$invalid_bootstrap_pool_bin_status" != "0" ]]
 rg -Fq "SORASWAP_POOL_ACTIVE_BIN must be an integer" "$invalid_bootstrap_pool_bin_output"
 
+for guard in SORASWAP_POOL_BIN_STEP:100001:100000 SORASWAP_POOL_MAX_BINS_PER_SWAP:65:64 SORASWAP_POOL_SEED_NEXT_BASE:1:0 SORASWAP_POOL_SEED_FAR_QUOTE:1:0; do
+  fields=("${(@s/:/)guard}")
+  setting="$fields[1]"
+  output="$TMP_DIR/bootstrap-$setting.out"
+  if env SORASWAP_LOCALNET_DIR="$TMP_DIR/missing-localnet" "$setting=$fields[2]" zsh "$ROOT/scripts/bootstrap_contract_state.sh" local >"$output" 2>&1; then
+    echo "bootstrap accepted invalid $setting" >&2
+    exit 1
+  fi
+  rg -Fq "$setting must be at most $fields[3]" "$output"
+done
+
 signed_bootstrap_bin_output="$TMP_DIR/bootstrap-signed-bin.out"
 signed_bootstrap_bin_status=0
 (
@@ -14912,10 +14908,21 @@ rg -Fq './stop.sh' "$ROOT/tests/isolated_e2e.sh"
 ! rg -n '\b(kill|pkill|killall)\b|local_down\.sh|run_with_timeout|process_tree_pids' "$ROOT/tests/isolated_e2e.sh" >/dev/null
 rg -Fq 'defaults to API/P2P ports `49180` / `49337`' "$ROOT/README.md"
 zsh "$ROOT/tests/isolated_e2e_safety.sh"
-rg -Fq 'soraswap_require_binary_integer_setting "SORASWAP_VAULT_SMOKE_ASYNC_REDEEM"' "$ROOT/scripts/smoke_local.sh"
-rg -Fq 'soraswap_require_binary_integer_setting "SORASWAP_VAULT_SMOKE_ASYNC_REDEEM"' "$ROOT/scripts/smoke_public_mutating.sh"
-rg -Fq 'soraswap_require_nonnegative_integer_setting "SORASWAP_VAULT_SMOKE_STRATEGY_CODE"' "$ROOT/scripts/smoke_local.sh"
-rg -Fq 'soraswap_require_nonnegative_integer_setting "SORASWAP_VAULT_SMOKE_STRATEGY_CODE"' "$ROOT/scripts/smoke_public_mutating.sh"
+# The smokes exercise the bootstrap launch vault and prove its share asset binds one vault.
+rg -Fq 'vault_smoke_id="${SORASWAP_VAULT_SMOKE_ID:-${SORASWAP_LAUNCH_VAULT_ID:-n3x_savings}}"' "$ROOT/scripts/smoke_local.sh"
+rg -Fq 'vault_smoke_id="${SORASWAP_VAULT_SMOKE_ID:-${SORASWAP_LAUNCH_VAULT_ID:-n3x_savings}}"' "$ROOT/scripts/smoke_public_mutating.sh"
+rg -Fq 'vault_share_asset_already_bound: $vault_share_asset_rejection' "$ROOT/scripts/smoke_local.sh"
+rg -Fq 'vault_share_asset_already_bound: $vault_share_asset_rejection' "$ROOT/scripts/smoke_public_mutating.sh"
+rg -Fq 'vault_share_asset_is_underlying: $vault_share_mint_rejection' "$ROOT/scripts/smoke_local.sh"
+rg -Fq 'vault_share_asset_is_underlying: $vault_share_mint_rejection' "$ROOT/scripts/smoke_public_mutating.sh"
+# The launch vault mints its own share token vn3x and is never granted n3x mint authority.
+rg -Fq 'provision_mint_and_burn_effects "$vaults_manager_contract" "$vn3x_id" "$SORASWAP_AUTHORITY"' "$ROOT/scripts/bootstrap_contract_state.sh"
+! rg -q 'provision_mint_and_burn_effects "\$vaults_manager_contract" "\$n3x_id"' "$ROOT/scripts/bootstrap_contract_state.sh"
+rg -Fq -e '--arg share_asset "$vn3x_id"' "$ROOT/scripts/bootstrap_contract_state.sh"
+rg -Fq '"vault_binding" "$launch_vault_view_payload"' "$ROOT/scripts/bootstrap_contract_state.sh"
+rg -Fq 'vn3x#soraswap.universal' "$ROOT/scripts/bootstrap_assets.sh"
+rg -Fq 'VaultError::ShareAssetIsUnderlying' "$ROOT/contracts/vaults/manager.ko"
+! rg -q 'SORASWAP_VAULT_SMOKE_(STRATEGY_CODE|ASYNC_REDEEM|POSITION_ID|CLAIM_SLOT|CLAIM_DELAY_SLOTS)' "$ROOT/scripts/smoke_local.sh" "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'soraswap_require_positive_integer_setting "SORASWAP_TREASURY_SEED_BALANCE"' "$ROOT/scripts/bootstrap_assets.sh"
 rg -Fq 'soraswap_validate_poll_window "SORASWAP_BOOTSTRAP_VIEW_RETRY"' "$ROOT/scripts/bootstrap_contract_state.sh"
 rg -Fq 'soraswap_validate_poll_window "bootstrap view retry"' "$ROOT/scripts/bootstrap_contract_state.sh"
@@ -15040,12 +15047,14 @@ rg -Fq 'write_mutating_smoke_failure_report "$smoke_mutating_exit_status" || tru
 awk '
   /^pause_perps_lifecycle_for_manual_liquidation$/ { pause_call = NR }
   /^publish_perps_market_oracle / { oracle_call = NR }
+  /^[[:space:]]+perps_entry_oracle_tx_hash / { entry_line = oracle_call }
   /^[[:space:]]+perps_liquidation_queue_oracle_tx_hash / { queue_line = oracle_call }
   /^perps_liquidation_execute_tx_hash=/ { execute_line = NR }
   /^restore_paused_perps_lifecycle$/ { restore_call = NR }
   /^perps_liquidation_execute_state_view_json=/ { execute_state_line = NR }
   END {
-    ok = (pause_call > 0 && queue_line > pause_call && execute_line > queue_line && restore_call > execute_line && execute_state_line > restore_call)
+    # Paused before the first position: a lifecycle tick would accrue funding on it.
+    ok = (pause_call > 0 && entry_line > pause_call && queue_line > pause_call && execute_line > queue_line && restore_call > execute_line && execute_state_line > restore_call)
     if (ok) {
       exit 0
     }

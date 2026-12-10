@@ -195,3 +195,54 @@ path = "tests/kotodama/farms_reward_precision.test.ko"
 
 [[tests]]
 path = "tests/kotodama/intent_solver_fee.test.ko"
+
+[[tests]]
+path = "tests/kotodama/conditional_escrow_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/cover_policy_manager_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/dlmm_hooks_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/dlmm_hooks_twamm_liveness.test.ko"
+
+[[tests]]
+path = "tests/kotodama/epoch_auction_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/farms_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/intent_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/n3x_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/operators_registry_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/options_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/options_writer_collateral_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/perps_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/portfolio_margin_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/referral_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/rwa_market_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/sccp_bridge_defect_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/vaults_manager_regressions.test.ko"

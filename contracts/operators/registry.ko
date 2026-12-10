@@ -18,7 +18,17 @@ seiyaku OperatorRegistry {
         OperatorJailed = 12,
         IncompleteFeeConfiguration = 13,
         NoFeesAccrued = 14,
+        InsufficientBond = 15,
+        NoUnbondPending = 16,
+        UnbondNotReleased = 17,
+        InvalidUnbondDelay = 18,
+        SelfTransfer = 19,
     }
+
+    // Slots between an unbond request and its release when no delay is set.
+    const int DEFAULT_UNBOND_DELAY_SLOTS = 7200;
+    // A longer delay would lock a bond for good in all but name.
+    const int MAX_UNBOND_DELAY_SLOTS = 1000000;
 
     state StateMap<Name, AccountId> OperatorOwner;
     state StateMap<Name, AssetDefinitionId> OperatorBondAsset;
@@ -31,6 +41,22 @@ seiyaku OperatorRegistry {
     state StateMap<Name, int> OperatorLastHeartbeatSlot;
     state StateMap<Name, quantity> OperatorFeesAccrued;
     state StateMap<Name, int> OperatorJailed;
+    state StateMap<Name, quantity> OperatorUnbonding;
+    state StateMap<Name, int> OperatorUnbondReleaseSlot;
+    // The registry has no initializer, so its one setting is a keyed entry
+    // that reads as the built-in default while absent.
+    state StateMap<Name, int> RegistrySetting;
+
+    fn unbond_delay_key() -> Name {
+        return Name::parse("unbond_delay_slots");
+    }
+
+    fn unbond_delay_slots() -> int {
+        return RegistrySetting
+            .get(key: unbond_delay_key())
+            .unwrap_or(default: DEFAULT_UNBOND_DELAY_SLOTS);
+    }
+
     fn assert_operator_exists(Name service) {
         require(OperatorOwner.contains(key: service), OperatorError::OperatorMissing);
     }
@@ -47,6 +73,9 @@ seiyaku OperatorRegistry {
         AssetDefinitionId asset,
         quantity amount,
     ) {
+        // The ledger accepts a transfer from an account to itself and moves
+        // nothing; recording it would credit a bond or a fee with no custody.
+        require(source != destination, OperatorError::SelfTransfer);
         ledger::asset::transfer(
             source: source,
             destination: destination,
@@ -111,6 +140,52 @@ seiyaku OperatorRegistry {
         {
             OperatorJailed[service] = 0;
         }
+    }
+
+    // The amount stops counting as bond at once and stays in the bond vault
+    // until the release slot. A further request joins the pending amount and
+    // restarts the delay for all of it.
+    kotoage fn request_unbond(Name service, quantity amount) authorize(AssetOps) {
+        assert_operator_service(service: service);
+        require(amount > 0, OperatorError::InvalidBond);
+        let bonded = OperatorBonded.get(key: service).unwrap_or(default: 0);
+        require(amount <= bonded, OperatorError::InsufficientBond);
+        let remaining = bonded - amount;
+        OperatorBonded[service] = remaining;
+        OperatorUnbonding[service] = OperatorUnbonding.get(key: service).unwrap_or(default: 0)
+            + amount;
+        OperatorUnbondReleaseSlot[service] = context::block_height() + unbond_delay_slots();
+        if remaining < OperatorMinBond.get(key: service).unwrap_or(default: 0) {
+            OperatorJailed[service] = 1;
+        }
+    }
+
+    kotoage fn withdraw_bond(Name service) authorize(AssetOps) -> quantity {
+        assert_operator_service(service: service);
+        let amount = OperatorUnbonding.get(key: service).unwrap_or(default: 0);
+        require(amount > 0, OperatorError::NoUnbondPending);
+        require(
+            context::block_height()
+                >= OperatorUnbondReleaseSlot.get(key: service).unwrap_or(default: 0),
+            OperatorError::UnbondNotReleased,
+        );
+        OperatorUnbonding[service] = 0;
+        move_asset(
+            source: OperatorBondVault
+                .get(key: service)
+                .expect(OperatorError::IncompleteBondConfiguration),
+            destination: context::authority(),
+            asset: OperatorBondAsset
+                .get(key: service)
+                .expect(OperatorError::IncompleteBondConfiguration),
+            amount: amount,
+        );
+        return amount;
+    }
+
+    kotoage fn set_unbond_delay(int slots) authorize(Admin) {
+        require(slots >= 1 && slots <= MAX_UNBOND_DELAY_SLOTS, OperatorError::InvalidUnbondDelay);
+        RegistrySetting[unbond_delay_key()] = slots;
     }
 
     kotoage fn heartbeat(Name service, int slot, decimal health_bps) authorize(Entry) {
@@ -205,6 +280,14 @@ seiyaku OperatorRegistry {
             OperatorLastHeartbeatSlot.get(key: service).unwrap_or(default: 0),
             OperatorFeesAccrued.get(key: service).unwrap_or(default: 0),
             OperatorJailed.get(key: service).unwrap_or(default: 0)
+        );
+    }
+
+    view fn unbond_state(Name service) authorize(anyone) -> (quantity, int, int) {
+        return (
+            OperatorUnbonding.get(key: service).unwrap_or(default: 0),
+            OperatorUnbondReleaseSlot.get(key: service).unwrap_or(default: 0),
+            unbond_delay_slots()
         );
     }
 }
