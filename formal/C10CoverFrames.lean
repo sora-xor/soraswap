@@ -20,9 +20,9 @@ open CodeC10StateTrace (trace)
 theorem checkedRoute : CodeC10ReserveTrace.check guest = some edges := by
   have got : trace guest = some edges := (Option.some_get _).symm
   have named : guest.source.name = "cover.policy_manager.fund_reserve" := by decide +kernel
-  have count : guest.steps = 107 := by decide +kernel
+  have count : guest.steps = 127 := by decide +kernel
   simp [CodeC10ReserveTrace.check,guard,complete,layout,named,count,got,
-    sequence,conditions,sent]
+    sequence,conditions,sent,recorded]
 
 open CodeC10ReservePacket (slot window scope load)
 open CodeC10StateTrace (visit)

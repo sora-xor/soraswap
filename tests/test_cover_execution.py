@@ -294,10 +294,12 @@ def lean_trace(tick, k, attempts):
 class CoverExecution(unittest.TestCase):
     def test_source_drift(self):
         source, model = proof.CONTRACT.read_text(), proof.MODEL.read_text()
-        proof.check(source, model)
+        custody = proof.CUSTODY.read_text()
+        proof.check(source, model, custody)
         changes = {
             "": [("CLAIM_WINDOW_SLOTS = 7200", "CLAIM_WINDOW_SLOTS = 1"),
-                 ("quantity CoverReservedPayout;", "int CoverReservedPayout;")],
+                 ("quantity CoverReservedPayout;", "int CoverReservedPayout;"),
+                 ("quantity CoverReserveBalance;", "int CoverReserveBalance;")],
             "assert_owner": [("CoverOwner ==", "CoverOwner !=")],
             "assert_policy_owner": [("== context::authority()", "!= context::authority()")],
             "assert_oracle_authority": [("CoverOracleAuthority", "CoverGuardian")],
@@ -331,11 +333,18 @@ class CoverExecution(unittest.TestCase):
                 ("status: 3", "status: 2"), ("CoverSettledPayouts + payout", "CoverSettledPayouts - payout"),
                 ("CoverPolicyClaimPayout[policy_id] = payout", "CoverPolicyClaimPayout[policy_id] = 0"),
                 ("return payout", "return zero_quantity()"),
+                ("CoverReserveBalance >= payout", "CoverReserveBalance > payout"),
+                ("CoverReserveBalance - payout", "CoverReserveBalance + payout"),
+                ("CoverLastPaidSlot = context::block_height();", ""),
             ],
             "configure_oracle_stale_slots": [("stale_slots >= CoverOracleStaleSlots", "stale_slots <= CoverOracleStaleSlots")],
             "configure_product_terms": [("assert_owner();", ""), ("min_premium_rate_bps >= 1", "min_premium_rate_bps >= 0")],
-            "fund_reserve": [("amount > zero", "amount >= zero"), ("destination: CoverAccount", "destination: CoverOwner")],
-            "withdraw_surplus": [("assert_owner();", ""), (">= CoverReservedPayout + amount", ">= CoverReservedPayout"),
+            "fund_reserve": [("amount > zero", "amount >= zero"), ("destination: CoverAccount", "destination: CoverOwner"),
+                             ("CoverReserveBalance + amount;", "CoverReserveBalance;")],
+            "withdraw_surplus": [("assert_owner();", ""), ("= CoverReservedPayout + amount", "= CoverReservedPayout"),
+                                 ("CoverLastPaidSlot != context", "CoverLastPaidSlot == context"),
+                                 ("balance > recorded", "balance < recorded"), ("recorded >= required", "balance >= required"),
+                                 ("&& balance >= required", "|| balance >= required"), ("= recorded - amount;", "= recorded;"),
                                  ("destination: recipient", "destination: CoverOwner")],
             "register_policy": [
                 ("assert_risk_on();", ""), ("CoverTermsConfigured == 1", "CoverTermsConfigured == 0"),
@@ -348,7 +357,9 @@ class CoverExecution(unittest.TestCase):
                 ("required_observations <= 64", "required_observations < 64"),
                 (">= decimal::from_quantity", "> decimal::from_quantity"), ("CoverLivePolicyCount < 64", "CoverLivePolicyCount <= 64"),
                 ("assert_reserve_backed();", ""), ("CoverReservedPayout + payout_amount", "CoverReservedPayout + premium_paid"),
-                ("cover_balance() + premium_paid", "cover_balance() + payout_amount"), ("policy_id + 1", "policy_id - 1"),
+                ("cover_balance() + premium_paid", "cover_balance() + payout_amount"),
+                ("next_balance >= next_reserved &&", ""), ("CoverReserveBalance = next_balance;", ""),
+                ("CoverReserveBalance + premium_paid;", "cover_balance() + premium_paid;"), ("policy_id + 1", "policy_id - 1"),
                 ("amount: premium_paid", "amount: payout_amount"), ("= context::authority();", "= CoverOwner;"),
                 ("CoverPolicyStatus[policy_id] = 1", "CoverPolicyStatus[policy_id] = 2"), ("return policy_id", "return 0"),
             ],
@@ -370,14 +381,15 @@ class CoverExecution(unittest.TestCase):
                 with self.subTest(function=name, fragment=old):
                     self.assertIn(old, tail.partition("fn ")[0])
                     with self.assertRaises(ValueError):
-                        proof.check(start + marker + tail.replace(old, new, 1), model)
+                        proof.check(start + marker + tail.replace(old, new, 1), model, custody)
         with self.assertRaises(ValueError):
-            proof.check(source.replace("CoverNextPolicyId = 1", "CoverNextPolicyId = 0"), model)
+            proof.check(source.replace("CoverNextPolicyId = 1", "CoverNextPolicyId = 0"), model, custody)
         with self.assertRaises(ValueError):
-            proof.check(source.replace("view fn main", "kotoage fn main"), model)
+            proof.check(source.replace("view fn main", "kotoage fn main"), model, custody)
 
     def test_model_drift(self):
         source, model = proof.CONTRACT.read_text(), proof.MODEL.read_text()
+        custody = proof.CUSTODY.read_text()
         self.assertIn("now ≥ x.ready + 3600", proof.project(source.replace("7200;", "3600;")))
         self.assertIn("s.live ≤ 64", proof.project(source.replace("CoverLivePolicyCount < 64", "CoverLivePolicyCount <= 64")))
         for old, new in (
@@ -400,7 +412,17 @@ class CoverExecution(unittest.TestCase):
             with self.subTest(fragment=old):
                 self.assertIn(old, model)
                 with self.assertRaises(ValueError):
-                    proof.check(source, model.replace(old, new, 1))
+                    proof.check(source, model.replace(old, new, 1), custody)
+        for old, new in (
+            ("b.paid ≠ slot ∧ seen > b.recorded", "seen > b.recorded"), ("then seen else b.recorded", "then b.held else b.recorded"),
+            ("b.recorded + premium ≥ b.reserved + payout ∧ ", ""), ("b.recorded ≥ payout ∧ ", ""),
+            ("b.recorded - payout, b.reserved", "b.recorded, b.reserved"), ("∧ seen ≥ b.reserved + q", "∧ b.held ≥ b.reserved + q"),
+            ("adopted seen slot b - q, b.reserved, slot", "adopted seen slot b - q, b.reserved, b.paid"),
+        ):
+            with self.subTest(custody=old):
+                self.assertIn(old, custody)
+                with self.assertRaises(ValueError):
+                    proof.check(source, model, custody.replace(old, new, 1))
 
     def test_policy_traces(self):
         build_lean_modules("SoraSwap.CoverExecution")

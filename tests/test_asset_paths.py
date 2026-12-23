@@ -62,15 +62,15 @@ class AssetPaths(unittest.TestCase):
                 break
             writers |= additional
         self.assertEqual(writers, {name for name, p in self.paths.items() if p.kind != "skip"})
-        self.assertEqual((len(self.paths), len(writers)), (731, 125))
+        self.assertEqual((len(self.paths), len(writers)), (737, 127))
         for name, tree in self.paths.items():
             with self.subTest(root=name):
                 self.assertEqual([p.value for p in walk(tree) if p.kind == "write"], self.nodes[name].direct)
                 self.assertEqual([p.value for p in walk(tree) if p.kind == "call"],
                                  [c for c in self.nodes[name].calls if c in writers])
         counts = Counter(p.kind for tree in self.paths.values() for p in walk(tree))
-        self.assertEqual(counts, dict(call=119, write=42, seq=88, choice=81, skip=673, loop=1,
-                                      upto=3, reject=12, **{"return": 91, "break": 5}))
+        self.assertEqual(counts, dict(call=121, write=42, seq=89, choice=81, skip=677, loop=1,
+                                      upto=3, reject=12, **{"return": 92, "break": 5}))
 
     def test_interleaved_dispatch_and_early_return(self):
         move = P("write", "transfer")

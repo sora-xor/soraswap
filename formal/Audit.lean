@@ -934,7 +934,7 @@ run_elab do
       `SoraSwap.CurlDispatch, `SoraSwap.CurlDispatchExamples, `SoraSwap.CurlTranscript,
       `SoraSwap.OutputEscapes, `SoraSwap.SeedEcho, `SoraSwap.PublisherToken,
       `SoraSwap.ClientIdentity, `SoraSwap.ClientOutput,
-      `SoraSwap.Cohorts, `SoraSwap.CoverExecution, `SoraSwap.CoverExpiry, `SoraSwap.CoverScan,
+      `SoraSwap.Cohorts, `SoraSwap.CoverExecution, `SoraSwap.CoverExpiry, `SoraSwap.CoverScan, `SoraSwap.StaleBalance,
       `SoraSwap.DetachedSigning, `SoraSwap.Escrow, `SoraSwap.EscrowExecution, `SoraSwap.EscrowExit,
       `SoraSwap.EscrowJournal, `SoraSwap.EventStream,
       `SoraSwap.LineDecoding, `SoraSwap.FarmLedger,

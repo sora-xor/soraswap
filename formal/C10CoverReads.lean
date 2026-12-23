@@ -43,29 +43,29 @@ private def nameAt (i : Nat) :=
 
 -- Project just the name or the tag from a validated descriptor. Check
 -- uniqueness against the entire literal directory, including aliases.
-private theorem keySlot {k} (h : stateKey raw11 k "CoverSettlementAsset") : k = 45 := by
+private theorem keySlot {k} (h : stateKey raw11 k "CoverSettlementAsset") : k = 46 := by
   have unique : ((List.range (count raw11)).filter fun i =>
-      decide (nameAt i = some "CoverSettlementAsset")) = [45] := by decide +kernel
+      decide (nameAt i = some "CoverSettlementAsset")) = [46] := by decide +kernel
   have mem := List.mem_range.mpr (show k < count raw11 from h.1.1.2.1)
   exact List.mem_singleton.mp (unique ▸ List.mem_filter.mpr ⟨mem,decide_eq_true h.2.2.2.2⟩)
 
-private theorem assetSlot {s} (h : schema raw11 s 8) : s = 46 := by
+private theorem assetSlot {s} (h : schema raw11 s 8) : s = 47 := by
   have unique : ((List.range (count raw11)).filter fun i =>
-      decide (part raw11.raw (CodeC10Literals.body raw11 i + 15) 1 = 8)) = [46] := by decide +kernel
+      decide (part raw11.raw (CodeC10Literals.body raw11 i + 15) 1 = 8)) = [47] := by decide +kernel
   have mem := List.mem_range.mpr (show s < count raw11 from h.1.1.2.1)
   exact List.mem_singleton.mp (unique ▸ List.mem_filter.mpr ⟨mem,decide_eq_true h.2.2.2⟩)
 
 private def literal (i : Nat) := BitVec.ofNat 64 (start raw11 i - 48)
 
-private theorem accountSlot {s} (h : schema raw11 s 7) : literal s ≠ 24560 := by
+private theorem accountSlot {s} (h : schema raw11 s 7) : literal s ≠ 24877 := by
   have unique : ((List.range (count raw11)).filter fun i =>
-      decide (literal i = 24560)) = [46] := by decide +kernel
+      decide (literal i = 24877)) = [47] := by decide +kernel
   have mem := List.mem_range.mpr (show s < count raw11 from h.1.1.2.1)
   intro eq
-  have atSlot : s = 46 :=
+  have atSlot : s = 47 :=
     List.mem_singleton.mp (unique ▸ List.mem_filter.mpr ⟨mem,decide_eq_true eq⟩)
   subst s
-  exact (by decide +kernel : part raw11.raw (CodeC10Literals.body raw11 46 + 15) 1 ≠ 7) h.2.2.2
+  exact (by decide +kernel : part raw11.raw (CodeC10Literals.body raw11 47 + 15) 1 ≠ 7) h.2.2.2
 
 private theorem storage (key : String) (k s : Nat)
     (valid : CodeC10Origin.Scalar raw11 key k s) :
@@ -77,7 +77,7 @@ private theorem storage (key : String) (k s : Nat)
   · have zeroName : source key = "0" := of_decide_eq_true (List.all_eq_true.mp scalarNames _ mem)
     let a := observation.machine.a
     have zero : a.unpack (a.literal s) (a.read (a.literal k)) = 0 := by
-      change (if literal s = 24560 ∧ a.read (a.literal k) = 0x120020 then 0x110200 else 0 : Word) = 0
+      change (if literal s = 24877 ∧ a.read (a.literal k) = 0x120020 then 0x110200 else 0 : Word) = 0
       rw [ite_eq_right (fun h => accountSlot account h.1)]
     dsimp only
     rw [zero,zeroName]

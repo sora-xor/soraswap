@@ -58,7 +58,7 @@ def bank : CodeC10ControlStep.Bank := fun i => match i with
   | _ => 0
 
 def subject : Seed :=
-  ⟨⟨"dlmm.dlmm_pool.execution_account",false,.anyone,plan212⟩,
+  ⟨⟨"dlmm.dlmm_pool.execution_account",false,.anyone,plan213⟩,
     ⟨⟨raw1,roots1,certified1⟩,100000,fun _ id _ _ => if id = 0x10027 then some (set 10 0x120300) else none⟩,
     ⟨"execution_account",11924,0⟩,9,⟨0x130040,0x210000⟩,fun _ => 0,fun _ => 0⟩
 
@@ -77,7 +77,7 @@ def answers : Host := fun _ id b _ => do
   | _ => none
 
 def router : Invocation :=
-  ⟨⟨"dlmm.dlmm_router.set_nested_transfer_permission",true,.admin,plan273⟩,
+  ⟨⟨"dlmm.dlmm_router.set_nested_transfer_permission",true,.admin,plan274⟩,
     ⟨⟨raw2,roots2,certified2⟩,100000,answers⟩,
     ⟨"set_nested_transfer_permission",7268,16⟩,bank,buffer,113⟩
 
@@ -179,8 +179,8 @@ def swapBank : CodeC10ControlStep.Bank := fun i => match i with
   | _ => 0
 
 def pool (gas : Nat) : Seed :=
-  ⟨⟨"dlmm.dlmm_pool.swap_exact_in_base",true,.assetOps,plan242⟩,
-    {subject.ctx with gas := gas},⟨"swap_exact_in_base",27880,1⟩,0,
+  ⟨⟨"dlmm.dlmm_pool.swap_exact_in_base",true,.assetOps,plan243⟩,
+    {subject.ctx with gas := gas},⟨"swap_exact_in_base",28240,1⟩,0,
     CodeC10ArgumentHeap.fresh,fun _ => 0,fun _ => 0⟩
 
 def swap (gas : Nat) := do

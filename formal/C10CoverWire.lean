@@ -25,7 +25,7 @@ def record := EntryRecord.record (EntrySchema.hash GuestArguments.params)
   [CodeC10PrincipalChecks.amount]
 
 def image := little raw11.size raw11.raw
-def code : Bytes := little 32 0x859da97a9c74dc17962e0a725565ebfc7ac503865763d90d8df7d0432e1326ae
+def code : Bytes := little 32 0x81d6c4f019668f74e03adc6165b392cc05a5f40591c5047653cc10d1f37ca170
 
 theorem artifact : CallArtifact.code image = code := by
   have eq := (CodeDigest.exact raw11).symm.trans digest11
@@ -52,12 +52,12 @@ theorem exposed : CodeC10ArgumentBrowser.unpack payload = some call := by
   exact CallFrame.exact.mpr ⟨limits.1,rfl⟩
 
 def inner : Bytes := [
-  112,88,245,33,68,72,11,185,43,70,202,98,
-  236,229,142,135,119,99,195,222,6,192,88,40,
-  8,9,154,154,101,13,98,230,147,81,79,218,
-  30,217,199,135,72,93,14,94,9,184,113,228,
-  254,77,19,210,142,219,162,110,234,221,233,191,
-  110,17,53,13]
+  220,26,94,255,180,199,41,123,197,155,46,12,
+  109,61,24,110,206,110,12,137,76,164,188,151,
+  139,2,29,126,250,201,36,172,241,234,28,196,
+  115,222,192,77,82,53,65,212,192,241,12,19,
+  25,207,222,51,18,10,159,16,48,159,88,143,
+  178,188,190,5]
 
 theorem innerValid : EdDelivery.Evidence pk transaction (SignatureEncoding.encode inner) := by
   apply EdSentExample.evidence

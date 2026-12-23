@@ -23,11 +23,11 @@ class AssetRoutes(unittest.TestCase):
     def test_complete_topological_references(self):
         refs = routes.references(self.snapshot, self.nodes)
         self.assertEqual(refs.keys(), self.nodes.keys())
-        self.assertEqual(len(refs), 731)
+        self.assertEqual(len(refs), 737)
         writers = {name for name, node in self.nodes.items() if node.direct}
         while more := {name for name, node in self.nodes.items() if writers.intersection(node.calls)} - writers:
             writers |= more
-        self.assertEqual(len(writers), 125)
+        self.assertEqual(len(writers), 127)
         seen = set()
         for name, body in re.findall(r"def «([^»]+)» : Code :=\n(.+?)\n\n", self.source, re.S):
             self.assertNotIn(name, seen)
@@ -54,7 +54,7 @@ class AssetRoutes(unittest.TestCase):
                       '«launchpad.sale_factory.move_asset_if_needed»))', compact)
         self.assertEqual((compact.count(".loop 64 "), compact.count(".upto 64 "),
                           compact.count(".upto 4 "), compact.count(".brk"),
-                          compact.count(".ret"), compact.count(".reject")), (1, 1, 2, 5, 91, 12))
+                          compact.count(".ret"), compact.count(".reject")), (1, 1, 2, 5, 92, 12))
 
     def changed(self, path, old, new):
         file = ROOT / "contracts" / path

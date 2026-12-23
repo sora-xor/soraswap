@@ -28,7 +28,7 @@ def card : Kind → Card
     ⟨"margin.portfolio_margin","move_market_collateral",0,2042,.transfer,7,
       [("source",.reg 23),("destination",.reg 9),("collateral_asset",.load 20 8),("amount",.reg 8)]⟩
   | .perps =>
-    ⟨"perps.perps_engine","move_asset_if_needed",0,8812,.transfer,6,
+    ⟨"perps.perps_engine","move_asset_if_needed",0,9104,.transfer,6,
       [("from",.reg 24),("to",.reg 23),("asset",.reg 9),("checked_quantity(amount)",.reg 7)]⟩
 
 set_option maxRecDepth 16384 in
@@ -55,14 +55,14 @@ def collateral (f : File) :=
 
 instance (f : File) : Decidable (collateral f) := by unfold collateral; infer_instance
 
-def capture : Kind → Nat | .margin => 1967 | .perps => 8739
-def beginAt : Kind → Nat | .margin => 1993 | .perps => 8767
+def capture : Kind → Nat | .margin => 1967 | .perps => 9031
+def beginAt : Kind → Nat | .margin => 1993 | .perps => 9059
 def cold : Kind → List (Nat × Nat) | .margin => [(2057,2070)] | .perps => []
 
 /-- Both BEQ instructions fall through on a successful computation. -/
 def pcs : Kind → List Nat
   | .margin => List.range' 1993 27
-  | .perps => List.range' 8767 24
+  | .perps => List.range' 9059 24
 
 def operations : Kind → List CodeC10Word.Inst
   | .margin =>

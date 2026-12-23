@@ -14,11 +14,12 @@ from verify_contract_proofs import ROOT, permission_tokens as tokens
 
 CONTRACT = ROOT / "contracts/options/factory.ko"
 MODEL = ROOT / "formal/SoraSwap/OptionsCustody.lean"
+CUSTODY = ROOT / "formal/SoraSwap/StaleBalance.lean"
 
 SCALARS = {
     "AccountId": "Owner Account",
     "AssetDefinitionId": "SettlementAsset",
-    "int": "NextPositionId",
+    "int": "NextPositionId LastPaidSlot",
     "quantity": "WriterFreeCollateral ReservedCollateral PremiumAccrued SettledPayouts",
 }
 MAPS = {
@@ -29,7 +30,7 @@ MAPS = {
 }
 
 
-def project(source: str):
+def operators(source: str) -> dict[str, str]:
     words = reviewed_tokens(source)
     table = declarations(words)
     if words[:3] != ["seiyaku", "OptionsFactory", "{"]:
@@ -82,15 +83,22 @@ def project(source: str):
                 raise ValueError(f"unreviewed write to {token} in {name}")
     if values.pop("apart") != "≠":
         raise ValueError("unreviewed self-transfer guard")
-    return PROJECTION.substitute(values)
+    return values
 
 
-def check(source: str, model: str):
-    lean = re.sub(r"/-.*?-/|--[^\n]*", "", model, flags=re.S)
-    if any(x in lean for x in ('"', '/-', '-/')) or lean.count("namespace Projection") != 1:
-        raise ValueError("review literals, comments or projection namespace")
-    if "\n" + project(source) + "\n" not in lean:
-        raise ValueError("review the OptionsCustody projection")
+def project(source: str) -> str:
+    return PROJECTION.substitute(operators(source))
+
+
+def check(source: str, model: str, custody: str):
+    values = operators(source)
+    for text, count, template, name in ((model, 1, PROJECTION, "OptionsCustody"),
+                                        (custody, 2, PAID, "StaleBalance.Options")):
+        lean = re.sub(r"/-.*?-/|--[^\n]*", "", text, flags=re.S)
+        if any(x in lean for x in ('"', '/-', '-/')) or lean.count("namespace Projection") != count:
+            raise ValueError("review literals, comments or projection namespace")
+        if "\n" + template.substitute(values) + "\n" not in lean:
+            raise ValueError(f"review the {name} projection")
 
 
 OPERATIONS = """fn zeroQ() -> quantity {
@@ -117,6 +125,11 @@ fn move_settlement_asset(AccountId source, AccountId destination, quantity amoun
         ledger::asset::transfer(source: source, destination: destination, asset_definition: F.SettlementAsset,
         amount: amount,);
     }
+}
+
+fn pay_from_custody(AccountId destination, quantity amount) {
+    F.LastPaidSlot = context::block_height();
+    move_settlement_asset(source: F.Account, destination: destination, amount: amount,);
 }
 
 fn factory_balance() -> quantity {
@@ -148,7 +161,7 @@ fn refund_writer(int series_id) {
     let free = series_free_collateral(series_id: series_id);
     if free > zeroQ() {
         debit_writer(series_id: series_id, amount: free);
-        move_settlement_asset(source: F.Account, destination: F.SeriesWriter.get(series_id).expect(E::IndexCorrupt),
+        pay_from_custody(destination: F.SeriesWriter.get(series_id).expect(E::IndexCorrupt),
         amount: free,);
     }
     F.SeriesWriter.remove(series_id);
@@ -178,7 +191,7 @@ fn close_position(int position_id, quantity desired_payout) -> quantity {
     let collateral = F.PositionCollateralLocked.get(position_id).unwrap_or(zeroQ());
     require(F.ReservedCollateral >= collateral, E::ReserveInvariant);
     let payout = min_quantity(left: desired_payout, right: collateral);
-    move_settlement_asset(source: F.Account, destination: F.PositionOwner.get(position_id).unwrap_or(F.Owner),
+    pay_from_custody(destination: F.PositionOwner.get(position_id).unwrap_or(F.Owner),
     amount: payout,);
     let series_id = F.PositionSeriesId.get(position_id).unwrap_or(0);
     F.ReservedCollateral = F.ReservedCollateral OP_release collateral;
@@ -266,6 +279,7 @@ int stale_slots,) {
     F.OracleStaleSlots = stale_slots;
     F.ReservedCollateral = zeroQ();
     F.WriterFreeCollateral = zeroQ();
+    F.LastPaidSlot = -1;
     F.PremiumAccrued = zeroQ();
     F.SettledPayouts = zeroQ();
     F.AutomationExecutor = caller();
@@ -289,9 +303,9 @@ kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(Asse
 {
     assert_owner();
     require(amount > zeroQ(), E::InvalidCollateral);
-    require(factory_balance()
-    >= F.ReservedCollateral + F.WriterFreeCollateral OP_increase amount, E::InsufficientReserve,);
-    move_settlement_asset(source: F.Account, destination: recipient, amount: amount);
+    require(F.LastPaidSlot OP_unpaid context::block_height() && factory_balance()
+    OP_cash F.ReservedCollateral + F.WriterFreeCollateral OP_increase amount, E::InsufficientReserve,);
+    pay_from_custody(destination: recipient, amount: amount);
 }
 
 kotoage fn sync_series(int series_id, int option_kind, quantity max_notional, int premium_bps,
@@ -351,7 +365,7 @@ kotoage fn withdraw_series_collateral(int series_id, quantity amount) authorize(
     require(amount > zeroQ(), E::InvalidCollateral);
     require(F.SeriesWriter.get(series_id).unwrap_or(F.Account) == caller(), E::WriterMismatch,);
     debit_writer(series_id: series_id, amount: amount);
-    move_settlement_asset(source: F.Account, destination: caller(), amount: amount,);
+    pay_from_custody(destination: caller(), amount: amount,);
     release_idle_series(series_id: series_id);
 }
 
@@ -522,6 +536,19 @@ def applyCall (c : Config n) (auth : Admit n) (s : Factory n m p) (who : Fin n)
 end Projection""")
 
 
+# What custody holds and owes, with every balance read fixed for the transaction.
+PAID = Template("""namespace Projection
+
+def step (seen : Nat) (slot : Int) (b : Book) : Call → Option Book
+  | .gift q => some { b with held := b.held + q }
+  | .fund q => some { b with held := b.held + q, owed := b.owed $increase q }
+  | .pay q => if b.owed ≥ q then some ⟨b.held - q, b.owed $decrease q, slot⟩ else none
+  | .withdraw q =>
+    if b.paid $unpaid slot ∧ seen $cash b.owed + q then some ⟨b.held - q, b.owed, slot⟩ else none
+
+end Projection""")
+
+
 if __name__ == "__main__":
-    check(CONTRACT.read_text(), MODEL.read_text())
+    check(CONTRACT.read_text(), MODEL.read_text(), CUSTODY.read_text())
     print("Options factory principal transfers, positions and liabilities match the Lean projection")

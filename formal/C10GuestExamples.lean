@@ -14,7 +14,7 @@ open CodeC10WordMemory (store bytes)
 set_option maxRecDepth 65536
 set_option maxHeartbeats 60000000
 
-def root : CodeC10Image.Root := ⟨"target_tolerance_bps",11536,0⟩
+def root : CodeC10Image.Root := ⟨"target_tolerance_bps",11856,0⟩
 
 def start : CodeC10ControlStep.Bank := fun i => match i with
   | 12 => 0x100000
@@ -29,23 +29,23 @@ def unpack (base : Nat) (value : Word) : Reply :=
 def answers (initialized : Bool) : Host := fun n id b _ => do
   match n,id with
   | 0,0x50 =>
-    guard (b 10 = 11837) -- HubInitialized
+    guard (b 10 = 11952) -- HubInitialized
     return set 10 0x120000
   | 1,0x10036 =>
-    guard (b 10 = 11931 ∧ b 11 = 0x120000) -- int schema and raw value
-    return unpack 0x110000 (if initialized then 12026 else 0x123450)
+    guard (b 10 = 12046 ∧ b 11 = 0x120000) -- int schema and raw value
+    return unpack 0x110000 (if initialized then 12141 else 0x123450)
   | 2,0x1010a =>
-    guard (b 10 = (if initialized then 12026 else 0x123450) ∧ b 11 = 12026)
+    guard (b 10 = (if initialized then 12141 else 0x123450) ∧ b 11 = 12141)
     return set 10 (if initialized then 1 else 0)
   | 3,0xe0 =>
     guard (initialized = false)
     return ⟨[],[]⟩
   | 3,0x50 =>
     guard (initialized = true)
-    guard (b 10 = 15299) -- TargetToleranceBps
+    guard (b 10 = 15436) -- TargetToleranceBps
     return set 10 0x120020
   | 4,0x10036 =>
-    guard (b 10 = 11931 ∧ b 11 = 0x120020)
+    guard (b 10 = 12046 ∧ b 11 = 0x120020)
     return unpack 0x110020 0x123458
   | _,_ => none
 
@@ -114,17 +114,18 @@ def transfer (b : CodeC10ControlStep.Bank) := do
   let .transfer src dst q := r.op.action | none
   return (r.op.asset,src.val,dst.val,q,r.dataspace)
 
+-- After the transfer the entry adds the amount to its recorded reserve.
 def answers (accept : Bool) : Host := fun n id b _ => do
   match n,id with
   | 0,0x1014e => -- amount > zero
-    guard (b 10 = 0x130040 ∧ b 11 = 22403)
+    guard (b 10 = 0x130040 ∧ b 11 = 22636)
     return set 10 1
   | 1,0xa4 => return set 10 0x130010 -- authority
   | 2,0x50 =>
-    guard (b 10 = 22688) -- CoverAccount
+    guard (b 10 = 22921) -- CoverAccount
     return set 10 0x120000
   | 3,0x10036 =>
-    guard (b 10 = 19296 ∧ b 11 = 0x120000)
+    guard (b 10 = 19529 ∧ b 11 = 0x120000)
     return unpack 0x110000 0x130020
   | 4,0xe0 | 9,0xe0 =>
     guard (b 10 = 0x130010)
@@ -136,10 +137,10 @@ def answers (accept : Bool) : Host := fun n id b _ => do
     guard (b 10 = 0x140020 ∧ b 11 = 0x140010)
     return set 10 0
   | 7,0x50 =>
-    guard (b 10 = 24460) -- CoverSettlementAsset
+    guard (b 10 = 24777) -- CoverSettlementAsset
     return set 10 0x120020
   | 8,0x10036 =>
-    guard (b 10 = 24560 ∧ b 11 = 0x120020)
+    guard (b 10 = 24877 ∧ b 11 = 0x120020)
     return unpack 0x110020 0x130030
   | 11,0xe0 =>
     guard (b 10 = 0x130030)
@@ -153,6 +154,21 @@ def answers (accept : Bool) : Host := fun n id b _ => do
   | 14,0x2c =>
     guard (accept ∧ CodePublish.frame id b = expected)
     return ⟨[],[]⟩
+  | 15,0x50 =>
+    guard (b 10 = 25072) -- CoverReserveBalance
+    return set 10 0x120040
+  | 16,0x10036 =>
+    guard (b 10 = 21881 ∧ b 11 = 0x120040)
+    return unpack 0x110040 0x130050
+  | 17,0x10143 => -- recorded balance + amount
+    guard (b 10 = 0x130050 ∧ b 11 = 0x130040)
+    return set 10 0x130060
+  | 18,0x10035 =>
+    guard (b 10 = 21881)
+    return set 10 0x130070
+  | 19,0x51 =>
+    guard (b 10 = 25072 ∧ b 11 = 0x130070)
+    return ⟨[],[]⟩
   | _,_ => none
 
 def context (accept : Bool) : Context :=
@@ -161,14 +177,14 @@ def context (accept : Bool) : Context :=
 -- Execute up to, but excluding, the transfer. Inspect only the current bank.
 def inspect (x : CodeC10Policy.Loaded) (s : CodeC10Guest.State) := do
   guard (CodeC10ControlStep.fetchAt x.file s.trail.frame.pc = some (CodeC10Word.Inst.syscall 0x2c))
-  guard (index x.file s.trail.frame.pc = some 2024 ∧ s.ordinal = 14)
+  guard (index x.file s.trail.frame.pc = some 2049 ∧ s.ordinal = 14)
   guard (CodePublish.frame 0x2c (current s) = expected)
   transfer (current s)
 
 def Reached (c : Context) (r : CodeC10Image.Root) :=
   ∃ s card, execute c r start initial 82 = some s ∧
     CodeC10ByteAssets.Write compiled targetCalls c.image r s.trail .transfer card ∧
-    index c.image.file s.trail.frame.pc = some 2024 ∧
+    index c.image.file s.trail.frame.pc = some 2049 ∧
     CodePublish.frame 0x2c (current s) = expected ∧
     transfer (current s) = some (7,0,1,25,none)
 
@@ -194,11 +210,24 @@ example : Reached (context true) root :=
     (List.mem_of_getElem? (i := 10) rfl) (by decide +kernel)
 
 -- The helper and the root return only with a successful synthetic reply.
-example : (result (context true) root start initial 107).map
+example : (result (context true) root start initial 127).map
     (fun p => (p.range,bytes p.byteAt 0)) = some (⟨0x100000,0x100008⟩,[0,0,0,0,0,0,0,0]) := by
   decide +kernel
 
 example : (execute (context false) root start initial 83).isSome = false := by
+  decide +kernel
+
+def word (port : CodeC10MemoryPort.ReadPort) (a : Nat) := do
+  let raw ← (List.range 8).mapM fun i => port (a+i)
+  return NoritoChecksum.read (raw.map fun b => ⟨b⟩)
+
+-- The value encoded for the reserve is the one the addition returned.
+def stored (sum : Nat) : Host := fun n id b port => do
+  if n = 18 then guard (word port (b 11).toNat = some sum)
+  answers true n id b port
+
+example : (result {context true with host := stored 0x130060} root start initial 127).isSome ∧
+    (result {context true with host := stored 0x130050} root start initial 127).isNone := by
   decide +kernel
 
 open CodeC10GuestCalls (Invocation Origin place)
@@ -207,7 +236,7 @@ open CodeC10GuestHistory (Occurrence)
 
 def funding (accept : Bool) : Invocation :=
   ⟨⟨"cover.policy_manager.fund_reserve",true,.assetOps,plan148⟩,
-    context accept,root,start,initial,107⟩
+    context accept,root,start,initial,127⟩
 
 def onlyTransfer : List Occurrence → Bool
   | [v] => v.id == 0x2c && v.cut == 82 && v.ordinal == 14 &&

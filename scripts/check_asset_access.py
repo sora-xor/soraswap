@@ -17,6 +17,7 @@ import asset_bindings
 import asset_maps
 import amount_maps
 import asset_routes
+import bounded_run
 from proof_clauses import Postconditions, annotations
 from verify_contract_proofs import (
     DELEGATIONS, MANIFEST, ROOT, WRITES, Snapshot, contract_set, load_project, permission_tokens,
@@ -1023,10 +1024,12 @@ def check_signed_native(source: str, iroha: Path, *,
         env = dict(os.environ, LEAN_PATH=os.pathsep.join([str(host / ".lake/build/lib/lean"), str(output)]))
 
         def compile_unit(base: Path, unit: str, *options: str) -> None:
-            subprocess.run(
+            # A stale address in a replayed call can make the kernel search without end.
+            # Stop at 16 GB instead of exhausting the machine.
+            bounded_run.run(
                 ["lake", "env", "lean", "-DwarningAsError=true", *options, f"--root={base}",
                  "-o", str(output / f"{unit}.olean"), str(base / f"{unit}.lean")],
-                cwd=project, env=env, check=True,
+                cwd=project, env=env,
             )
 
         compile_unit(project, "NativeEffects")

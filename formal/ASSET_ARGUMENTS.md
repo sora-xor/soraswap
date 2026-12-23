@@ -61,9 +61,9 @@ lines, ledger admission and contract execution require separate evidence.
 
 ## Helper call bindings
 
-The [binding extractor](../scripts/asset_bindings.py) records 125 writers,
-325 formal parameters including private functions, 42 direct writes and
-119 calls to writers. It binds 115 calls by argument name and four by
+The [binding extractor](../scripts/asset_bindings.py) records 127 writers,
+330 formal parameters including private functions, 42 direct writes and
+121 calls to writers. It binds 117 calls by argument name and four by
 position. Expressions are preserved as normalized source text.
 [AssetBinding](SoraSwap/AssetBinding.lean) follows each nested call by
 its ordinal in the caller. It checks callee names, ordered parameter
@@ -119,9 +119,9 @@ The counts describe static call paths, before loops or branch selection.
 | Mint recipient | 2 |
 | Burn source | 3 |
 
-[AssetOperands](SoraSwap/AssetOperands.lean) identifies 55 direct reads
+[AssetOperands](SoraSwap/AssetOperands.lean) identifies 52 direct reads
 of `context::authority()` at the public root, 33 uses of a local alias,
-and three fresh reads in private helpers. `FromAuthority.witness` locates
+and six fresh reads in private helpers. `FromAuthority.witness` locates
 the writer that supplied the expression and proves that the remaining
 helper calls forward its value by name. The root of the binding is fixed
 by the selected call stack. A public call into another contract interrupts
@@ -131,7 +131,7 @@ authority read belongs to the pool invocation. The TWAMM hook similarly
 reaches the router under another execution context.
 
 The [source projection](../scripts/asset_bindings.py) records 12 scoped
-aliases and 38 private writer functions. It accepts an authority alias
+aliases and 40 private writer functions. It accepts an authority alias
 only for an outer `let name = context::authority();` preceding all uses.
 It rejects shadowing or assignment of a protected alias or parameter,
 including inside a conditional. This relies on the reviewed token grammar

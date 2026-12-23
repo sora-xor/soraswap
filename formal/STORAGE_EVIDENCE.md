@@ -94,7 +94,7 @@ Norito wire decoder, provenance of the tree and finality remain trusted.
 ## Physical keys and records
 
 The [layout generator](../scripts/state_layout.py) reads all 20 contract
-sources and reproduces 603 typed state declarations. Four byte strings
+sources and reproduces 606 typed state declarations. Four byte strings
 and two byte-keyed maps are excluded from this value language.
 [StateCell](SoraSwap/StateCell.lean) reconstructs the scoped key from
 the deployed address string, declared field and, for maps, the lowercase

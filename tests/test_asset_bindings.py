@@ -28,12 +28,12 @@ class AssetBindings(unittest.TestCase):
         return replace(self.snapshot, sources=sources)
 
     def test_inventory(self):
-        self.assertEqual(bindings.check(self.snapshot, self.nodes), 125)
-        self.assertEqual(sum(len(f.params) for f in self.table.values()), 326)
-        self.assertEqual(sum(len(f.calls) for f in self.table.values()), 119)
+        self.assertEqual(bindings.check(self.snapshot, self.nodes), 127)
+        self.assertEqual(sum(len(f.params) for f in self.table.values()), 330)
+        self.assertEqual(sum(len(f.calls) for f in self.table.values()), 121)
         self.assertEqual(sum(len(f.writes) for f in self.table.values()), 42)
         self.assertEqual(sum(self.nodes[k].kind == "kotoage" for k in self.table), 87)
-        self.assertEqual(sum(f.private for f in self.table.values()), 38)
+        self.assertEqual(sum(f.private for f in self.table.values()), 40)
         self.assertEqual(sum(len(f.aliases) for f in self.table.values()), 12)
         for name, f in self.table.items():
             self.assertEqual([op for op, _ in f.writes], self.nodes[name].direct)
@@ -162,7 +162,7 @@ class AssetBindings(unittest.TestCase):
         old = "source: source, destination: destination, asset: BaseAsset, amount: base"
         changed = self.edited("dlmm/dlmm_pool.ko", old,
                               "amount: base, source: source, /* reviewed */ asset: BaseAsset, destination: destination,")
-        self.assertEqual(bindings.check(changed, self.nodes), 125)
+        self.assertEqual(bindings.check(changed, self.nodes), 127)
 
     def test_bad_calls_or_headers(self):
         pool = "dlmm/dlmm_pool.ko"

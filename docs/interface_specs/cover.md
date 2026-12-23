@@ -47,7 +47,11 @@ The first release keeps cover custody, reserves, and claims in this self-contain
 
 ## Custody
 
-`cover_account` is the dedicated settlement-asset treasury. New policies are accepted only when its current balance plus the incoming premium can fully back all existing reserved payouts plus the new payout. Claims transfer the exact reserved payout directly from that account. Expiry releases the reservation without moving funds. `withdraw_surplus` checks the live account balance and cannot consume reserved payout capital.
+`cover_account` is the dedicated settlement-asset treasury. The manager also records the part of its balance that it received or paid itself (`CoverReserveBalance`). New policies are accepted only when both the recorded balance and the account balance, each plus the incoming premium, fully back all existing reserved payouts plus the new payout. Claims transfer the exact reserved payout directly from that account. Expiry releases the reservation without moving funds.
+
+The ledger applies a transfer only after the whole transaction has run, so a later call in the same transaction still reads the balance from before a claim or a withdrawal. The recorded balance changes at once, which keeps one transaction from counting the same funds twice. `withdraw_surplus` cannot consume reserved payout capital by either measure.
+
+Funds sent to the cover account outside this contract do not back new policies; use `fund_reserve` for that. The owner can still withdraw them with `withdraw_surplus`, but only in a slot in which the manager has not already paid a claim or a surplus withdrawal. Otherwise the call is limited to the recorded surplus and fails with `InsufficientReserve` above it. `reserve_state` returns the account balance, so its surplus includes such funds. No view returns the recorded balance separately, and `register_policy` fails with `InsufficientReserve` when that is too small.
 
 A transfer from an account to itself moves nothing, so every entrypoint that moves the settlement asset refuses it with `SelfTransfer`: the cover account cannot fund the reserve, buy a policy, or receive a surplus withdrawal.
 

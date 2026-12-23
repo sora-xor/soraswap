@@ -4,7 +4,7 @@ Singleton state:
 
 - initialization and authority: `CoverInitialized`, `CoverOwner`, `CoverGuardian`, `CoverOracleAuthority`
 - custody and safety: `CoverAccount`, `CoverSettlementAsset`, `CoverWithdrawalOnly`
-- reserve accounting: `CoverReservedPayout`, `CoverPremiumCollected`, `CoverSettledPayouts`
+- reserve accounting: `CoverReservedPayout`, `CoverReserveBalance`, `CoverLastPaidSlot`, `CoverPremiumCollected`, `CoverSettledPayouts`
 - oracle policy: `CoverDefaultRequiredObservations`, `CoverOracleStaleSlots`
 - product terms: `CoverTermsConfigured`, `CoverMinPremiumRateBps`, `CoverMinTermSlots`, `CoverMaxTermSlots`, `CoverMinBreachDurationSlots`, `CoverMinRequiredObservations`, `CoverMinPayout`, `CoverMinRangeWidthBps`
 - automation: `CoverAutomationExecutor`, `CoverObservationJobId`, `CoverAutomationCadence`, `CoverAutomationBacklogCap`, `CoverAutomationBacklog`, `CoverAutomationSafeMode`
@@ -33,11 +33,14 @@ Per-policy maps:
 
 Reserve invariants:
 
-- `ledger::asset::balance(CoverAccount, CoverSettlementAsset) >= CoverReservedPayout`
+- `CoverReserveBalance >= CoverReservedPayout`. Every entrypoint keeps this; the contract declares it as the invariant `reserve_backed`. It holds for an instance first deployed with this code, not for one upgraded in place.
+- `ledger::asset::balance(CoverAccount, CoverSettlementAsset) >= CoverReserveBalance` once a transaction's transfers are applied, as long as nothing else spends from the cover account
 - `CoverReservedPayout` is the sum of `CoverPolicyPayoutAmount` over the live list
 - Each reserved payout fits the settlement asset's precision so a claim can pay it in full.
 - as long as nothing moves the settlement asset to or from the cover account outside this contract, its balance is the reserve funded through `fund_reserve`, plus `CoverPremiumCollected`, minus `CoverSettledPayouts`, minus surplus withdrawn
 
-Registration checks the first invariant against the projected post-premium balance before reserving a new payout. Claim and expiry atomically remove exactly one policy's payout from `CoverReservedPayout` and the policy from the live list; only a claim also transfers that amount and increments `CoverSettledPayouts`. A premium is recorded only together with its transfer: a caller that is the cover account itself is refused.
+`CoverReserveBalance` is the settlement asset this contract has received, less what it has paid: funding and premiums add to it, claims and surplus withdrawals subtract. Assets sent to the cover account directly are not in it until `withdraw_surplus` counts them. `CoverLastPaidSlot` is the slot of the last claim or surplus withdrawal, `-1` before the first. `withdraw_surplus` counts directly sent assets only when that slot is not the current one, because until the transaction ends the account balance still includes what was paid in it.
+
+Registration checks the first invariant, and the account balance, against the projected post-premium amount before reserving a new payout. Claim and expiry atomically remove exactly one policy's payout from `CoverReservedPayout` and the policy from the live list; only a claim also transfers that amount and increments `CoverSettledPayouts`. A premium is recorded only together with its transfer: a caller that is the cover account itself is refused.
 
 There is no risk-vault contract binding or cross-contract liability key in the first-release layout. `reserve_state()` exposes live balance, reserved payout, surplus, cumulative premiums, and cumulative paid claims.

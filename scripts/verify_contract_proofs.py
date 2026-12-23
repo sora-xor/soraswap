@@ -740,10 +740,31 @@ QUEUED_ASSUMPTIONS = (
 )
 
 
+# Every public call may assume the contract invariants, because deployment establishes them
+# and each writer keeps them. An instance upgraded in place from other code has no such
+# start. No contract here declares a `kaizen`, so that upgrade would not prove them either.
+DEPLOYED_ASSUMPTION = (
+    "the instance was first deployed with this code, or its previous code maintained the same "
+    "invariants (this seiyaku declares no kaizen)"
+)
+
+
+def deployment(source: bytes) -> list[str]:
+    """The premise belongs to exactly the contracts that declare an invariant."""
+    clauses = proof_clauses.annotations(source.decode()).values()
+    return [DEPLOYED_ASSUMPTION] if any(c.kind == "contract" for c in clauses) else []
+
+
+def check_deployment(report: dict, path: Path, source: bytes) -> None:
+    premises = [a for a in report.get("assumptions", ()) if a.startswith("the instance was ")]
+    if premises != deployment(source):
+        raise ValueError(f"{path}: unexpected deployment assumption")
+
+
 def check_queued(report: dict, exports: Path, path: Path, policy: dict, version: str, *,
                  source: bytes) -> int:
     """Require the same reviewed source claims over arbitrary pending balances and totals."""
-    if report.get("assumptions") != list(QUEUED_ASSUMPTIONS):
+    if report.get("assumptions") != [*deployment(source), *QUEUED_ASSUMPTIONS]:
         raise ValueError(f"{path}: unexpected queued ledger assumptions")
     count = check_report(report, path, policy, version, source=source)
     digests = check_exports(report, exports)
@@ -848,6 +869,7 @@ def main() -> None:
             report = json.loads(output.read_text())
             if images is not None:
                 images.check(item["name"], report["subject"])
+            check_deployment(report, path, source)
             replay = inspect_replay(report, path, required[item["name"]],
                                     version, source=source, bytecode=compare)
             claims = require_asset_postconditions(item["name"], asset_roots, report["units"])

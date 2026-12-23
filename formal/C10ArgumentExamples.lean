@@ -33,7 +33,7 @@ def answers : CodeC10GuestISA.Host := fun n id b port => do
 -- the service fixture. The image directory supplies the output width.
 def seed : Seed :=
   ⟨(GuestWrite.funding true).source,{GuestWrite.context true with host := answers},
-    GuestWrite.root,107,⟨0x130040,0x210000⟩,fun _ => 0,fun _ => 0xa5⟩
+    GuestWrite.root,127,⟨0x130040,0x210000⟩,fun _ => 0,fun _ => 0xa5⟩
 
 def loaded (q : Int) := launch seed (some (record q))
 

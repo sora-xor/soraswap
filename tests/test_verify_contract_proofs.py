@@ -13,7 +13,7 @@ import proof_clauses
 import check_bin_ledger
 import check_farm_ledger
 import check_n3x
-from contract_projection import reviewed_tokens
+from contract_projection import permission_tokens, reviewed_tokens, separate
 
 
 class ContractProofs(unittest.TestCase):
@@ -71,6 +71,106 @@ class ContractProofs(unittest.TestCase):
             review([local, pay], op="mint")
         with self.assertRaisesRegex(ValueError, "preconditions"):
             proof_clauses.annotations(source.replace("ensures(result", "requires(false) ensures(result"))
+
+    def test_contract_invariants_and_private_preconditions(self):
+        source = """seiyaku Example {
+  invariant backed(Held >= Owed,);
+  hajimari() { Held = 0; }
+  fn end(int paid)
+    requires(paid >= 0)
+    requires(Held >= paid,)
+    ensures(Held == old(Held) - paid)
+  { Held = Held - paid; }
+  kotoage fn pay(int paid)
+    ensures(result > 0)
+  { end(paid); end(paid); }
+  kotoage fn pause() { Paused = 1; }
+  view fn held() -> int { return Held; }
+}"""
+        path = Path("contracts/example.ko")
+        calls = {"hajimari": [], "end": [], "pay": ["end", "end"], "pause": [], "held": []}
+
+        def claim(kind, line, body, title=None):
+            column = 1 + source.splitlines()[line - 1].index(body)
+            return dict(kind=kind, status="proved", title=title or body,
+                        location=dict(file=str(path), line=line, column=column))
+
+        def unit(kind, name, *claims):
+            return dict(kind=kind, name=name, obligations=list(claims))
+
+        backed = claim("invariant", 2, "Held >= Owed", "backed: Held >= Owed")
+        first = claim("precondition", 5, "paid >= 0", "end: paid >= 0")
+        second = claim("precondition", 6, "Held >= paid", "end: Held >= paid")
+        spent = claim("ensures", 7, "Held == old(Held) - paid")
+        result = claim("ensures", 10, "result > 0")
+        start, end = unit("hajimari", "hajimari", backed), unit("fn", "end", spent)
+        entered = [first, second, first, second]
+        pay, pause = unit("kotoage", "pay", *entered, result, backed), unit("kotoage", "pause", backed)
+
+        def review(*units, text=source):
+            return proof_clauses.check("a.example", path, text, list(units), calls, {})
+
+        checked = review(start, end, pay, pause)
+        self.assertEqual(checked.clauses, 5)
+        self.assertEqual(checked.posts["a.example.pay"].declared, (5,))
+        review(start, end, unit("kotoage", "pay", *entered, result, backed, result, backed), pause)
+        for claims, message in [
+                ([*entered, result], "contract invariant at each return"),
+                ([*entered, result, backed, result], "contract invariant at each return"),
+                ([*entered, backed, result], "contract invariant at each return"),
+                ([result, backed], "precondition of end at each call"),
+                ([first, second, result, backed], "precondition of end at each call"),
+                ([first, second, first, result, backed], "precondition of end at each call"),
+                ([second, first, second, first, result, backed], "precondition of end at each call"),
+                ([dict(first, title="paid >= 0"), second, first, second, result, backed], "unmatched"),
+                ([*entered, result, dict(backed, title="other: Held >= Owed")], "unmatched"),
+                ([*entered, result, dict(backed, status="unknown")], "unmatched"),
+                ([*entered, result, dict(backed, kind="loop-entry")], "unmatched")]:
+            with self.subTest(claims=claims), self.assertRaisesRegex(ValueError, message):
+                review(start, end, unit("kotoage", "pay", *claims), pause)
+        with self.assertRaisesRegex(ValueError, "contract invariant at each return"):
+            review(start, end, pay, unit("kotoage", "pause"))
+        # The source decides which functions write. A report cannot relabel one.
+        with self.assertRaisesRegex(ValueError, "contract invariant at each return"):
+            review(start, end, pay, unit("view", "pause"))
+        for missing in range(4):
+            units = [start, end, pay, pause]
+            if units.pop(missing) is end:
+                continue
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "has no report"):
+                review(*units)
+        with self.assertRaisesRegex(ValueError, "missing source obligations"):
+            review(start, pay, pause)
+        for old, new in [("kotoage fn pause()", "kotoage fn pause() requires(Held >= 0)"),
+                         ("view fn held()", "view fn held() requires(Held >= 0)"),
+                         ("hajimari()", "hajimari() requires(true)"),
+                         ("requires(paid >= 0)", "requires(paid >= 0, ExampleError::Negative)")]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "preconditions"):
+                proof_clauses.annotations(source.replace(old, new))
+
+    def test_projection_separates_loop_and_contract_invariants(self):
+        def split(source):
+            return separate(permission_tokens(source), {"pay"})
+
+        plain = "seiyaku Example { fn pay(int paid) { for i in range(3) { step(); } } }"
+        source = """seiyaku Example {
+  invariant backed((Held + 1) >= Owed);
+  fn pay(int paid)
+    requires(paid >= 0,)
+  { for i in range(3) invariant((i + 1) <= 3 && i >= 0) { step(); } }
+}"""
+        code, clauses = split(source)
+        self.assertEqual(code, permission_tokens(plain))
+        for old, new in [("backed((Held + 1)", "backed((Held + 2)"), ("backed", "funded"),
+                         ("(i + 1) <= 3", "(i + 1) <= 4"), ("paid >= 0", "paid >= 1")]:
+            with self.subTest(new=new):
+                changed, other = split(source.replace(old, new))
+                self.assertEqual(changed, code)
+                self.assertNotEqual(other, clauses)
+        for old, new in [("Owed);", "Owed)"), ("invariant backed(", "invariant backed other("),
+                         ("paid >= 0,", "paid >= 0, ExampleError::Negative")]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                split(source.replace(old, new))
 
     def test_public_writer_needs_its_own_checked_postcondition(self):
         roots = {"a.pool.pay", "a.other.pay"}
@@ -477,6 +577,21 @@ class ContractProofs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "precision source"):
             proofs.contract_set(snapshot.sources, items, policy)
 
+    def test_deployment_premise_follows_contract_invariants(self):
+        path = Path("contracts/gate.ko")
+        plain = b"seiyaku Gate { kotoage fn pay() { while true invariant(1 > 0) { } } }"
+        shared = b"seiyaku Gate { invariant backed(1 > 0); kotoage fn pay() { } }"
+        premise, other = proofs.DEPLOYED_ASSUMPTION, "network fees are applied outside"
+        self.assertEqual(proofs.deployment(plain), [])
+        self.assertEqual(proofs.deployment(shared), [premise])
+        proofs.check_deployment({"assumptions": [other]}, path, plain)
+        proofs.check_deployment({"assumptions": [premise, other]}, path, shared)
+        upgraded = premise.replace("declares no kaizen", "has a kaizen")
+        for source, assumptions in ((plain, [premise]), (shared, [other]), (shared, []),
+                                    (shared, [premise, premise]), (shared, [upgraded])):
+            with self.assertRaisesRegex(ValueError, "deployment assumption"):
+                proofs.check_deployment({"assumptions": assumptions}, path, source)
+
     def test_queued_ledger_checks_mode_and_formula(self):
         path = Path("contracts/gate.ko")
         source = b"source"
@@ -509,6 +624,10 @@ class ContractProofs(unittest.TestCase):
                                 report["assumptions"] + ["extra premise"], report["assumptions"] * 2):
                 with self.assertRaisesRegex(ValueError, "queued ledger assumptions"):
                     check(dict(report, assumptions=assumptions))
+            # A contract invariant adds the deployment premise. Nothing else may.
+            premise = proofs.DEPLOYED_ASSUMPTION
+            with self.assertRaisesRegex(ValueError, "queued ledger assumptions"):
+                check(dict(report, assumptions=[premise, *report["assumptions"]]))
             skipped = copy.deepcopy(report)
             skipped["checkers"][1]["status"] = "not_run"
             with self.assertRaisesRegex(ValueError, "required checkers"):

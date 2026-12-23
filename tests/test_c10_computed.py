@@ -42,11 +42,11 @@ MISSING = {
     368: ABORT,
 }
 INVALID = {
-    8767: QUANTITY[:12],
-    8827: (0x20300010, 0x20518000, 0x600000f0, 0x20b28000, 0x20a00000,
+    9059: QUANTITY[:12],
+    9119: (0x20300010, 0x20518000, 0x600000f0, 0x20b28000, 0x20a00000,
            0x31a58000, 0x31458008, 0x20ad8000, 0x4607ffd0),
-    8787: QUANTITY[20:22],
-    8836: (0x35400018, 0x20280001, 0x40280004, 0x205a0000, 0x34500019, 0x4607e18f),
+    9079: QUANTITY[20:22],
+    9128: (0x35400018, 0x20280001, 0x40280004, 0x205a0000, 0x34500019, 0x4607e06b),
     1048: ABORT,
 }
 PROVIDER = """
@@ -85,7 +85,7 @@ class ComputedKernelTest(unittest.TestCase):
             ("margin", MARGIN, 1993, MARKET, [
                 (0, 0x31c7c040), (6, 0x34500015), (12, 0x41a00042),
                 (14, 0x34500018), (23, 0x313d8000), (26, 0x40b0003b)]),
-            ("perps", PERPS, 8767, QUANTITY, [
+            ("perps", PERPS, 9059, QUANTITY, [
                 (0, 0x20524000), (1, 0x60000050), (5, 0x20700000),
                 (6, 0x60010141), (10, 0x0faa2c00), (22, 0x30b54000)]),
         ]:
@@ -105,9 +105,9 @@ class ComputedKernelTest(unittest.TestCase):
                 (2079, 0x20c0000e), (2081, 0x40480003), (2083, 0x34500010),
                 (2084, 0x4607f94d), (373, 0x6000002c)]),
             ("perps", PERPS, INVALID, [
-                (8833, 0x31458000), (8835, 0x4607ffd1), (8788, 0x40b0002f),
-                (8836, 0x35400017), (8837, 0x20280000), (8840, 0x3450001a),
-                (8841, 0x4607e18e), (1048, 0x60000050), (1052, 0x20780001)]),
+                (9125, 0x31458000), (9127, 0x4607ffd1), (9080, 0x40b0002f),
+                (9128, 0x35400017), (9129, 0x20280000), (9132, 0x3450001a),
+                (9133, 0x4607e06a), (1048, 0x60000050), (1052, 0x20780001)]),
         ]:
             lines.append(f"def {name}Path : File := {_fragment(owner, blocks)}")
             lines.append(f"example : raw {name}Path .{name} = words .{name} := by decide +kernel")
@@ -125,7 +125,7 @@ class ComputedKernelTest(unittest.TestCase):
         check_bundle(PRELUDE + PROVIDER + f"""
 open SoraSwap.CodeC10Computed
 def marginFile : File := {_fragment(MARGIN, {1993: MARKET})}
-def perpsFile : File := {_fragment(PERPS, {8767: QUANTITY})}
+def perpsFile : File := {_fragment(PERPS, {9059: QUANTITY})}
 def collateralRun (p : Nat) := execute marginFile .margin (provider p 0) id data
 def quantityRun (status : Nat) := execute perpsFile .perps (provider 0 status) id data
 example : (collateralRun 400).valid ∧ (collateralRun 400).tests = [1,1] ∧

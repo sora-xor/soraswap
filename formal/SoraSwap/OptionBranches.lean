@@ -32,7 +32,7 @@ def body (expired : Bool) : Code :=
   else AssetRoutes.«options.factory.exercise_outperformance_position»
 
 def site (expired spread : Bool) : Site :=
-  ⟨["options.factory.move_settlement_asset#0",
+  ⟨["options.factory.move_settlement_asset#0","options.factory.pay_from_custody#0",
     if spread then "options.factory.close_position#0" else "options.factory.close_position#1",
     "options.factory.settle_at_series_result#0",(method expired).name],0,.transfer⟩
 

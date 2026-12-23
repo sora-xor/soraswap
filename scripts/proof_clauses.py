@@ -9,7 +9,10 @@ import re
 
 # Keep literal strings atomic, including apparent comments or annotations inside them.
 _TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|\w+|::|==|!=|>=|<=|\S', re.S)
-_KINDS = {"ensures": ("ensures",), "prove": ("prove",), "invariant": ("loop-entry", "loop-step")}
+_KINDS = {"ensures": ("ensures",), "prove": ("prove",), "invariant": ("loop-entry", "loop-step"),
+          "contract": ("invariant",), "requires": ("precondition",)}
+# These units start from every contract invariant or establish it. Each of their returns proves it.
+_WRITERS = {"kotoage", "hajimari", "kaizen"}
 
 
 def tokens(text: str):
@@ -22,6 +25,11 @@ class Clause:
     owner: str
     kind: str
     body: tuple[str, ...]
+    label: str = ""
+
+    def title(self) -> tuple[str, ...]:
+        """A call names the callee of a precondition. A return names the contract invariant."""
+        return (self.label, ":", *self.body) if self.label else self.body
 
     def reads(self, field: str) -> bool:
         return any(self.body[i:i+6] == ("ledger", "::", "asset", "::", field, "(")
@@ -43,9 +51,32 @@ class Coverage:
     posts: dict[str, Postconditions]
 
 
+def functions(source: str) -> dict[str, str]:
+    """Name every function with the unit kind of its compiler report."""
+    words = [m[0] for m in tokens(source)]
+    kinds = {}
+    for i, word in enumerate(words):
+        if word == "fn" and i + 1 < len(words):
+            before = words[i-1] if i else ""
+            name, kind = words[i+1], before if before in ("kotoage", "view") else "fn"
+        elif word in ("hajimari", "kaizen") and words[i+1:i+2] == ["("]:
+            name = kind = word
+        else:
+            continue
+        if name in kinds:
+            raise ValueError(f"duplicate function {name}")
+        kinds[name] = kind
+    return kinds
+
+
 def annotations(source: str) -> dict[tuple[int, int], Clause]:
-    """The location is the first token *inside* the annotation's parentheses."""
+    """The location is the first token *inside* the annotation's parentheses.
+
+    A private precondition is an assumption that each caller proves. A public one would be
+    an unproved claim about the outside, or an executable check, and is refused.
+    """
     words = tokens(source)
+    kinds = functions(source)
     sites = {}
     owner = None
     i = 0
@@ -56,22 +87,36 @@ def annotations(source: str) -> dict[tuple[int, int], Clause]:
             owner = words[i][0]
         elif token in ("hajimari", "kaizen"):
             owner = token
-        elif token == "requires":
-            raise ValueError("review new preconditions before accepting the contract proofs")
-        if token not in _KINDS:
+        elif token == "requires" and (owner is None or kinds.get(owner) != "fn"):
+            raise ValueError("review new public preconditions before accepting the contract proofs")
+        if token not in _KINDS or token == "contract":
             continue
-        if owner is None or i == len(words) or words[i][0] != "(":
+        kind, holder, label = token, owner, owner if token == "requires" else ""
+        if token == "invariant" and i + 1 < len(words) and words[i][0] != "(":
+            # A named invariant belongs to the contract, whichever function precedes it.
+            kind, holder, label = "contract", "", words[i][0]
+            if not label.isidentifier():
+                raise ValueError("unexpected invariant clause")
+            i += 1
+        if holder is None or i == len(words) or words[i][0] != "(":
             raise ValueError(f"unexpected {token} clause")
         start = i + 1
-        i, depth = start, 1
+        i, depth, commas = start, 1, []
         while depth and i < len(words):
-            depth += int(words[i][0] == "(") - int(words[i][0] == ")")
+            if words[i][0] == "," and depth == 1:
+                commas.append(i)
+            depth += int(words[i][0] in "([{") - int(words[i][0] in ")]}")
             i += 1
-        if depth or i == start + 1:
+        end = i - 1
+        if commas and commas[-1] == end - 1:
+            end = commas.pop()
+        if depth or start >= end:
             raise ValueError(f"empty or incomplete {token} clause")
+        if token == "requires" and commas:
+            raise ValueError("review new executable preconditions before accepting the contract proofs")
         offset = words[start].start()
         point = 1 + source.count("\n", 0, offset), offset - source.rfind("\n", 0, offset)
-        sites[point] = Clause(len(sites) + 1, owner, token, tuple(m[0] for m in words[start:i-1]))
+        sites[point] = Clause(len(sites) + 1, holder, kind, tuple(m[0] for m in words[start:end]), label)
     return sites
 
 
@@ -80,9 +125,22 @@ def check(contract: str, path: Path, source: str, units: list[dict],
     """Check each claim and the converse, including inlined helper assertions.
 
     Only assertions and invariants inside the body can be inherited through a local call.
-    Each postcondition must belong to the function whose report contains it.
+    Each postcondition must belong to the function whose report contains it. Every return
+    of a public writer or initializer proves each contract invariant after its postconditions.
+    Every function that calls a helper with preconditions proves the full list at each call.
     """
     sites = annotations(source)
+    kinds = functions(source)
+    shared = tuple(c.number for c in sites.values() if c.kind == "contract")
+    assumed = defaultdict(list)
+    for c in sites.values():
+        if c.kind == "requires":
+            assumed[c.owner].append(c.number)
+    reported = {u["name"] for u in units if u["kind"] != "bytecode"}
+    for name, kind in kinds.items():
+        if name not in reported and (shared and kind in _WRITERS
+                                     or any(t in assumed for t in calls.get(name, ()))):
+            raise ValueError(f"{path}: {name} has no report for the claims it must prove")
     required = {(c.number, k) for c in sites.values() for k in _KINDS[c.kind]}
     declared = defaultdict(list)
     for c in sites.values():
@@ -101,6 +159,8 @@ def check(contract: str, path: Path, source: str, units: list[dict],
                     reachable.add(target)
                     todo.append(target)
         ordered = []
+        returns = []
+        entered = defaultdict(list)
         assertion_balance = False
         for claim in unit["obligations"]:
             loc = claim["location"]
@@ -109,12 +169,17 @@ def check(contract: str, path: Path, source: str, units: list[dict],
             kind = claim["kind"]
             if (type(line) is not int or type(col) is not int or loc["file"] != str(path)
                     or not clause or kind not in _KINDS[clause.kind] or claim["status"] != "proved"
-                    or clause.owner not in ({name} if kind == "ensures" else reachable)
-                    or tuple(m[0] for m in tokens(claim["title"])) != clause.body):
+                    or clause.kind != "contract" and
+                    clause.owner not in ({name} if kind == "ensures" else reachable)
+                    or tuple(m[0] for m in tokens(claim["title"])) != clause.title()):
                 raise ValueError(f"{path}:{line}:{col}: {name} has an unmatched {kind} claim")
-            if clause.owner == name:
+            if clause.owner == name or clause.kind in ("contract", "requires"):
                 required.discard((clause.number, kind))
-            if kind == "ensures":
+            if kind in ("ensures", "invariant"):
+                returns.append(clause.number)
+            if kind == "precondition":
+                entered[clause.owner].append(clause.number)
+            elif kind == "ensures":
                 ordered.append(clause.number)
             elif kind == "prove" and clause.reads("balance"):
                 assertion_balance = True
@@ -122,6 +187,14 @@ def check(contract: str, path: Path, source: str, units: list[dict],
         ids = tuple(c.number for c in own)
         if ids and (not ordered or tuple(ordered) != ids * (len(ordered) // len(ids))):
             raise ValueError(f"{path}: {name} needs every postcondition in source order per group")
+        group = ids + (shared if kinds[name] in _WRITERS else ())
+        if group and (not returns or tuple(returns) != group * (len(returns) // len(group))):
+            raise ValueError(f"{path}: {name} needs every contract invariant at each return")
+        for target in set(calls[name]) & assumed.keys():
+            before, seen = tuple(assumed[target]), tuple(entered[target])
+            times = len(seen) // len(before)
+            if seen != before * times or times < calls[name].count(target):
+                raise ValueError(f"{path}: {name} needs every precondition of {target} at each call")
         if unit["kind"] == "kotoage" and ids:
             posts[f"{contract}.{name}"] = Postconditions(
                 ids, tuple(ordered), any(c.reads("balance") for c in own),

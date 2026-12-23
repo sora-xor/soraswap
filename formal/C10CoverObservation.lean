@@ -29,8 +29,8 @@ private def inputs : CodeSelection.Algebra Word where
   zero := 0
   literal := literal
   load b off := if b = 0x110200 ∧ off = 8 then 0x130030 else 0
-  read key := if key = 24460 then 0x120020 else 0
-  unpack schema ptr := if schema = 24560 ∧ ptr = 0x120020 then 0x110200 else 0
+  read key := if key = 24777 then 0x120020 else 0
+  unpack schema ptr := if schema = 24877 ∧ ptr = 0x120020 then 0x110200 else 0
   authority := 0x130010
   subject := 0
 

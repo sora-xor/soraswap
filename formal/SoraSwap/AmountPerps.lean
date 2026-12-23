@@ -43,10 +43,15 @@ def classify (root : String) (f : Frame) : Option Rule := do
       | "perps.perps_engine.claim_funding_owed","paid" => some .claim
       | "perps.perps_engine.close_position","min_int(a:payout,b:position_payout_budget(margin:margin))" =>
           some .close
-      | "perps.perps_engine.modify_position","min_int(a:realized_pnl,b:general_surplus())" =>
-          some .profit
-      | "perps.perps_engine.modify_position","released_margin" => some .released
       | _,_ => none
+    | [change,payment,move] =>
+      guard (root = "perps.perps_engine.modify_position" ∧
+        change.target = "perps.perps_engine.apply_margin_change" ∧
+        change.args = [("realized_pnl","realized_pnl"),("margin_delta","margin_delta")])
+      match ← expression payment move with
+      | "min_int(a:realized_pnl,b:general_surplus())" => some .profit
+      | "released_margin" => some .released
+      | _ => none
     | [candidate,liquidate,payment,move] =>
       let forwarded := ["position_id","market_id","mark_price_bps","index_price_bps"].map fun k => (k,k)
       guard (candidate.args = forwarded ++ [("current_slot","current_slot")] ∧ liquidate.args = forwarded)

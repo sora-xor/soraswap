@@ -15,6 +15,15 @@ def direct (name : String) (index : Nat) (collect : Bool := false) : Option Rule
       "perps.perps_engine." ++ name],0,.transfer⟩
   return (← AmountPerps.select b).2
 
+def modify (index : Nat) (collect : Bool := false) : Option Rule := do
+  let helper := if collect then "collect_collateral" else "settle_collateral"
+  let b ← AssetBinding.bind AssetBindings.all
+    ⟨["perps.perps_engine.move_asset_if_needed#0",
+      "perps.perps_engine." ++ helper ++ "#" ++ toString index,
+      "perps.perps_engine.apply_margin_change#0",
+      "perps.perps_engine.modify_position"],0,.transfer⟩
+  return (← AmountPerps.select b).2
+
 def scan (native : Bool) (index : Nat) : Option Rule := do
   let suffix := if native then "_native" else ""
   let b ← AssetBinding.bind AssetBindings.all
@@ -28,10 +37,10 @@ def scan (native : Bool) (index : Nat) : Option Rule := do
 
 theorem sites :
     direct "claim_funding_owed" 0 = some .claim ∧ direct "close_position" 0 = some .close ∧
-    direct "modify_position" 0 = some .profit ∧ direct "modify_position" 2 = some .released ∧
+    modify 0 = some .profit ∧ modify 2 = some .released ∧
     scan false 0 = some .keeper ∧ scan false 1 = some .residual ∧ scan true 0 = some .native ∧
     direct "remove_margin" 0 = none ∧ direct "withdraw_collateral_surplus" 0 = none ∧
-    direct "modify_position" 1 true = none ∧ direct "add_margin" 0 true = none ∧
+    modify 1 true = none ∧ direct "add_margin" 0 true = none ∧
     direct "fund_collateral_pool" 0 true = none ∧ direct "open_position" 0 true = none := by
   decide +kernel
 

@@ -15,12 +15,13 @@ from verify_contract_proofs import ROOT, permission_tokens as tokens
 
 CONTRACT = ROOT / "contracts/cover/policy_manager.ko"
 MODEL = ROOT / "formal/SoraSwap/CoverExecution.lean"
+CUSTODY = ROOT / "formal/SoraSwap/StaleBalance.lean"
 
 FIELDS = {
     "AssetDefinitionId": "SettlementAsset",
     "AccountId": "Owner Guardian Account OracleAuthority AutomationExecutor",
-    "quantity": "ReservedPayout PremiumCollected SettledPayouts MinPayout",
-    "int": """Initialized WithdrawalOnly DefaultRequiredObservations OracleStaleSlots TermsConfigured
+    "quantity": "ReserveBalance ReservedPayout PremiumCollected SettledPayouts MinPayout",
+    "int": """Initialized LastPaidSlot WithdrawalOnly DefaultRequiredObservations OracleStaleSlots TermsConfigured
         MinPremiumRateBps MinTermSlots MaxTermSlots MinBreachDurationSlots MinRequiredObservations
         MinRangeWidthBps ObservationJobId AutomationCadence AutomationBacklogCap AutomationBacklog
         AutomationSafeMode LifecycleCadenceSlots LifecycleMaxItems LifecycleEnabled LifecycleNextSlot
@@ -50,7 +51,7 @@ def expand(pattern: str) -> str:
             .replace("zeroQ()", "zero_quantity()").replace("zeroD()", "zero_decimal()"))
 
 
-def project(source: str) -> str:
+def operators(source: str) -> dict[str, str]:
     words = reviewed_tokens(source)
     table = declarations(words)
     if words[:3] != ["seiyaku", "PolicyManager", "{"] or words.count("const") != 1:
@@ -89,14 +90,21 @@ def project(source: str) -> str:
                                     checked.intersection(body) - {"assert_policy_exists", "cover_balance",
                                                                   "zero_decimal", "zero_quantity"}):
             raise ValueError(f"unreviewed cover operation {name}")
-    return PROJECTION.substitute(values)
+    return values
 
 
-def check(source: str, model: str):
-    lean = re.sub(r"/-.*?-/|--[^\n]*", "", model, flags=re.S)
-    if (any(x in lean for x in ('"', '/-', '-/')) or lean.count("namespace Projection") != 1 or
-            "\n" + project(source) + "\n" not in lean):
-        raise ValueError("review cover operations against CoverExecution.Projection")
+def project(source: str) -> str:
+    return PROJECTION.substitute(operators(source))
+
+
+def check(source: str, model: str, custody: str):
+    values = operators(source)
+    for text, count, template, name in ((model, 1, PROJECTION, "CoverExecution"),
+                                        (custody, 2, RECORDED, "StaleBalance.Cover")):
+        lean = re.sub(r"/-.*?-/|--[^\n]*", "", text, flags=re.S)
+        if (any(x in lean for x in ('"', '/-', '-/')) or lean.count("namespace Projection") != count or
+                "\n" + template.substitute(values) + "\n" not in lean):
+            raise ValueError(f"review cover operations against {name}.Projection")
 
 
 # Every non-view declaration is matched in full, including authorization,
@@ -215,6 +223,8 @@ fn pay_claim(int policy_id) -> quantity {
     require(read0_Status == 2, E::PolicyNotClaimable,);
     require(readQ_ClaimPayout SLOT_fresh zeroQ(), E::PolicyAlreadyClaimed,); let payout = readQ_PayoutAmount;
     require(payout SLOT_positive zeroQ(), E::InvalidPayout);
+    require(CoverReserveBalance SLOT_booked payout, E::ReserveInvariant);
+    CoverReserveBalance = CoverReserveBalance SLOT_debited payout; CoverLastPaidSlot = height();
     move_asset(source: CoverAccount, destination: CoverPolicyOwner.get(policy_id).expect(E::PolicyMissing), amount:
         payout,); close_policy(policy_id: policy_id, status: 3);
     CoverSettledPayouts = CoverSettledPayouts SLOT_settled payout; set_ClaimPayout = payout; return payout;
@@ -236,6 +246,7 @@ hajimari(AssetDefinitionId settlement_asset, AccountId cover_account, AccountId 
     CoverGuardian = guardian; CoverAccount = cover_account; CoverSettlementAsset = settlement_asset;
     CoverWithdrawalOnly = 1; CoverOracleAuthority = oracle_authority;
     CoverDefaultRequiredObservations = default_required_observations; CoverOracleStaleSlots = oracle_stale_slots;
+    CoverReserveBalance = zeroQ(); CoverLastPaidSlot = -1;
     CoverReservedPayout = zeroQ(); CoverPremiumCollected = zeroQ(); CoverSettledPayouts = zeroQ();
     CoverTermsConfigured = 0; CoverMinPremiumRateBps = 0; CoverMinTermSlots = 0; CoverMaxTermSlots = 0;
     CoverMinBreachDurationSlots = 0; CoverMinRequiredObservations = 0; CoverMinPayout = zeroQ();
@@ -305,12 +316,19 @@ kotoage fn configure_trigger_lifecycle(int cadence_slots, int max_items_per_tick
 kotoage fn fund_reserve(quantity amount) authorize(AssetOps) {
     require(amount > zeroQ(), E::InvalidPayout);
     move_asset(source: caller(), destination: CoverAccount, amount: amount);
+    CoverReserveBalance = CoverReserveBalance SLOT_credited amount;
 }
 
 kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps) {
     assert_owner(); require(amount > zeroQ(), E::InvalidPayout);
-    require(cover_balance() SLOT_cash CoverReservedPayout + amount, E::InsufficientReserve,);
+    let balance = cover_balance(); var recorded = CoverReserveBalance;
+    if CoverLastPaidSlot SLOT_unpaid height() && balance SLOT_outside recorded {
+        recorded = balance;
+    }
+    let required = CoverReservedPayout + amount;
+    require(recorded SLOT_known required && balance SLOT_cash required, E::InsufficientReserve,);
     move_asset(source: CoverAccount, destination: recipient, amount: amount);
+    CoverReserveBalance = recorded SLOT_debited amount; CoverLastPaidSlot = height();
 }
 
 kotoage fn register_policy(decimal lower_bound, decimal upper_bound, quantity payout_amount, int term_slots, int
@@ -334,10 +352,12 @@ kotoage fn register_policy(decimal lower_bound, decimal upper_bound, quantity pa
         payout_amount) * decimal::from_int(value: CoverMinPremiumRateBps), E::InvalidPremium,);
     require(CoverLivePolicyCount SLOT_live 64, E::PolicyLimit); assert_reserve_backed();
     let next_reserved = CoverReservedPayout SLOT_reserve payout_amount;
-    require(cover_balance() + premium_paid SLOT_after next_reserved, E::InsufficientReserve,);
+    let next_balance = CoverReserveBalance SLOT_credited premium_paid;
+    require(next_balance SLOT_covered next_reserved && cover_balance() + premium_paid SLOT_after next_reserved,
+        E::InsufficientReserve,);
     let policy_id = CoverNextPolicyId; CoverNextPolicyId = policy_id SLOT_policy 1;
     move_asset(source: caller(), destination: CoverAccount, amount: premium_paid);
-    CoverReservedPayout = next_reserved; CoverPremiumCollected = CoverPremiumCollected SLOT_premium premium_paid;
+    CoverReserveBalance = next_balance; CoverReservedPayout = next_reserved; CoverPremiumCollected = CoverPremiumCollected SLOT_premium premium_paid;
     track_live_policy(policy_id: policy_id); set_Owner = caller(); set_LowerBound = lower_bound;
     set_UpperBound = upper_bound; set_PayoutAmount = payout_amount; set_TermSlots = term_slots;
     set_BreachDurationSlots = breach_duration_slots; set_RequiredObservations = required_observations;
@@ -589,6 +609,34 @@ def applyCall (c : Config n) (k : Controls n) (auth : Admit n) (s : State n)
 end Projection""")
 
 
+# The recorded reserve, with every balance read fixed for the transaction.
+RECORDED = Template("""namespace Projection
+
+def adopted (seen : Nat) (slot : Int) (b : Book) : Nat :=
+  if b.paid $unpaid slot ∧ seen $outside b.recorded then seen else b.recorded
+
+def step (seen : Nat) (slot : Int) (b : Book) : Call → Option Book
+  | .gift q => some { b with held := b.held + q }
+  | .fund q => some { b with held := b.held + q, recorded := b.recorded $credited q }
+  | .buy premium payout =>
+    if b.recorded $credited premium $covered b.reserved $reserve payout ∧ seen + premium $after b.reserved $reserve payout then
+      some { b with
+        held := b.held + premium, recorded := b.recorded $credited premium, reserved := b.reserved $reserve payout }
+    else none
+  | .claim payout =>
+    if b.recorded $booked payout ∧ b.reserved $capacity payout then
+      some ⟨b.held - payout, b.recorded $debited payout, b.reserved $released payout, slot⟩
+    else none
+  | .expire payout =>
+    if b.reserved $capacity payout then some { b with reserved := b.reserved $released payout } else none
+  | .withdraw q =>
+    if adopted seen slot b $known b.reserved + q ∧ seen $cash b.reserved + q then
+      some ⟨b.held - q, adopted seen slot b $debited q, b.reserved, slot⟩
+    else none
+
+end Projection""")
+
+
 if __name__ == "__main__":
-    check(CONTRACT.read_text(), MODEL.read_text())
+    check(CONTRACT.read_text(), MODEL.read_text(), CUSTODY.read_text())
     print("Cover reserve transfers, registration, maturity, payout and expiry match the Lean projection")

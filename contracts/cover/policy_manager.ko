@@ -76,6 +76,10 @@ seiyaku PolicyManager {
     state AccountId CoverOracleAuthority;
     state int CoverDefaultRequiredObservations;
     state int CoverOracleStaleSlots;
+    // Settlement asset received through this contract and not paid out again, and the slot of
+    // its last payment.
+    state quantity CoverReserveBalance;
+    state int CoverLastPaidSlot;
     state quantity CoverReservedPayout;
     state quantity CoverPremiumCollected;
     state quantity CoverSettledPayouts;
@@ -372,6 +376,8 @@ seiyaku PolicyManager {
         ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
         ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
         ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(CoverReserveBalance + result == old(CoverReserveBalance))
+        ensures(CoverLastPaidSlot == context::block_height())
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -394,6 +400,9 @@ seiyaku PolicyManager {
         );
         let payout = CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity());
         require(payout > zero_quantity(), PolicyManagerError::InvalidPayout);
+        require(CoverReserveBalance >= payout, PolicyManagerError::ReserveInvariant);
+        CoverReserveBalance = CoverReserveBalance - payout;
+        CoverLastPaidSlot = context::block_height();
         move_asset(
             source: CoverAccount,
             destination: CoverPolicyOwner.get(policy_id).expect(PolicyManagerError::PolicyMissing),
@@ -417,6 +426,9 @@ seiyaku PolicyManager {
         );
         close_policy(policy_id: policy_id, status: 4);
     }
+
+    // The recorded reserve covers every live policy's payout.
+    invariant reserve_backed(CoverReserveBalance >= CoverReservedPayout);
 
     hajimari(
         AssetDefinitionId settlement_asset,
@@ -451,6 +463,8 @@ seiyaku PolicyManager {
         CoverOracleAuthority = oracle_authority;
         CoverDefaultRequiredObservations = default_required_observations;
         CoverOracleStaleSlots = oracle_stale_slots;
+        CoverReserveBalance = zero_quantity();
+        CoverLastPaidSlot = -1;
         CoverReservedPayout = zero_quantity();
         CoverPremiumCollected = zero_quantity();
         CoverSettledPayouts = zero_quantity();
@@ -619,6 +633,8 @@ seiyaku PolicyManager {
 
     kotoage fn fund_reserve(quantity amount) authorize(AssetOps)
         ensures(amount > 0)
+        ensures(CoverReserveBalance == old(CoverReserveBalance) + amount)
+        ensures(CoverReservedPayout == old(CoverReservedPayout))
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -633,11 +649,20 @@ seiyaku PolicyManager {
     {
         require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
         move_asset(source: context::authority(), destination: CoverAccount, amount: amount);
+        CoverReserveBalance = CoverReserveBalance + amount;
     }
 
     kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps)
         ensures(context::authority() == old(CoverOwner))
         ensures(amount > 0)
+        // Once cover has paid in this slot, only the recorded reserve can be withdrawn.
+        ensures(CoverLastPaidSlot == context::block_height())
+        ensures(
+            old(CoverLastPaidSlot) != context::block_height()
+                || CoverReserveBalance + amount == old(CoverReserveBalance)
+        )
+        ensures(CoverReservedPayout == old(CoverReservedPayout))
+        ensures(CoverReserveBalance >= CoverReservedPayout)
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -652,11 +677,22 @@ seiyaku PolicyManager {
     {
         assert_owner();
         require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
+        // The ledger balance excludes payments queued earlier in the same transaction. Funds
+        // that reached the account outside this contract are therefore counted only while
+        // nothing has been paid in this slot.
+        let balance = cover_balance();
+        var recorded = CoverReserveBalance;
+        if CoverLastPaidSlot != context::block_height() && balance > recorded {
+            recorded = balance;
+        }
+        let required = CoverReservedPayout + amount;
         require(
-            cover_balance() >= CoverReservedPayout + amount,
+            recorded >= required && balance >= required,
             PolicyManagerError::InsufficientReserve,
         );
         move_asset(source: CoverAccount, destination: recipient, amount: amount);
+        CoverReserveBalance = recorded - amount;
+        CoverLastPaidSlot = context::block_height();
     }
 
     kotoage fn register_policy(
@@ -684,6 +720,8 @@ seiyaku PolicyManager {
         )
         ensures(CoverPremiumCollected == old(CoverPremiumCollected) + premium_paid)
         ensures(CoverReservedPayout == old(CoverReservedPayout) + payout_amount)
+        ensures(CoverReserveBalance == old(CoverReserveBalance) + premium_paid)
+        ensures(CoverReserveBalance >= CoverReservedPayout)
         ensures(CoverPolicyOwner.get(result).unwrap_or(CoverAccount) == context::authority())
     {
         assert_risk_on();
@@ -737,13 +775,15 @@ seiyaku PolicyManager {
         require(CoverLivePolicyCount < 64, PolicyManagerError::PolicyLimit);
         assert_reserve_backed();
         let next_reserved = CoverReservedPayout + payout_amount;
+        let next_balance = CoverReserveBalance + premium_paid;
         require(
-            cover_balance() + premium_paid >= next_reserved,
+            next_balance >= next_reserved && cover_balance() + premium_paid >= next_reserved,
             PolicyManagerError::InsufficientReserve,
         );
         let policy_id = CoverNextPolicyId;
         CoverNextPolicyId = policy_id + 1;
         move_asset(source: context::authority(), destination: CoverAccount, amount: premium_paid);
+        CoverReserveBalance = next_balance;
         CoverReservedPayout = next_reserved;
         CoverPremiumCollected = CoverPremiumCollected + premium_paid;
         track_live_policy(policy_id: policy_id);
@@ -795,6 +835,8 @@ seiyaku PolicyManager {
         ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
         ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
         ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(CoverReserveBalance + result == old(CoverReserveBalance))
+        ensures(CoverLastPaidSlot == context::block_height())
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -834,6 +876,8 @@ seiyaku PolicyManager {
         ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
         ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
         ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(CoverReserveBalance + result == old(CoverReserveBalance))
+        ensures(CoverLastPaidSlot == context::block_height())
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -883,7 +927,9 @@ seiyaku PolicyManager {
             cursor = 1;
         }
         let first = cursor;
-        for _step in range(64) {
+        for _step in range(64)
+            invariant(CoverReserveBalance >= CoverReservedPayout)
+        {
             if processed < budget {
                 if cursor > CoverLivePolicyCount {
                     cursor = 1;

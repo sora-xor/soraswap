@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-import subprocess
 
+import bounded_run
 import check_asset_access as access
 from verify_contract_proofs import ROOT, Snapshot
 
@@ -328,10 +328,11 @@ def replay(authority: str, owners: tuple[str, ...], frames: Path, iroha: Path,
         def compile_unit(name: str, source: str) -> None:
             path = output / f"{name}.lean"
             path.write_text(source)
-            subprocess.run(
+            # Bound a search that starts from a stale address. See check_signed_native.
+            bounded_run.run(
                 ["lake", "env", "lean", "-s262144", "-DwarningAsError=true",
                  f"--root={output}", "-o", str(output / f"{name}.olean"), str(path)],
-                cwd=ROOT / "formal", env=dict(env, LEAN_NUM_THREADS="1"), check=True,
+                cwd=ROOT / "formal", env=dict(env, LEAN_NUM_THREADS="1"),
             )
 
         # The aggregate certificate includes every image, including any without

@@ -611,6 +611,78 @@ module OptionsFactoryWriterCollateralRegressions {
         assert_custody();
     }
 
+    // A ledger balance read excludes payments queued earlier in the same
+    // transaction, so a second withdrawal would read the first one's funds
+    // again. This host settles every call on its own; sending the amount back
+    // makes the second call read the same balance as the first.
+    #[test(fixture = "options_market")]
+    fn owner_cannot_take_one_surplus_twice_in_a_slot() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        let owner = test::actor_account("owner");
+        let factory = test::actor_account("factory");
+        ledger::asset::transfer(
+            source: owner,
+            destination: factory,
+            asset_definition: settlement(),
+            amount: 7,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: owner, amount: 7 },
+        );
+        ledger::asset::transfer(
+            source: owner,
+            destination: factory,
+            asset_definition: settlement(),
+            amount: 7,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: owner, amount: 1 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        test::set_block_height(height: context::block_height() + 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: owner, amount: 7 },
+        );
+        assert_custody();
+    }
+
+    // A writer's withdrawal lowers what custody owes at once, but not the
+    // balance a later call of the same transaction reads.
+    #[test(fixture = "options_market")]
+    fn writer_withdrawal_does_not_create_a_surplus_in_its_slot() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        writer_takes(1, 400);
+        ledger::asset::transfer(
+            source: test::actor_account("owner"),
+            destination: test::actor_account("factory"),
+            asset_definition: settlement(),
+            amount: 400,
+        );
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 1 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        test::set_block_height(height: context::block_height() + 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_surplus",
+            arguments: { recipient: test::actor_account("owner"), amount: 400 },
+        );
+        assert_custody();
+    }
+
     // ---- Common rule: no transfer between the custody account and itself ----
 
     #[test(fixture = "options_market")]

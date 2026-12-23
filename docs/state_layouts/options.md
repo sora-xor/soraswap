@@ -13,6 +13,7 @@ Factory singleton state:
 - `OptFactoryWriterFreeCollateral`
 - `OptFactoryPremiumAccrued`
 - `OptFactorySettledPayouts`
+- `OptFactoryLastPaidSlot`
 - `OptFactoryAutomationExecutor`
 - `OptFactoryAutomationJobId`
 - `OptFactoryAutomationCadence`
@@ -75,7 +76,7 @@ Factory position maps:
 
 The sole options contract uses the `OptFactory` prefix for all singleton, series, guard, and position state in the shared Kotodama dataspace.
 
-The factory is the canonical first-release position and collateral ledger. `OptFactoryReservedCollateral` is the sum of collateral on active positions. `OptFactorySeriesFreeCollateral` is each series' writer balance: funded collateral that no position reserves, premiums, and collateral that settlements released. `OptFactoryWriterFreeCollateral` is the sum of those balances over all series. The live `OptFactoryAccount` settlement-asset balance equals `OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral`; the factory takes no fee, and only assets sent to the custody account directly can exceed that sum. A purchase moves the position's collateral from the series' free balance to the reserve and adds the premium to the free balance. Closing a position caps payout at its locked collateral, zeroes that position's lock, removes the full lock from the aggregate reserve, and adds the lock less the payout to the series' free balance. `OptFactoryPremiumAccrued` and `OptFactorySettledPayouts` are cumulative audit counters.
+The factory is the canonical first-release position and collateral ledger. `OptFactoryReservedCollateral` is the sum of collateral on active positions. `OptFactorySeriesFreeCollateral` is each series' writer balance: funded collateral that no position reserves, premiums, and collateral that settlements released. `OptFactoryWriterFreeCollateral` is the sum of those balances over all series. The live `OptFactoryAccount` settlement-asset balance equals `OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral`; the factory takes no fee, and only assets sent to the custody account directly can exceed that sum. A purchase moves the position's collateral from the series' free balance to the reserve and adds the premium to the free balance. Closing a position caps payout at its locked collateral, zeroes that position's lock, removes the full lock from the aggregate reserve, and adds the lock less the payout to the series' free balance. `OptFactoryPremiumAccrued` and `OptFactorySettledPayouts` are cumulative audit counters. `OptFactoryLastPaidSlot` is the slot of the last payment out of the custody account, `-1` before the first. `withdraw_surplus` refuses to run in that slot, because until the transaction ends the live balance still includes what was paid in it.
 
 `OptFactorySeriesWriter` holds the writer of a series' current round. It is set by the first funding and removed when the series has no open notional and no free balance, when the series is synced again, and when it is closed. A series with open notional or a free balance always has a writer.
 

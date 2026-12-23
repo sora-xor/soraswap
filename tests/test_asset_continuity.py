@@ -263,7 +263,7 @@ class AssetContinuity(unittest.TestCase):
             ("C10FeeHistory", "next.supply asset = l.supply asset", "True"),
             ("C10FeeHistory", "1_000_000 + 63", "1_000_000 + 64"),
             ("C10FeeHistory", "after = total stock ↔ (run s acts).fee = 0", "True"),
-            ("C10FeeHistory", "CodePoolInverse.dispatch x.file 2908", "CodePoolInverse.dispatch x.file 0"),
+            ("C10FeeHistory", "CodePoolInverse.dispatch x.file 2991", "CodePoolInverse.dispatch x.file 0"),
         ])
 
     def test_profile_guards(self):
@@ -3635,12 +3635,15 @@ class AssetContinuity(unittest.TestCase):
 
     def test_code_c10_reserve_trace(self):
         self.mutations([
-            ("CodeC10ReserveTrace", "j.steps = 107", "True"),
+            ("CodeC10ReserveTrace", "j.steps = 127", "True"),
             ("CodeC10ReserveTrace", "arg xs (i+1) 11 = result xs i", "True"),
             ("CodeC10ReserveTrace", "field xs (i+1) 8 = some value", "True"),
             ("CodeC10ReserveTrace", "scheduleOf xs = schedule", "True"),
             ("CodeC10ReserveTrace", "arg xs 14 12 = result xs 11", "True"),
             ("CodeC10ReserveTrace", "(56,0x50)", "True"),
+            ("CodeC10ReserveTrace", "arg xs 17 11 = arg xs 0 10", "True"),
+            ("CodeC10ReserveTrace", "input xs 18 11 = some (result xs 17)", "True"),
+            ("CodeC10ReserveTrace", "publication xs ∧ accounting xs j.image.file", "publication xs"),
         ])
 
     def test_code_c10_reserve_packet(self):
@@ -10009,7 +10012,7 @@ class AssetContinuity(unittest.TestCase):
             ("AssetAlignment", "AssetOperands.check ρ t b op", "true"),
             ("ApprovalSites", "b.root = a.ticket.signature.root", "True"),
             ("ApprovalSites", "AssetInstruction.Account.get ρ actor vs .authority = some index", "True"),
-            ("AssetOperandCoverage", "55,33,3", "55,32,4"),
+            ("AssetOperandCoverage", "52,33,6", "52,32,7"),
             ("AssetOperandCoverage", "actors.countP (·.2 == .alias)", "actors.length"),
             ("AssetAlignmentExamples", "reviewFund 2 = false", "True"),
             ("AssetAlignmentExamples", "deposit 0 2 = false", "True"),
@@ -12973,7 +12976,10 @@ class AssetContinuity(unittest.TestCase):
 
     def test_cover(self):
         self.mutations([
-            ("contract", "cover_balance() >= CoverReservedPayout + amount", "cover_balance() >= amount"),
+            ("contract", "let required = CoverReservedPayout + amount", "let required = amount"),
+            ("contract", "CoverLastPaidSlot != context::block_height() && balance", "balance"),
+            ("contract", "CoverReserveBalance = recorded - amount;", ""),
+            ("stale_balance", "b.paid ≠ slot ∧ seen > b.recorded", "seen > b.recorded"),
             ("contract", "quantity premium_paid", "quantity premium"),
             ("signatures", '"breach_duration_slots", .integer', '"breach_duration_slots", .quantity'),
             ("CoverPosted", "some (.ofNat q)", "some q"),

@@ -559,7 +559,8 @@ seiyaku PerpsEngine {
 
     // The general surplus less every receipt still owed: the most the owner may withdraw.
     fn owner_withdrawable_surplus() -> int {
-        return max_int(a: general_surplus() - PerpsFundingOwedTotal, b: 0);
+        let general = general_surplus();
+        return min_int(a: general, b: max_int(a: general - PerpsFundingOwedTotal, b: 0));
     }
 
     fn position_payout_budget(int margin) -> int {
@@ -579,12 +580,17 @@ seiyaku PerpsEngine {
 
     // Collateral value of a size at a mark price, rounded up. Both margin requirements are
     // fractions of it, rounded up again, so they follow the price the way PnL does.
-    fn position_notional(int size, int mark_price_bps) -> int {
+    fn position_notional(int size, int mark_price_bps) -> int
+        ensures(result * 10_000 >= (size < 0 ? 0 - size : size) * mark_price_bps)
+    {
         require(mark_price_bps > 0, PerpsEngineError::InvalidMarkPrice);
         return (abs_int(size) * mark_price_bps + 10_000 - 1) / 10_000;
     }
 
-    fn required_initial_margin(int size, int mark_price_bps, int leverage_bps) -> int {
+    fn required_initial_margin(int size, int mark_price_bps, int leverage_bps) -> int
+        ensures(result * leverage_bps >= (size < 0 ? 0 - size : size) * mark_price_bps)
+        ensures(leverage_bps > 0)
+    {
         require(leverage_bps > 0, PerpsEngineError::InvalidLeverage);
         let notional = position_notional(size: size, mark_price_bps: mark_price_bps);
         return (notional * 10_000 + leverage_bps - 1) / leverage_bps;
@@ -594,8 +600,25 @@ seiyaku PerpsEngine {
         int size,
         int mark_price_bps,
         int maintenance_margin_bps,
-    ) -> int {
+    ) -> int
+        ensures(
+            implies(
+                maintenance_margin_bps >= 0,
+                result * 10_000 * 10_000
+                    >= (size < 0 ? 0 - size : size) * mark_price_bps * maintenance_margin_bps,
+            ),
+        )
+    {
         let notional = position_notional(size: size, mark_price_bps: mark_price_bps);
+        prove(notional * 10_000 - (size < 0 ? 0 - size : size) * mark_price_bps >= 0);
+        prove(
+            implies(
+                maintenance_margin_bps >= 0,
+                (notional * 10_000 - (size < 0 ? 0 - size : size) * mark_price_bps)
+                        * maintenance_margin_bps
+                    >= 0,
+            ),
+        );
         return (notional * maintenance_margin_bps + 10_000 - 1) / 10_000;
     }
 
@@ -612,7 +635,10 @@ seiyaku PerpsEngine {
         return 0 - ((10_000 - 1 - scaled) / 10_000);
     }
 
-    fn unrealized_pnl(int size, int entry_price_bps, int mark_price_bps) -> int {
+    fn unrealized_pnl(int size, int entry_price_bps, int mark_price_bps) -> int
+        ensures(result * 10_000 <= size * (mark_price_bps - entry_price_bps))
+        ensures(size * (mark_price_bps - entry_price_bps) < (result + 1) * 10_000)
+    {
         require(entry_price_bps > 0, PerpsEngineError::InvalidEntryPrice);
         require(mark_price_bps > 0, PerpsEngineError::InvalidMarkPrice);
         return trader_gain(scaled: size * (mark_price_bps - entry_price_bps));
@@ -674,13 +700,17 @@ seiyaku PerpsEngine {
     // size times the fall of the funding index since its last settlement, plus the receipt it
     // is still owed.
     fn pending_funding(int position_id) -> int {
-        let market_id = PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0);
+        return pending_funding_for(
+            position_id: position_id,
+            market_id: PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+        );
+    }
+
+    fn pending_funding_for(int position_id, int market_id, int size) -> int {
         let settled_index = PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0);
         let market_index = PerpsMarketFundingIndex.get(key: market_id).unwrap_or(default: 0);
-        return trader_gain(
-            scaled: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
-                * (settled_index - market_index),
-        )
+        return trader_gain(scaled: size * (settled_index - market_index))
             + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0);
     }
 
@@ -728,6 +758,55 @@ seiyaku PerpsEngine {
         ensures(
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        // The reserve moves with the margin, and the pool still backs both totals.
+        ensures(
+            PerpsReservedMargin - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(
+                    PerpsReservedMargin
+                        - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0),
+                ),
+        )
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal),
+                PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+            ),
+        )
+        // Settling never raises the position's claim (margin, receipts owed and funding up to
+        // its settled index) and drops less than one unit of it.
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                <= old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                ),
+        )
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                > old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                )
+                    - 10_000,
         )
     {
         let funding = pending_funding(position_id: position_id);
@@ -786,15 +865,110 @@ seiyaku PerpsEngine {
 
     // Margin plus PnL at the mark plus the funding not yet settled.
     fn position_equity(int position_id, int mark_price_bps) -> int {
+        return position_equity_for(
+            position_id: position_id,
+            market_id: PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+            entry_price_bps: PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0),
+            mark_price_bps: mark_price_bps,
+        );
+    }
+
+    fn position_equity_for(
+        int position_id,
+        int market_id,
+        int size,
+        int entry_price_bps,
+        int mark_price_bps,
+    ) -> int {
         return PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
             + unrealized_pnl(
-                size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
-                entry_price_bps: PerpsPositionEntryPrice
-                    .get(key: position_id)
-                    .unwrap_or(default: 0),
+                size: size,
+                entry_price_bps: entry_price_bps,
                 mark_price_bps: mark_price_bps,
             )
-            + pending_funding(position_id: position_id);
+            + pending_funding_for(position_id: position_id, market_id: market_id, size: size);
+    }
+
+    // Settles the funding of a position and returns its equity at the mark. The size and the
+    // entry price are the position's own, read by the caller; settlement changes neither.
+    fn settle_and_value(
+        int position_id,
+        int market_id,
+        int size,
+        int entry_price_bps,
+        int mark_price_bps,
+    ) -> int
+        // At most the claim held before the settlement: margin, receipts owed, funding and PnL.
+        ensures(
+            implies(
+                size == old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)),
+                result * 10_000
+                    <= old(
+                        (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                            default: 0,
+                        ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                                * 10_000
+                            + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                                * PerpsPositionFundingIndex
+                                    .get(key: position_id)
+                                    .unwrap_or(default: 0),
+                    )
+                        - size * PerpsMarketFundingIndex.get(key: market_id).unwrap_or(default: 0)
+                        + size * (mark_price_bps - entry_price_bps),
+            ),
+        )
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance))
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(PerpsCustodyAccount == old(PerpsCustodyAccount))
+        ensures(PerpsCollateralAsset == old(PerpsCollateralAsset))
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            PerpsReservedMargin - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(
+                    PerpsReservedMargin
+                        - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0),
+                ),
+        )
+    {
+        settle_position_funding(position_id: position_id);
+        return position_equity_for(
+            position_id: position_id,
+            market_id: market_id,
+            size: size,
+            entry_price_bps: entry_price_bps,
+            mark_price_bps: mark_price_bps,
+        );
     }
 
     // Puts a market's pending terms into force once their activation slot is reached. Every
@@ -1057,6 +1231,8 @@ seiyaku PerpsEngine {
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
         )
+        ensures(PerpsReservedMargin == old(PerpsReservedMargin))
+        ensures(PerpsFundingBalanceTotal == old(PerpsFundingBalanceTotal))
     {
         let count = PerpsMarketActivePositionCount.get(key: market_id).unwrap_or(default: 0);
         if count <= 0 {
@@ -1121,6 +1297,75 @@ seiyaku PerpsEngine {
         );
     }
 
+    // Ends a position after the payouts of a liquidation. The steps are those of `close_position`.
+    // The margin leaves the reserve, what the pool keeps of it pays the funding the position
+    // still owed, and the part of a funding receipt the payout did not cover stays owed.
+    // `paid` went to the owner and the keeper.
+    fn finish_liquidation(
+        int position_id,
+        int market_id,
+        int size,
+        int margin,
+        int paid,
+        int unpaid,
+        int mark_price_bps,
+        int index_price_bps,
+    )
+        // Nothing was paid beyond the margin and the general surplus.
+        requires(
+            PerpsCollateralPoolBalance + paid >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+        )
+        requires(
+            PerpsCollateralPoolBalance + margin >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+        )
+        // A payout is cut short only when both are used up.
+        requires(
+            unpaid <= 0
+                || margin > PerpsReservedMargin
+                || PerpsFundingBalanceTotal < 0
+                || PerpsCollateralPoolBalance + margin
+                    <= PerpsReservedMargin + PerpsFundingBalanceTotal,
+        )
+        ensures(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal)
+        ensures(PerpsReservedMargin == old(PerpsReservedMargin) - margin)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance))
+        ensures(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
+        ensures(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0) == 0)
+        ensures(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == 0)
+        ensures(PerpsCustodyAccount == old(PerpsCustodyAccount))
+        ensures(PerpsCollateralAsset == old(PerpsCollateralAsset))
+    {
+        release_margin_reserve(amount: margin);
+        credit_unsettled_funding(
+            position_id: position_id,
+            market_id: market_id,
+            kept_margin: margin - paid,
+        );
+        prove(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal);
+        keep_unpaid_funding_owed(
+            position_id: position_id,
+            market_id: market_id,
+            unpaid_payout: unpaid,
+        );
+        PerpsPositionRealizedPnl[position_id] = PerpsPositionRealizedPnl
+                .get(key: position_id)
+                .unwrap_or(default: 0)
+            + paid
+            - margin;
+        PerpsMarketOpenInterest[market_id] = max_int(
+            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0) - abs_int(size),
+            b: 0,
+        );
+        release_idle_funding_balance(market_id: market_id);
+        PerpsPositionSize[position_id] = 0;
+        PerpsPositionMargin[position_id] = 0;
+        PerpsPositionMarkPrice[position_id] = mark_price_bps;
+        PerpsPositionIndexPrice[position_id] = index_price_bps;
+        PerpsPositionStatus[position_id] = 4;
+        PerpsPositionQueuedSlot[position_id] = 0;
+        remove_active_position(market_id: market_id, position_id: position_id);
+    }
+
     fn liquidate_position(int position_id, int market_id, int mark_price_bps, int index_price_bps)
         ensures(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
         ensures(
@@ -1146,6 +1391,12 @@ seiyaku PerpsEngine {
                         old(PerpsCollateralPoolBalance)))
         )
         ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+        ensures(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal)
+        ensures(
+            PerpsReservedMargin
+                == old(PerpsReservedMargin)
+                    - old(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)),
+        )
     {
         settle_position_funding(position_id: position_id);
         let margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
@@ -1164,42 +1415,22 @@ seiyaku PerpsEngine {
             recipient: PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner),
             amount: min_int(a: owner_residual_request, b: payout_budget - settled_keeper_reward),
         );
-        release_margin_reserve(amount: margin);
-        credit_unsettled_funding(
+        finish_liquidation(
             position_id: position_id,
             market_id: market_id,
-            kept_margin: margin - settled_keeper_reward - settled_owner_residual,
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+            margin: margin,
+            paid: settled_keeper_reward + settled_owner_residual,
+            unpaid: owner_residual_request - settled_owner_residual,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
         );
-        keep_unpaid_funding_owed(
-            position_id: position_id,
-            market_id: market_id,
-            unpaid_payout: owner_residual_request - settled_owner_residual,
-        );
-        PerpsPositionRealizedPnl[position_id] = PerpsPositionRealizedPnl
-                .get(key: position_id)
-                .unwrap_or(default: 0)
-            + settled_keeper_reward
-            + settled_owner_residual
-            - margin;
-        PerpsMarketOpenInterest[market_id] = max_int(
-            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0)
-                - abs_int(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)),
-            b: 0,
-        );
-        release_idle_funding_balance(market_id: market_id);
         PerpsMarketQueuedLiquidations[market_id] = max_int(
             a: PerpsMarketQueuedLiquidations.get(key: market_id).unwrap_or(default: 0) - 1,
             b: 0,
         );
-        PerpsPositionSize[position_id] = 0;
-        PerpsPositionMargin[position_id] = 0;
-        PerpsPositionMarkPrice[position_id] = mark_price_bps;
-        PerpsPositionIndexPrice[position_id] = index_price_bps;
-        PerpsPositionStatus[position_id] = 4;
-        PerpsPositionQueuedSlot[position_id] = 0;
         PerpsPositionLastKeeperReward[position_id] = settled_keeper_reward;
         PerpsPositionLastOwnerResidual[position_id] = settled_owner_residual;
-        remove_active_position(market_id: market_id, position_id: position_id);
     }
 
     fn liquidate_position_native(
@@ -1234,6 +1465,12 @@ seiyaku PerpsEngine {
                 - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
         )
         ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+        ensures(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal)
+        ensures(
+            PerpsReservedMargin
+                == old(PerpsReservedMargin)
+                    - old(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)),
+        )
     {
         settle_position_funding(position_id: position_id);
         let margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
@@ -1243,41 +1480,22 @@ seiyaku PerpsEngine {
             recipient: PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner),
             amount: min_int(a: owner_residual_request, b: position_payout_budget(margin: margin)),
         );
-        release_margin_reserve(amount: margin);
-        credit_unsettled_funding(
+        finish_liquidation(
             position_id: position_id,
             market_id: market_id,
-            kept_margin: margin - settled_owner_residual,
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+            margin: margin,
+            paid: settled_owner_residual,
+            unpaid: owner_residual_request - settled_owner_residual,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
         );
-        keep_unpaid_funding_owed(
-            position_id: position_id,
-            market_id: market_id,
-            unpaid_payout: owner_residual_request - settled_owner_residual,
-        );
-        PerpsPositionRealizedPnl[position_id] = PerpsPositionRealizedPnl
-                .get(key: position_id)
-                .unwrap_or(default: 0)
-            + settled_owner_residual
-            - margin;
-        PerpsMarketOpenInterest[market_id] = max_int(
-            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0)
-                - abs_int(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)),
-            b: 0,
-        );
-        release_idle_funding_balance(market_id: market_id);
         PerpsMarketQueuedLiquidations[market_id] = max_int(
             a: PerpsMarketQueuedLiquidations.get(key: market_id).unwrap_or(default: 0) - 1,
             b: 0,
         );
-        PerpsPositionSize[position_id] = 0;
-        PerpsPositionMargin[position_id] = 0;
-        PerpsPositionMarkPrice[position_id] = mark_price_bps;
-        PerpsPositionIndexPrice[position_id] = index_price_bps;
-        PerpsPositionStatus[position_id] = 4;
-        PerpsPositionQueuedSlot[position_id] = 0;
         PerpsPositionLastKeeperReward[position_id] = 0;
         PerpsPositionLastOwnerResidual[position_id] = settled_owner_residual;
-        remove_active_position(market_id: market_id, position_id: position_id);
     }
 
     fn process_liquidation_candidate(
@@ -1317,6 +1535,12 @@ seiyaku PerpsEngine {
                 - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
         )
         ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal),
+                PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+            ),
+        )
     {
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
         if status != 1 && status != 3 {
@@ -1403,6 +1627,12 @@ seiyaku PerpsEngine {
                 - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
         )
         ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal),
+                PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+            ),
+        )
     {
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
         if status != 1 && status != 3 {
@@ -1455,6 +1685,11 @@ seiyaku PerpsEngine {
     view fn main() authorize(anyone) -> int {
         return PerpsInitialized;
     }
+
+    // The pool covers every reserved margin and every market's funding balance.
+    invariant collateral_backed(
+        PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal,
+    );
 
     hajimari(
         AssetDefinitionId collateral_asset,
@@ -2244,6 +2479,49 @@ seiyaku PerpsEngine {
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
         )
+        // The position's claim rises by the amount, to within one unit of rounding.
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                <= old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                )
+                    + amount * 10_000,
+        )
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                > old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                )
+                    + amount * 10_000
+                    - 10_000,
+        )
+        ensures(
+            PerpsReservedMargin - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(
+                    PerpsReservedMargin
+                        - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0),
+                ),
+        )
     {
         assert_initialized();
         assert_position_owner_manageable(position_id);
@@ -2297,6 +2575,101 @@ seiyaku PerpsEngine {
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
         )
+        // What stays meets the initial margin at the leverage cap and the maintenance margin.
+        ensures(
+            result
+                    * PerpsMarketMaxLeverageBps
+                        .get(
+                            key: old(
+                                PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+                            ),
+                        )
+                        .unwrap_or(default: 0)
+                >= (PerpsPositionSize.get(key: position_id).unwrap_or(
+                    default: 0,
+                ) < 0 ? 0 - PerpsPositionSize.get(key: position_id).unwrap_or(
+                    default: 0,
+                ) : PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                    * PerpsPositionMarkPrice.get(key: position_id).unwrap_or(default: 0),
+        )
+        ensures(
+            implies(
+                PerpsMarketMaintenanceMarginBps
+                        .get(
+                            key: old(
+                                PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+                            ),
+                        )
+                        .unwrap_or(default: 0)
+                    >= 0,
+                ((result + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0)) * 10_000 + PerpsPositionSize.get(
+                    key: position_id,
+                ).unwrap_or(
+                    default: 0,
+                ) * (PerpsPositionMarkPrice.get(key: position_id).unwrap_or(
+                    default: 0,
+                ) - PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0)))
+                        * 10_000
+                    >= (PerpsPositionSize.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) < 0 ? 0 - PerpsPositionSize.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) : PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionMarkPrice.get(key: position_id).unwrap_or(default: 0)
+                        * PerpsMarketMaintenanceMarginBps
+                            .get(
+                                key: old(
+                                    PerpsPositionMarketId
+                                        .get(key: position_id)
+                                        .unwrap_or(default: 0),
+                                ),
+                            )
+                            .unwrap_or(default: 0),
+            ),
+        )
+        // The position's claim falls by the amount, to within one unit of rounding.
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                <= old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                )
+                    - amount * 10_000,
+        )
+        ensures(
+            (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                default: 0,
+            ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                        * 10_000
+                    + old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                        * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0)
+                > old(
+                    (PerpsPositionMargin.get(key: position_id).unwrap_or(
+                        default: 0,
+                    ) + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+                            * 10_000
+                        + PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                            * PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0),
+                )
+                    - amount * 10_000
+                    - 10_000,
+        )
+        ensures(
+            PerpsReservedMargin - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(
+                    PerpsReservedMargin
+                        - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0),
+                ),
+        )
     {
         assert_initialized();
         assert_risk_on();
@@ -2319,16 +2692,27 @@ seiyaku PerpsEngine {
         let next_margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) - amount;
         require(next_margin >= 0, PerpsEngineError::InsufficientMargin);
         // The same requirement as a withdrawal through `modify_position`, at the leverage cap.
-        require(
-            next_margin
-                >= required_initial_margin(
-                    size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
-                    mark_price_bps: mark_price_bps,
-                    leverage_bps: PerpsMarketMaxLeverageBps
-                        .get(key: market_id)
-                        .unwrap_or(default: 0),
-                ),
-            PerpsEngineError::InitialMargin,
+        let required = required_initial_margin(
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+            mark_price_bps: mark_price_bps,
+            leverage_bps: PerpsMarketMaxLeverageBps
+                .get(key: market_id)
+                .unwrap_or(default: 0),
+        );
+        require(next_margin >= required, PerpsEngineError::InitialMargin);
+        prove(
+            (next_margin - required)
+                    * PerpsMarketMaxLeverageBps.get(key: market_id).unwrap_or(default: 0)
+                >= 0,
+        );
+        prove(
+            next_margin * PerpsMarketMaxLeverageBps.get(key: market_id).unwrap_or(default: 0)
+                >= (PerpsPositionSize.get(key: position_id).unwrap_or(
+                    default: 0,
+                ) < 0 ? 0 - PerpsPositionSize.get(key: position_id).unwrap_or(
+                    default: 0,
+                ) : PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+                    * mark_price_bps,
         );
         // Settlement has already moved the paid portion into margin.
         let next_equity = next_margin
@@ -2461,6 +2845,12 @@ seiyaku PerpsEngine {
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
         )
+        ensures(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal)
+        ensures(
+            PerpsReservedMargin
+                == old(PerpsReservedMargin)
+                    - old(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)),
+        )
     {
         assert_initialized();
         assert_position_owner_manageable(position_id);
@@ -2474,25 +2864,27 @@ seiyaku PerpsEngine {
             mark_price_bps: mark_price_bps,
             index_price_bps: index_price_bps,
         );
-        settle_position_funding(position_id: position_id);
-        let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
-        let payout = max_int(
-            a: position_equity(position_id: position_id, mark_price_bps: mark_price_bps),
-            b: 0,
+        // Settlement and the close change neither term, so one reading serves the whole call.
+        let size = PerpsPositionSize.get(key: position_id).unwrap_or(default: 0);
+        let entry_price_bps = PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0);
+        let equity = settle_and_value(
+            position_id: position_id,
+            market_id: market_id,
+            size: size,
+            entry_price_bps: entry_price_bps,
+            mark_price_bps: mark_price_bps,
         );
+        let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
+        let payout = max_int(a: equity, b: 0);
         if status == 3 {
             let maintenance = required_maintenance_margin(
-                size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+                size: size,
                 mark_price_bps: mark_price_bps,
                 maintenance_margin_bps: PerpsMarketMaintenanceMarginBps
                     .get(key: market_id)
                     .unwrap_or(default: 0),
             );
-            require(
-                position_equity(position_id: position_id, mark_price_bps: mark_price_bps)
-                    >= maintenance,
-                PerpsEngineError::PositionQueued,
-            );
+            require(equity >= maintenance, PerpsEngineError::PositionQueued);
             PerpsMarketQueuedLiquidations[market_id] = max_int(
                 a: PerpsMarketQueuedLiquidations.get(key: market_id).unwrap_or(default: 0) - 1,
                 b: 0,
@@ -2504,12 +2896,17 @@ seiyaku PerpsEngine {
             recipient: context::authority(),
             amount: min_int(a: payout, b: position_payout_budget(margin: margin)),
         );
+        // Never more than the value `settle_and_value` bounds.
+        prove(settled_payout <= (equity > 0 ? equity : 0));
+        // The same steps as `finish_liquidation`. A call here takes the bytecode comparison past
+        // its case limit.
         release_margin_reserve(amount: margin);
         credit_unsettled_funding(
             position_id: position_id,
             market_id: market_id,
             kept_margin: margin - settled_payout,
         );
+        prove(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal);
         keep_unpaid_funding_owed(
             position_id: position_id,
             market_id: market_id,
@@ -2518,13 +2915,13 @@ seiyaku PerpsEngine {
         PerpsPositionRealizedPnl[position_id] = PerpsPositionRealizedPnl
                 .get(key: position_id)
                 .unwrap_or(default: 0)
-            + (settled_payout - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0));
+            + (settled_payout - margin);
         PerpsMarketOpenInterest[market_id] = max_int(
-            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0)
-                - abs_int(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)),
+            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0) - abs_int(size),
             b: 0,
         );
         release_idle_funding_balance(market_id: market_id);
+        prove(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal);
         PerpsPositionSize[position_id] = 0;
         PerpsPositionMargin[position_id] = 0;
         PerpsPositionMarkPrice[position_id] = mark_price_bps;
@@ -2698,6 +3095,103 @@ seiyaku PerpsEngine {
         PerpsAutomationSafeMode = safe_mode;
     }
 
+    // The payments of `modify_position`: a realized profit out of the general surplus, a
+    // realized loss out of the reserve, and the change of the margin. Returns the profit or
+    // loss that was settled.
+    fn apply_margin_change(int realized_pnl, int margin_delta) -> int
+        ensures(
+            PerpsReservedMargin
+                == old(PerpsReservedMargin) + (realized_pnl < 0 ? realized_pnl : 0) + margin_delta,
+        )
+        ensures(realized_pnl > 0 ? result <= realized_pnl : result == realized_pnl)
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal),
+                PerpsCollateralPoolBalance >= PerpsReservedMargin + PerpsFundingBalanceTotal
+            )
+        )
+        ensures(
+            PerpsCollateralPoolBalance
+                == old(PerpsCollateralPoolBalance) + margin_delta - (realized_pnl > 0 ? result : 0),
+        )
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(
+                    value: ledger::asset::balance(
+                        account: context::authority(),
+                        asset_definition: PerpsCollateralAsset,
+                    ),
+                )
+                    == old(
+                        decimal::from_quantity(
+                            value: ledger::asset::balance(
+                                account: context::authority(),
+                                asset_definition: PerpsCollateralAsset,
+                            ),
+                        ),
+                    )
+                        - decimal::from_int(
+                            value: PerpsCollateralPoolBalance - old(PerpsCollateralPoolBalance),
+                        ),
+            ),
+        )
+        ensures(
+            implies(
+                old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(
+                    value: ledger::asset::balance(
+                        account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset,
+                    ),
+                )
+                    == old(
+                        decimal::from_quantity(
+                            value: ledger::asset::balance(
+                                account: PerpsCustodyAccount,
+                                asset_definition: PerpsCollateralAsset,
+                            ),
+                        ),
+                    )
+                        + decimal::from_int(
+                            value: PerpsCollateralPoolBalance - old(PerpsCollateralPoolBalance),
+                        ),
+            ),
+        )
+        ensures(PerpsCustodyAccount == old(PerpsCustodyAccount))
+        ensures(PerpsCollateralAsset == old(PerpsCollateralAsset))
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        var settled_pnl = realized_pnl;
+        if realized_pnl > 0 {
+            settled_pnl = settle_collateral(
+                recipient: context::authority(),
+                amount: min_int(a: realized_pnl, b: general_surplus()),
+            );
+        }
+        if realized_pnl < 0 {
+            release_margin_reserve(amount: 0 - realized_pnl);
+        }
+        if margin_delta > 0 {
+            collect_collateral(payer: context::authority(), amount: margin_delta);
+            reserve_margin(amount: margin_delta);
+        }
+        if margin_delta < 0 {
+            let released_margin = 0 - margin_delta;
+            let settled = settle_collateral(
+                recipient: context::authority(),
+                amount: released_margin,
+            );
+            require(settled == released_margin, PerpsEngineError::CollateralPoolSettle);
+            release_margin_reserve(amount: released_margin);
+        }
+        return settled_pnl;
+    }
+
     // Changes the size and margin of an open position at the current mark price. The size keeps
     // its sign and stays non-zero: `close_position` is the only way to close. Funding is
     // settled first, on the old size.
@@ -2743,6 +3237,13 @@ seiyaku PerpsEngine {
                         ledger::asset::balance(account: PerpsCustodyAccount, asset_definition:
                         PerpsCollateralAsset))) + decimal::from_int(value: PerpsCollateralPoolBalance -
                         old(PerpsCollateralPoolBalance)))
+        )
+        ensures(
+            PerpsReservedMargin - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(
+                    PerpsReservedMargin
+                        - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0),
+                ),
         )
     {
         assert_initialized();
@@ -2837,28 +3338,10 @@ seiyaku PerpsEngine {
                 .unwrap_or(default: 0),
         );
         require(next_equity >= maintenance, PerpsEngineError::MaintenanceMargin);
-        if realized_pnl > 0 {
-            realized_pnl = settle_collateral(
-                recipient: context::authority(),
-                amount: min_int(a: realized_pnl, b: general_surplus()),
-            );
-        }
-        if realized_pnl < 0 {
-            release_margin_reserve(amount: 0 - realized_pnl);
-        }
-        if margin_delta > 0 {
-            collect_collateral(payer: context::authority(), amount: margin_delta);
-            reserve_margin(amount: margin_delta);
-        }
-        if margin_delta < 0 {
-            let released_margin = 0 - margin_delta;
-            let settled = settle_collateral(
-                recipient: context::authority(),
-                amount: released_margin,
-            );
-            require(settled == released_margin, PerpsEngineError::CollateralPoolSettle);
-            release_margin_reserve(amount: released_margin);
-        }
+        realized_pnl = apply_margin_change(
+            realized_pnl: realized_pnl,
+            margin_delta: margin_delta,
+        );
         PerpsPositionSize[position_id] = next_size;
         PerpsPositionMargin[position_id] = next_margin;
         PerpsPositionEntryPrice[position_id] = entry_price_bps;

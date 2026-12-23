@@ -23,19 +23,22 @@ variable {n : Nat} {actor : Fin n} {c : Manager n} {s v : State n}
 def label (name : String) (tail : List String) : Site :=
   ⟨"perps.perps_engine.move_asset_if_needed#0" :: ("perps.perps_engine." ++ name) :: tail,0,.transfer⟩
 
+/-- `modify_position` pays through one call of this helper. -/
+def change := ["perps.perps_engine.apply_margin_change#0",Route.modify.name]
+
 def edit (delta : Int) (width : Nat) : Option (List Site) :=
-  let profit := label "settle_collateral#0" [Route.modify.name]
-  let margin := if delta > 0 then [label "collect_collateral#1" [Route.modify.name]]
-    else if delta < 0 then [label "settle_collateral#2" [Route.modify.name]] else []
+  let profit := label "settle_collateral#0" change
+  let margin := if delta > 0 then [label "collect_collateral#1" change]
+    else if delta < 0 then [label "settle_collateral#2" change] else []
   if width = margin.length then some margin
   else if width = margin.length + 1 then some (profit :: margin) else none
 
 def portion (q : Nat) (site : Site) := if 0 < q then [site] else []
 
 def modification (adj : Adjustment) :=
-  portion adj.profit (label "settle_collateral#0" [Route.modify.name]) ++
-  portion adj.deposit (label "collect_collateral#1" [Route.modify.name]) ++
-  portion adj.withdrawal (label "settle_collateral#2" [Route.modify.name])
+  portion adj.profit (label "settle_collateral#0" change) ++
+  portion adj.deposit (label "collect_collateral#1" change) ++
+  portion adj.withdrawal (label "settle_collateral#2" change)
 
 def modifyBody := AssetRoutes.«perps.perps_engine.modify_position»
 

@@ -2857,8 +2857,8 @@ REVIEW = {
                                       "trusted addresses unchanged fixed vault_contents presence examples"),
     "CodeC10StateTrace": ("Edge visit push scan trace Reached",
                           "forget history fromStart reached exactTrace"),
-    "CodeC10ReserveTrace": ("schedule scheduleOf image literal arg result field readPair guards publication check reads Route",
-                            "route transfer"),
+    "CodeC10ReserveTrace": ("schedule scheduleOf image literal arg result field readPair guards publication input accounting check reads Route",
+                            "route transfer increased"),
     "CodeC10ReservePacket": ("Packet slot window scope load actual capture Loaded Decoded Issued",
                              "loaded raw decode issued"),
     "CodeC10ReserveStore": ("codec accountPath assetPath accountValue assetValue journal accountSlot assetSlot identities check snapshot call Bound",
@@ -6302,7 +6302,7 @@ REVIEWED = {
     "CodeEpochRefund": "3820bb39a07e947bea7428780af55bd947d7f343e3dbc4a69c9b3956bbd97882",
     "CodeEpochIsolation": "b7327607c3e2b360f1ea791e84ab96e8ed87ff8bb78881f55dac34f4838b4975",
     "CodeEpochFields": "19c7bd7012c0b120b9a7470660e126ae08c804fc883f07f8549a4c9a8600d29d",
-    "CodeC10Catalog": "6ee5378de0bca5a6aa2974723cccdba15df9c954dd5491ad6b8ded1f35640661",
+    "CodeC10Catalog": "bb4b2caba44caec2a2bb4af525cbb49b55ea0a95b9d1ec81ac3da287b678e500",
     "CodeC10Publish": "7306aaf382cba616fe3ef3eee33932a4ba408807e743f589b326b17f4316923a",
     "CodeC10Selection": "06fb25f211cff8b6566b5d07bd9b40cc8303729ffa510987b694db1520e23c12",
     "CodeC10Origin": "9d65d641a11414ce281830817fd8834fbbdbd57611cb1317a4b6551edaf8cd0e",
@@ -6554,7 +6554,7 @@ REVIEWED = {
     "CodeC10Sale": "73cbf6a7910f5437d1b35f66de7ac7e61699d0ad2027e045a4795003212b69b7",
     "CodeC10SaleOrder": "f0a7616be4ab6cb024184cef1c5beb874ea519ea44cee5fdb92c8880ed2ba0aa",
     "CodeC10SaleHelper": "b3043e38bb623cb79d069fd158265b79ce79fbd187aa56fd44dd994e23975024",
-    "CodeC10SpecialImage": "79989398568b8a78448a084882699b6cfc50c2a233838802320101c42fddbe82",
+    "CodeC10SpecialImage": "e8dbb6512a2516584998b94ed1fdc0c5a12e65ba19e126029ebbd230e72d461d",
     "CodeC10SpecialMachine": "2225df77a0165f67060a11e2b11bd8af6a0f528800b533aa97f9a0c39a6db909",
     "CodeC10SpecialExecution": "e31c056bfa62ca34323ee4422dbd20ca3332d85e637ce679dd9f06e7299c7249",
     "CodeC10SpecialEffects": "add4fa9061aaab6fe86f7fbc128be9c96ef43f74ab0b8a89724fb2334998f955",
@@ -6569,7 +6569,7 @@ REVIEWED = {
     "CodeC10MoveStatePrivacy": "acaf2532a35a808dd90c9cfbf298feb51f04a4ac91a7a45156d831fece97ea9a",
     "CodeC10MoveStatePrivacyChecks": "9c254e7ed0c248f409491569b7b28a516ec62ed765fa00576e04811c2b8f4f9f",
     "CodeC10StateTrace": "5c90adf602959e965a40962cd3f76a40c69e13e4fd0652076776e566070388df",
-    "CodeC10ReserveTrace": "0ed4c700ae9bc32a3fbcccd398ac8e2bfd8260ffe6465c2cf8cb1e8d59f50057",
+    "CodeC10ReserveTrace": "6a3044e60b2aaf5911322d77669d97bf65e8e657e8e41abd8b491842e8468a99",
     "CodeC10ReservePacket": "62a905afa6915eebe55d06d202e17d95e8442e33449a99511023bcebce6aaf7f",
     "CodeC10ReserveStore": "572895e3e7f0005b4b2b5098d4f14117a8974caa2c48f321df06384fddc1f487",
     "CodeC10ReserveFunding": "f277f3cf949d1c0e02e004e552551d37822d15c250a0986062b3e67bfebe784d",
@@ -6671,14 +6671,14 @@ REVIEWED = {
     "CodeC10Helper": "97da9b22e5f29c17eb101ad226c9f146096e8edf73cbfeb33ef184fc3fbfe52e",
     "CodeC10RouteLink": "19988b6eb7cd840a9be9c919efa79a057ea993eb713aca123a5650e1bac0bc6c",
     "CodeC10Launch": "7a1bb124d69b819f66a72cc41f3d62a6fe6133334df02e8c908a18fad70546cb",
-    "CodeC10Computed": "34660ab454a04481e1b04e6ebe52de7e1279b302c0fc78153994db815c438a51",
+    "CodeC10Computed": "782a85defc77172d336e2da912805b7f213872d30eb86fd1410e6732c06fcd76",
     "CodeC10Coverage": "f435fe0b3b3acc8d9636bdf401cefbaf86a3f5e44effc5c11ae054effd93430f",
     "CodeC10Events": "99d0a794b0b4b9fb0236bda03f2ee21eda00da2273f30d5f9ca4ee1ce2cbf6a9",
     "CodeC10Receipt": "d291c3a220ff322904f76a00a525f3971e23832bba0860d5ccf3a58bb0c07991",
     "CodeC10Recording": "7a679e8fdea636f96cad3a44ff5750afb8e43d3cb0323a09e5506ec196862431",
     "CodeC10Privacy": "6eb8a11898684a2a0d2fdb209b0e6db7242405a3f0e8f174ee70d26b02bb4ebc",
     "CodeC10Capture": "4432f5a6024dff112bcd86979e643ebbc241dfdaa28002fd0ee88a4cce076649",
-    "CodeC10ComputeFailure": "7514b1d97892d229e9475494ca6a2511c7e2a3c4e99d18514aada3807c924910",
+    "CodeC10ComputeFailure": "7d23948d09844ebed778d25c7ea76a90a3f0711473496a458e23cc4e1e625bae",
     "CodeC10RoutePool": "639bdf488c08b4112067c27ae5c907bfc20abf6e6c8f5ce6a66cb8adc1eb5c99",
     "CodeC10RoutedSwap": "56b6b2d930e56515992b0bf2b7d799705dd041eba0bc2551afdf1d23b5d6c9c5",
     "CodeEpochScan": "3d04733b803113b6d57aafb66a334627090574781b14f50e00bed11d4a43fa7d",
@@ -6760,8 +6760,8 @@ REVIEWED = {
     "SeedBranches": "87ded12e59aa42344e925bb6bccf773043d2393f3de59284e56cdda86e42da8c",
     "PoolBranches": "c6be41028e822f492c730b53dda3afe1386b9222774feeae760b44cf54ec34b0",
     "AuctionBranches": "a4669b4848dc0d7401763f2893d8c396fe5d046ea89f4b7ef0ccba6f78d7de6a",
-    "MarketBranches": "3116534c0ee1c0c83633d190eee07b06e2eae63c2f15f1c6d0607fb540419e80",
-    "OptionBranches": "405dfbfeb471522c97430c769d129fe5df9693324097a5a06d053b3365fa90f5",
+    "MarketBranches": "a910e3a6275634d6617c3f5ef536755c54127d02cb010495ece87033b4b30bd4",
+    "OptionBranches": "169836a93a68519cd4a5ae4acf5cec97c375f9f95d877dddc646aaa6fdb1faf2",
     "SaleBranches": "4b4559bd30a2750f90177dcf45ab39665feb6e54054087b8392638ff5ad32f3c",
     "BridgeBranches": "ab79ad9eaf7e401978435007694e63e882bcc985bfff0b4387c9412ea597be41",
     "BranchWindows": "8bed643fea2f2010d00966e652b27d260a1480283db719d403f72541dc156bcc",
@@ -7148,7 +7148,7 @@ REVIEWED = {
     "C10SerialRecovery": "43f58f5d5ac7f707e28a81a67d443191e10d6b1aa27f13c1d70f842f8b2337dd",
     "C10ProfileFixture": "7e32f8b3263e5ed862ab093fa50a5fe7e73d3697cbeb4d1dae377c3ae531f2f9",
     "C10PrincipalDenial": "75ebf5bf95bc9405e145c85b92f8ccc5d68aaee907e7e67e4974d2a8e9decd6d",
-    "C10FeeHistory": "502ca5c0aa6b99fe9d0b0e8b773ed8342505f8c68918cbb6b2ad58402f34832f",
+    "C10FeeHistory": "04b5a0f40e3795b03004a9f2ae7925fa06a75154ab7040b7456dfdb46e2a7693",
     "C10ProfileOutputs": "1729a9b9d8fac09d0b864a0220cf4a304e8ac748b4669a7481838cdaaa390c28",
     "C10ProfilePair": "5d55a73623d2a41120497e1187831b38d22b480803332c225caf1f89afcdd953",
     "C10ProfileEvent": "2cb32ca419dfe07f3ebc0ba858c38204928617c1e7eabd7df196035367f19025",
@@ -7375,8 +7375,8 @@ REVIEWED = {
     "AmountLocal": "1f716090475d9b02b4caf8cd63c5878fee520ae937c649d31a96f55356e7c835",
     "AmountMaps": "900bb0e4fa9dfc335b5463dbafaef0bdb8e9f4d00b2d2c18746cce772de9ffcf",
     "AmountMarket": "b8cce772da96a96aea63a774769527006105da6e78840b93774ca172dda6c0b5",
-    "AmountPerps": "4000f84bb9634ebfd31edea484fe0257887a0492c2e222837b9d82a9cf8c1ce1",
-    "AmountPerpsExamples": "9d54e6a3168bfeed974232740b49cd5afd0837d6a8cb81d2fb8d1db5d500c278",
+    "AmountPerps": "0d319892b267d8037cb03403fb666db7d5bdf6b31213605ff182bd6ebbdb0136",
+    "AmountPerpsExamples": "9c15be4544cb520c1a17fa0b7d01e4370e89abad0ba3c6dddf24f421c51c8dda",
     "AmountPrivacy": "1043899d66d0d7257c385f9398ea4a5d5868e70d197d43fac5d1c178dd99b38a",
     "AmountRead": "b9d72b11794043fd1aacdae9c9a3159130d1d8efd0df6e75a7977227f0d18aa4",
     "AmountReadExamples": "89a9a8e9e04d27964d48595b62bc37738f6ed4f39510a5b2946bf5915def13e4",
@@ -7387,7 +7387,7 @@ REVIEWED = {
     "AssetOperands": "9e254c5e16383a1012a8c1bac6d281031904461dc48f9ef52e09aadf9b39474c",
     "AssetAlignment": "3174d7b294f5a2e550d29c5b94493b8fac789b9740b37e4c2ea82a8c4f101b75",
     "AssetAlignmentExamples": "c0d2586e1ace74f380f54919d77f33e723fef90f80b53329d043a17819f317d9",
-    "AssetOperandCoverage": "969c4fc6e61da0e8423eea1e9899c89e8ba38e3f28b266f568820da7f7539b98",
+    "AssetOperandCoverage": "7f887994af4dfbda8c45be741a65500605d8b40c2d17bb70a53744f5bbfa1076",
     "OperandEvidence": "c1b26cda04f0f3947633a674170040c1c058e769400b2c005ddd9f35005cf92f",
     "ApprovalSites": "44113ab4f8bf5f69a534f51382e1b504366747ddce63b4c67bf92ff79b04b075",
     "OperationDelta": "43307552d7b55e5ddbe187dd3da58759e50000710bdeaa264ce3dc447c6eac0a",
@@ -7668,7 +7668,7 @@ def sources() -> dict[str, str]:
     # Native proofs and the C10 publication supplement live outside the library.
     files = {name: ROOT / "formal" / ("" if name.startswith(("Native", "C10")) else "SoraSwap")
              / f"{name}.lean" for name in REVIEW}
-    files.update(contract=cover.CONTRACT, execution=cover.MODEL, signatures=asset_abi.OUTPUT,
+    files.update(contract=cover.CONTRACT, execution=cover.MODEL, stale_balance=cover.CUSTODY, signatures=asset_abi.OUTPUT,
                  hooks=tick.CONTRACT, tick=tick.MODEL, slots=slots.MODEL, refunds=refunds.MODEL,
                  vault=vault.CONTRACT, vault_execution=vault.MODEL,
                  farm=farm.FARM, farm_ledger=farm.MODEL, farm_calls=farm.CALLS, farm_journal=farm.JOURNAL,
@@ -7829,7 +7829,8 @@ AMOUNT_HELPERS = {
     "intents": "open_intent fill_intent assert_intent_complete solver_fee checked_asset_scale move_asset",
     "options": ("asset_scale bps_amount required_premium buy_position buy_shout buy_outperformance "
                 "shout_payout outperformance_payout exercise_shout_position exercise_outperformance_position "
-                "settle_expired_position settle_at_series_result close_position min_quantity move_settlement_asset"),
+                "settle_expired_position settle_at_series_result close_position min_quantity "
+                "move_settlement_asset pay_from_custody"),
     "farm": "claim claimable_reward accrue_position move_asset_if_needed",
     "margin": "liquidate_account account_market liquidation_penalty liquidation_seizure",
     "auction": "settle_order order_amount_value filled_prefix quote_for_base move_asset_if_needed",
@@ -7848,10 +7849,11 @@ AMOUNT_HELPERS = {
               "process_liquidation_candidate process_liquidation_candidate_native liquidate_position "
               "liquidate_position_native assert_fresh_market_oracle position_equity pending_funding trader_gain "
               "unrealized_pnl settle_position_funding draw_funding_receipt general_surplus collateral_surplus "
-              "position_payout_budget required_initial_margin required_maintenance_margin position_notional "
+              "position_equity_for pending_funding_for settle_and_value finish_liquidation apply_margin_change "
+              "owner_withdrawable_surplus position_payout_budget required_initial_margin required_maintenance_margin position_notional "
               "activate_due_market_terms"),
 }
-AMOUNT_READS = "b3564ce09862e657434c480625bd9141ef1e10ab0f42e134ef4f133d78b31d84"
+AMOUNT_READS = "a99f128fcef0ad7eceec90bba36ea9e36795213b267ebef6aa323f710e295554"
 
 
 def amount_reads(s: dict[str, str]) -> str:
@@ -7931,7 +7933,7 @@ def check(s: dict[str, str]) -> None:
     for name, text in reviewed(s).items():
         if sha256(text.encode()).hexdigest() != REVIEWED[name]:
             raise ValueError(f"review {name} definitions and claims")
-    cover.check(s["contract"], s["execution"])
+    cover.check(s["contract"], s["execution"], s["stale_balance"])
     vault.check(s["vault"], s["vault_execution"])
     farm.check(s["farm"], s["farm_ledger"], s["farm_calls"], s["farm_journal"])
     referral.check(s["referral"], s["referral_execution"])
@@ -7944,7 +7946,7 @@ def check(s: dict[str, str]) -> None:
     settlement.check(s["auction"], s["auction_settlement"])
     settlement.check_units(s["auction_units"])
     bridge.check(s["bridge"], s["bridge_custody"], s["settlement"])
-    options.check(s["options"], s["options_custody"])
+    options.check(s["options"], s["options_custody"], s["stale_balance"])
     exercise.check(s["options"], s["options_exercise"], s["options_settlement"])
     purchase.check(s["options"], s["options_purchase"])
     slots.check(s["hooks"], s["slots"])

@@ -19,7 +19,7 @@ LOADS = (0x20da8000, 0x30c6c000, 0x30bec008, 0x304ec010, 0x3046c018)
 COLD = {
     "launchpad.liquidity_executor": [(514, 523)],
     "margin.portfolio_margin": [(2057, 2078)],
-    "perps.perps_engine": [(8827, 8843)],
+    "perps.perps_engine": [(9119, 9135)],
 }
 
 

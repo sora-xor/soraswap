@@ -83,7 +83,7 @@ theorem reduce (s : Snapshot) :
   simp only [check,ks,done,bind,Option.bind_some,GuestDelivery.result,access]
   rfl
 
-theorem threshold : run (snapshot 501) = some [.call 3880762 ⟨300,201⟩ []] ∧
+theorem threshold : run (snapshot 501) = some [.call 3912506 ⟨300,201⟩ []] ∧
     CodeC10ReturnGas.refund (snapshot 501).gas ⟨300,201⟩ = 0 := by
   have ok : reduced (snapshot 501) = some ⟨300,201⟩ := by decide +kernel
   rw [call,calculate,reduce,ok,funded]
@@ -157,7 +157,7 @@ private theorem replayed {j k : CodeC10GuestCalls.Invocation} {v : CodeC10GuestH
 
 theorem accepted :
     CodeC10ReturnTree.Passed profile env router [.node child []] [.call cursor []]
-      [.call (snapshot 501) []] [.call 3880762 ⟨300,201⟩ []] := by
+      [.call (snapshot 501) []] [.call 3912506 ⟨300,201⟩ []] := by
   have tree := CodeC10ChildTree.complete childSchemas linkedChain spawned
   have back := CodeC10DeliveryTree.delivered deliverySchemas linkedChain tree
     (replayed called id halt delivered)
@@ -255,7 +255,7 @@ theorem required (e : Extra) :
   by simp [guarded,CodeC10CallRestrictions.verify,CodeC10CallRestrictions.restrict]
 
 theorem admittedByPolicy :
-    guarded [.call (policy 0x120300) []] = some [.call 3880762 ⟨300,201⟩ []] := by
+    guarded [.call (policy 0x120300) []] = some [.call 3912506 ⟨300,201⟩ []] := by
   have paid : CodeC10ReturnDispatch.check env router visit child cursor (privateAt 0x120300)
       = some 99960 := by decide +kernel
   have ok : reduced (privateAt 0x120300) = some ⟨300,201⟩ := by decide +kernel

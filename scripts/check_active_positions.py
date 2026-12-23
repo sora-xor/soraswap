@@ -33,7 +33,7 @@ def check_uses(words, table, reviewed):
 
     # Each of these functions is matched in full here or in the caller checks.
     paths = {"open_position", "close_position", "run_liquidation_pass", "native_lifecycle_tick",
-             "liquidate_position", "liquidate_position_native",
+             "liquidate_position", "liquidate_position_native", "finish_liquidation",
              "process_liquidation_candidate", "process_liquidation_candidate_native"}
     tracked = paths | maps | scalars | {
         "begin_liquidation_scan", "append_active_position", "remove_active_position",

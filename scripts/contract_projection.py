@@ -34,8 +34,10 @@ REVIEWED = {
         "remove_active_position liquidate_position liquidate_position_native "
         "process_liquidation_candidate process_liquidation_candidate_native native_lifecycle_tick "
         "fund_collateral_pool withdraw_collateral_surplus claim_funding_owed open_position "
-        "add_margin remove_margin run_liquidation_pass close_position modify_position",
-        "cf00f73d9ee24269c93aedf0f87460776a93416f3458aaca79315ed35cd641ad",
+        "add_margin remove_margin run_liquidation_pass close_position modify_position "
+        "position_notional required_initial_margin required_maintenance_margin unrealized_pnl "
+        "settle_and_value apply_margin_change finish_liquidation",
+        "4c01d5cf445216efb6a087129bb3a5d5bea8b31eefa2684aa0a692aeed18d3df",
     ),
     "SccpBridge": (
         "spend_outbound settle_inbound register_bridge_asset lock_to_remote finalize_inbound",
@@ -78,11 +80,12 @@ REVIEWED = {
         "fund_series_collateral close_series buy_shout buy_outperformance exercise_shout_position "
         "exercise_outperformance_position settle_expired_position withdraw_surplus "
         "withdraw_series_collateral",
-        "f5353cc7f4ae807361dd28f6347a5f2f8aa25c695d701c22aec9f71c94d98323",
+        "ad5baeca49040c1186e5054d64f3e76a89817354a32bd6723e35c353d2ddf5c5",
     ),
     "PolicyManager": (
-        "move_asset pay_claim fund_reserve route_claim push_claim withdraw_surplus register_policy",
-        "886166637de36fad9ef7c71749724d9385d3a7e3f71383dc5e96d74c06ee46e1",
+        "move_asset pay_claim fund_reserve route_claim push_claim withdraw_surplus register_policy "
+        "native_lifecycle_tick",
+        "7dcd620d8b14c35e56435939e315d493cb2b29aba8e9448c7cc29d089ede39ae",
     ),
     "SaleFactory": (
         "move_asset_if_needed create_token_sale deposit_seed_inventory deposit_claim_inventory "
@@ -102,26 +105,34 @@ def separate(words: list[str], functions: set[str]) -> tuple[list[str], str]:
             function, start = words[i + 1], len(code)
         elif words[i] in ("hajimari", "kaizen") and words[i] in functions:
             function, start = words[i], len(code)
-        if function not in functions or words[i] not in {"ensures", "invariant", "prove"}:
+        # `invariant name(...)` between declarations belongs to the whole contract.
+        shared = words[i] == "invariant" and words[i+1:i+2] != ["("]
+        if not shared and (function not in functions or
+                           words[i] not in {"ensures", "invariant", "prove", "requires"}):
             code.append(words[i])
             i += 1
             continue
         begin = i
+        i += shared
         if words[i+1:i+2] != ["("]:
             raise ValueError(f"{function} has a malformed proof clause")
         depth = 1
         i += 2
         while depth and i < len(words):
+            # `requires` with an error argument is an executable check, not a clause.
+            if (words[begin] == "requires" and depth == 1 and words[i] == "," and
+                    words[i+1:i+2] != [")"]):
+                raise ValueError(f"{function} has an executable precondition")
             depth += (words[i] == "(") - (words[i] == ")")
             i += 1
         if depth:
             raise ValueError(f"{function} has an unterminated proof clause")
-        if words[begin] == "prove":
+        if words[begin] == "prove" or shared:
             if words[i:i+1] != [";"]:
                 raise ValueError(f"{function} has an unterminated assertion")
             i += 1
-        clauses.append((function, len(code) - start, words[begin:i]))
-    if {name for name, _, _ in clauses} != functions:
+        clauses.append(("" if shared else function, len(code) - start, words[begin:i]))
+    if {name for name, _, _ in clauses} - {""} != functions:
         raise ValueError("missing proof annotations in the executable projection")
     payload = json.dumps(clauses, separators=(",", ":")).encode()
     return code, hashlib.sha256(payload).hexdigest()

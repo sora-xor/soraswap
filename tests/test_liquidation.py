@@ -158,6 +158,14 @@ class Liquidation(unittest.TestCase):
             ("liquidate_position", "payout_budget - settled_keeper_reward", "payout_budget"),
             ("liquidate_position_native", "PerpsPositionLastKeeperReward[position_id] = 0",
              "PerpsPositionLastKeeperReward[position_id] = margin"),
+            ("finish_liquidation", "unpaid_payout: unpaid", "unpaid_payout: 0"),
+            ("finish_liquidation", "release_margin_reserve(amount: margin)", "release_margin_reserve(amount: 0)"),
+            ("finish_liquidation", "kept_margin: margin -", "kept_margin: margin +"),
+            ("finish_liquidation", "release_idle_funding_balance(market_id: market_id);", ""),
+            ("finish_liquidation", "PerpsPositionStatus[position_id] = 4", "PerpsPositionStatus[position_id] = 1"),
+            ("finish_liquidation", "PerpsPositionQueuedSlot[position_id] = 0", "PerpsPositionQueuedSlot[position_id] = 1"),
+            ("liquidate_position", "paid: settled_keeper_reward + settled_owner_residual", "paid: settled_owner_residual"),
+            ("liquidate_position_native", "paid: settled_owner_residual", "paid: owner_residual_request"),
             ("settle_collateral", "PerpsCollateralPoolBalance - settled", "PerpsCollateralPoolBalance + settled"),
             ("settle_position_funding", "margin + funding < 0", "margin + funding <= 0"),
         ]
@@ -173,12 +181,8 @@ class Liquidation(unittest.TestCase):
             changes += [("liquidate_position" + suffix, old, new) for old, new in (
                 ("settle_position_funding(position_id: position_id);", ""),
                 ("recipient: PerpsPositionOwner", "recipient: PerpsOwner"),
-                ("release_margin_reserve(amount: margin)", "release_margin_reserve(amount: 0)"),
-                ("kept_margin: margin -", "kept_margin: margin +"),
+                ("            margin: margin,", "            margin: 0,"),
                 ("owner_residual_request - settled_owner_residual", "owner_residual_request"),
-                ("release_idle_funding_balance(market_id: market_id);", ""),
-                ("PerpsPositionStatus[position_id] = 4", "PerpsPositionStatus[position_id] = 1"),
-                ("PerpsPositionQueuedSlot[position_id] = 0", "PerpsPositionQueuedSlot[position_id] = 1"),
             )]
         for name, old, new in changes:
             with self.subTest(function=name, fragment=old):

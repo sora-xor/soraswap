@@ -69,6 +69,8 @@ def project(source: str) -> str:
     body("recover_position", args, """
         PerpsPositionStatus[position_id] = SLOT_active; PerpsPositionQueuedSlot[position_id] = 0;
         """ + prices + decrement)
+    body("finish_liquidation", "position_id market_id size margin paid unpaid mark_price_bps index_price_bps,",
+         funding.finish("size", "margin", "paid", "unpaid", "SLOT_closed", "paid - margin"))
     for native in (False, True):
         suffix = "_native" if native else ""
         # No other call site may switch keeper policy or bypass the delay.
@@ -91,19 +93,12 @@ def project(source: str) -> str:
             let settled_owner_residual = settle_collateral(
                 recipient: PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner),
                 amount: SLOT_residual(a: owner_residual_request, b: {budget}),);
-            release_margin_reserve(amount: margin);
-            credit_unsettled_funding({ids} kept_margin: margin {debit} SLOT_kept settled_owner_residual,);
-            keep_unpaid_funding_owed({ids} unpaid_payout: owner_residual_request SLOT_unpaid settled_owner_residual,);
-            PerpsPositionRealizedPnl[position_id] = @PositionRealizedPnl
-                {'' if native else '+ settled_keeper_reward'} + settled_owner_residual - margin;
-            PerpsMarketOpenInterest[market_id] = max_int(a: @MarketOpenInterest - abs_int(@PositionSize), b: 0,);
-            release_idle_funding_balance(market_id: market_id);
+            finish_liquidation({ids} size: @PositionSize, margin: margin,
+                paid: {'' if native else 'settled_keeper_reward +'} settled_owner_residual,
+                unpaid: owner_residual_request SLOT_unpaid settled_owner_residual, {quotes});
             {decrement}
-            PerpsPositionSize[position_id] = 0; PerpsPositionMargin[position_id] = 0; {prices}
-            PerpsPositionStatus[position_id] = SLOT_closed; PerpsPositionQueuedSlot[position_id] = 0;
             PerpsPositionLastKeeperReward[position_id] = {'0' if native else 'settled_keeper_reward'};
-            PerpsPositionLastOwnerResidual[position_id] = settled_owner_residual;
-            remove_active_position(market_id: market_id, position_id: position_id);""")
+            PerpsPositionLastOwnerResidual[position_id] = settled_owner_residual;""")
         body("process_liquidation_candidate" + suffix, args + " current_slot,", f"""
             let status = @PositionStatus;
             if status != SLOT_active && status != SLOT_queued {{ return 0; }}

@@ -58,7 +58,7 @@ class HelperPlanTest(unittest.TestCase):
         self.assertEqual(plans["margin.portfolio_margin"],
                          helpers.Plan(1967, 4, SLOTS[1:], [(2057, 2078)]))
         self.assertEqual(plans["perps.perps_engine"],
-                         helpers.Plan(8739, 4, SLOTS[:3], [(8827, 8843)]))
+                         helpers.Plan(9031, 4, SLOTS[:3], [(9119, 9135)]))
 
 
 class HelperKernelTest(unittest.TestCase):

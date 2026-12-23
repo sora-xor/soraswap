@@ -136,7 +136,7 @@ private theorem query (j k : CodeC10GuestCalls.Invocation) (v : CodeC10GuestHist
     (ok : CodeC10ReturnDispatch.check env j v k cursor (snapshot 501) = some 99960)
     (done : k.calls = some []) :
     verify ctx env 1 j [.node k []] [.call cursor []] [.call (snapshot 501) []]
-      [.call 3880762 ⟨300,201⟩ []] [] = some [] := by
+      [.call 3912506 ⟨300,201⟩ []] [] = some [] := by
   obtain ⟨_,_,_,_,_,_,_,_,fit,_⟩ := CodeC10ReturnDispatch.funded ok (by decide)
   have cap : k.ctx.gas = 100000 := fit.2.2.2.1
   simp only [verify,make,only,Option.bind_some,walk,id,↓reduceIte,ok,done,cap,bind,pure,limit]
@@ -144,7 +144,7 @@ private theorem query (j k : CodeC10GuestCalls.Invocation) (v : CodeC10GuestHist
 
 theorem accountQuery :
     verify ctx env 1 router [.node child []] [.call cursor []] [.call (snapshot 501) []]
-      [.call 3880762 ⟨300,201⟩ []] [] = some [] :=
+      [.call 3912506 ⟨300,201⟩ []] [] = some [] :=
   query router child GuestReturns.visit rfl GuestReturns.called GuestReturns.id
     GuestReturns.funded GuestReturns.halt
 

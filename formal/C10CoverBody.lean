@@ -15,9 +15,9 @@ set_option maxRecDepth 65536
 set_option maxHeartbeats 30000000
 
 def bodyDigest : List UInt8 := [
-  149,133,70,111,79,57,59,31,9,218,114,120,
-  75,27,13,128,0,180,174,247,8,85,49,248,
-  49,22,29,251,207,26,67,234]
+  224,187,190,92,67,5,243,27,184,166,87,143,
+  104,150,212,88,182,71,111,150,44,163,24,242,
+  102,51,13,98,100,201,134,100]
 
 -- Expose the long Base64 field before hashing so the kernel can use
 -- the list of emitted characters without round-tripping through UTF-8.

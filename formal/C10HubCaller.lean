@@ -130,9 +130,9 @@ theorem principal {j : Invocation} {r : Run n Word} {x : Quote n}
 
 open CodeC10HubChecks (issue redeem collect)
 
-def issuance : Writes := [(895,0x2c),(933,0x2c),(971,0x2c),(991,0x22)]
-def redemption : Writes := [(257,0x23),(295,0x2c),(333,0x2c),(371,0x2c)]
-def fees : Writes := [(693,0x2c),(731,0x2c),(769,0x2c)]
+def issuance : Writes := [(967,0x2c),(1005,0x2c),(1043,0x2c),(1063,0x22)]
+def redemption : Writes := [(310,0x23),(348,0x2c),(386,0x2c),(424,0x2c)]
+def fees : Writes := [(746,0x2c),(784,0x2c),(822,0x2c)]
 
 theorem schedules :
     issue.map expected = some issuance ∧ redeem.map expected = some redemption ∧

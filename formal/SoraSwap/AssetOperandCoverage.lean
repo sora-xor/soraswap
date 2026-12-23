@@ -91,7 +91,7 @@ def counts (xs : List Row) : List Nat :=
     writers and sites reached by either check. Finally count every
     account and asset slot, scalar writers and sites, scalar reads by
     kind, nested authorities, direction choices and map reads by kind. -/
-def expected := [87,168,40,58,66,52,9,5,59,91,91,44,42,2,3,55,33,3,68,109,
+def expected := [87,168,40,58,66,52,9,5,59,91,91,44,42,2,3,52,33,6,68,109,
   327,168,75,150,160,96,3,28,31,36,36]
 
 def check (table : List Rule) (sigs : List Signature) (fs : List AssetBinding.Function) :=

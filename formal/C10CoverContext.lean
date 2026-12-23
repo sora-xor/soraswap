@@ -34,8 +34,9 @@ def answers : Host := fun n id b port => do
     guard (b 10 = 0x110000 ∧
       GuestArguments.readAmount port (b 10).toNat = some (.quantity (25*10^26)))
   match n,id with
-  | 0,0x1014e => guard (b 11 = 22403); return set 10 1
+  | 0,0x1014e => guard (b 11 = 22636); return set 10 1
   | 12,0xe0 => return set 10 0x110000
+  | 17,0x10143 => guard (b 10 = 0x130050 ∧ b 11 = 0x110000); return set 10 0x130060
   | _,_ => GuestPrincipal.answers n id b port
 
 -- Preload only the three identity envelopes. A full INPUT cursor
@@ -43,7 +44,7 @@ def answers : Host := fun n id b port => do
 def seed : Seed :=
   let m := copy (copy (fun _ => 0) 0x200000 (envelope coin)) 0x200100 (envelope senderId)
   ⟨(GuestWrite.funding true).source,{GuestWrite.context true with gas := 1875000,host := answers},
-   GuestWrite.root,107,⟨0x110000,0x210000⟩,fun _ => 0,copy m 0x200200 (envelope (user 18))⟩
+   GuestWrite.root,127,⟨0x110000,0x210000⟩,fun _ => 0,copy m 0x200200 (envelope (user 18))⟩
 
 def guest : Invocation := (launch seed (some record)).get (by decide +kernel)
 theorem launched : launch seed (some record) = some guest := (Option.some_get _).symm

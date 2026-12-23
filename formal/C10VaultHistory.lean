@@ -344,9 +344,9 @@ theorem fundedClaim {i : Fin m} {j : Nat} (ok : Audit names c s db bs rows fs rs
 
 def vaultSite (route : VaultPosted.Route) (card : CodeCatalog.Card) : Prop :=
   match route,card.op with
-  | .deposit,.transfer => card.pc = 875 ∧ card.ordinal = 0
-  | .deposit,.mint => card.pc = 891 ∧ card.ordinal = 1
-  | .request,.burn => card.pc = 2300 ∧ card.ordinal = 0
+  | .deposit,.transfer => card.pc = 943 ∧ card.ordinal = 0
+  | .deposit,.mint => card.pc = 959 ∧ card.ordinal = 1
+  | .request,.burn => card.pc = 2383 ∧ card.ordinal = 0
   | .claim,.transfer => card.pc = 390 ∧ card.ordinal = 0
   | _,_ => False
 
@@ -412,15 +412,15 @@ def mark (e : CodeC10Events.Event CodeC10HostFrame.Word String) :=
 
 def address (route : VaultPosted.Route) (kind : AssetAccess.Op) :=
   match route,kind with
-  | .deposit,.transfer => 875
-  | .deposit,.mint => 891
-  | .request,.burn => 2300
+  | .deposit,.transfer => 943
+  | .deposit,.mint => 959
+  | .request,.burn => 2383
   | .claim,.transfer => 390
   | _,_ => 0
 
 def schedule : VaultPosted.Route → List (Nat × Nat)
-  | .deposit => [(875,0x2c),(891,0x22)]
-  | .request => [(2300,0x23)]
+  | .deposit => [(943,0x2c),(959,0x22)]
+  | .request => [(2383,0x23)]
   | .claim => [(390,0x2c)]
 
 theorem addressOf {route : VaultPosted.Route} {card : CodeCatalog.Card}

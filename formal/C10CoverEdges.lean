@@ -16,7 +16,7 @@ set_option exponentiation.threshold 512
 
 def reader := CodeC10PrincipalValue.context profile chain resolution
 
-open CodeC10ReserveTrace (image scheduleOf schedule guards publication)
+open CodeC10ReserveTrace (image scheduleOf schedule guards publication accounting)
 open CodeC10StateTrace (trace)
 
 theorem complete : guest.done.isSome = true := by decide +kernel
@@ -26,13 +26,14 @@ def edges := (trace guest).get started
 theorem sequence : scheduleOf edges = schedule := by decide +kernel
 theorem conditions : guards guest edges := by decide +kernel
 theorem sent : publication edges := by decide +kernel
+theorem recorded : accounting edges guest.image.file := by decide +kernel
 theorem atPayment : edges[14]?.isSome := by decide +kernel
 def edge := edges[14]?.get atPayment
 
 open Lean in
 run_elab do
   for name in #[`CoverState.complete, `CoverState.layout, `CoverState.sequence,
-                `CoverState.conditions, `CoverState.sent, `CoverState.atPayment] do
+                `CoverState.conditions, `CoverState.sent, `CoverState.recorded, `CoverState.atPayment] do
     unless (← getConstInfo name).isTheorem do throwError "expected a theorem for {name}"
 
 end CoverState

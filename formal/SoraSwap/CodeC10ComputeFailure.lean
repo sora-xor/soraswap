@@ -122,8 +122,8 @@ def pcs : Kind → List Nat
     List.range' 1993 13 ++ List.range' 2071 8 ++ [2018,2019] ++
     List.range' 2079 6 ++ List.range' 368 6
   | .perps =>
-    List.range' 8767 12 ++ List.range' 8827 9 ++ [8787,8788] ++
-    List.range' 8836 6 ++ List.range' 1048 6
+    List.range' 9059 12 ++ List.range' 9119 9 ++ [9079,9080] ++
+    List.range' 9128 6 ++ List.range' 1048 6
 
 def guardBlock (k : Kind) := (CodeC10Computed.operations k).take (if k = .margin then 13 else 12)
 
@@ -145,7 +145,7 @@ def handler : Kind → List Inst
      .immediate 0x20 11 24 0, .literal 0x34 10 17, .jal 0 (-1716)]
   | .perps =>
     [.literal 0x35 8 24, .immediate 0x20 5 0 1, .branch 0x40 5 0 4,
-     .immediate 0x20 11 8 0, .literal 0x34 10 25, .jal 0 (-7793)]
+     .immediate 0x20 11 8 0, .literal 0x34 10 25, .jal 0 (-8085)]
 
 def stub : List Inst :=
   [.syscall 0xe0, .immediate 0x20 12 0 0, .immediate 0x20 13 0 0,

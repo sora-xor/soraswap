@@ -2376,7 +2376,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/options/factory.manifest.json`
 - Public entries: `37`
-- State keys: `67`
+- State keys: `68`
 
 ### hajimari
 
@@ -2844,7 +2844,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/cover/policy_manager.manifest.json`
 - Public entries: `29`
-- State keys: `57`
+- State keys: `59`
 
 ### hajimari
 

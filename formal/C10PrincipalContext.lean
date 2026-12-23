@@ -25,13 +25,16 @@ set_option maxHeartbeats 60000000
 -- before transfer, substitute pointers to actual synthetic wire values.
 def answers : Host := fun n id b port => do
   match n,id with
-  -- Keep both unpack scratch areas clear of the amount at 0x110000.
+  -- Keep the unpack scratch areas clear of the amount at 0x110000.
   | 3,0x10036 =>
-    guard (b 10 = 19296 ∧ b 11 = 0x120000)
+    guard (b 10 = 19529 ∧ b 11 = 0x120000)
     return unpack 0x110100 0x130020
   | 8,0x10036 =>
-    guard (b 10 = 24560 ∧ b 11 = 0x120020)
+    guard (b 10 = 24877 ∧ b 11 = 0x120020)
     return unpack 0x110200 0x130030
+  | 16,0x10036 =>
+    guard (b 10 = 21881 ∧ b 11 = 0x120040)
+    return unpack 0x110300 0x130050
   | 9,0xe0 => guard (b 10 = 0x130010); return set 10 0x200100
   | 10,0xe0 => guard (b 10 = 0x130020); return set 10 0x200200
   | 11,0xe0 => guard (b 10 = 0x130030); return set 10 0x200000

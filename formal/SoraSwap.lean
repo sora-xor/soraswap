@@ -559,6 +559,7 @@ import SoraSwap.ClientIdentity
 import SoraSwap.ClientOutput
 import SoraSwap.Cohorts
 import SoraSwap.CoverExecution
+import SoraSwap.StaleBalance
 import SoraSwap.CoverExpiry
 import SoraSwap.CoverScan
 import SoraSwap.DetachedSigning

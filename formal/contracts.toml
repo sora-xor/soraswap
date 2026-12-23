@@ -134,39 +134,39 @@ effects.move_asset_if_needed = [
 units = { move_asset_if_needed = 4, sync_slot_impl = 45, fund_rewards = 8, stake = 42, unstake = 36, claim = 21 }
 
 ["perps.perps_engine"]
-specification_sha256 = "a9b5961be508d088a6d7a9ae60a1ecf66e3b98989cff42311e1f029e3aa81fc2"
-source_obligations_sha256 = "3d2171f5ae7a891f672161eb82561339d9c2d1ebc9f3c45280402cae8ef8334b"
-queued_obligations_sha256 = "e1e1ea5b6ea01d9db03c990411ce5ed56bc6f15557e81b9c87d8c0638ab76922"
-bytecode_obligations_sha256 = "50a0a35c31b9fb7e6ebb4ec1aa655f30c22769d937860100f4dc4d86599bb59e"
+specification_sha256 = "f90ebd36adc6a4194cac757d515ddc60fdfb2c2dfed934322735d837c3df1e49"
+source_obligations_sha256 = "9273ca5072c45c26eda0c117bf594b1b5f3f65f179ec9b579a79927cc020e4af"
+queued_obligations_sha256 = "4e3149017c86f4fafc79b2ba745ac440eaa3cf4bd145f62031483d4916254318"
+bytecode_obligations_sha256 = "e08f1f59210ddf483290fd73ebf1661842e0cacee9d71469cc5c2129e36e5d52"
 seiyaku = "PerpsEngine"
 effects.move_asset_if_needed = [
     "transfer(source:from,destination:to,asset_definition:asset,amount:checked_quantity(amount))",
 ]
-units = { abs_int = 2, max_int = 2, min_int = 2, normalized_scan_cursor = 3, wrapped_market_slot = 3, move_asset_if_needed = 6, collect_collateral = 12, reserve_margin = 2, release_margin_reserve = 2, settle_collateral = 16, trader_gain = 4, settle_position_funding = 22, assert_market_accepts_risk = 3, append_active_position = 5, remove_active_position = 75, liquidate_position = 40, liquidate_position_native = 25, process_liquidation_candidate = 48, process_liquidation_candidate_native = 48, native_lifecycle_tick = 50, fund_collateral_pool = 18, withdraw_collateral_surplus = 26, claim_funding_owed = 24, open_position = 31, add_margin = 26, remove_margin = 26, run_liquidation_pass = 70, close_position = 27, modify_position = 58, funded_slots = 6 }
+units = { abs_int = 2, max_int = 2, min_int = 2, normalized_scan_cursor = 3, wrapped_market_slot = 3, move_asset_if_needed = 6, collect_collateral = 12, reserve_margin = 2, release_margin_reserve = 2, settle_collateral = 16, trader_gain = 4, settle_position_funding = 30, assert_market_accepts_risk = 3, append_active_position = 5, remove_active_position = 85, liquidate_position = 43, liquidate_position_native = 28, process_liquidation_candidate = 54, process_liquidation_candidate_native = 54, native_lifecycle_tick = 60, fund_collateral_pool = 19, withdraw_collateral_surplus = 27, claim_funding_owed = 25, open_position = 32, add_margin = 34, remove_margin = 34, run_liquidation_pass = 80, close_position = 33, modify_position = 10, funded_slots = 6, position_notional = 1, required_initial_margin = 2, required_maintenance_margin = 3, unrealized_pnl = 2, settle_and_value = 10, finish_liquidation = 11, hajimari = 1, sync_automation = 1, configure_trigger_lifecycle = 1, publish_market_oracle = 1, configure_oracle_account = 1, configure_market_change_delay = 1, enter_withdrawal_only = 1, exit_withdrawal_only = 1, sync_funding = 1, register_market = 1, update_market = 3, heartbeat = 1, apply_margin_change = 60 }
 
 ["options.factory"]
 scale_reads.asset_scale = "asset"
-specification_sha256 = "c3a9f7c8d4b732cefd7099e0e9a4bbf0720803d736d89abeb1bb287993d0c568"
-source_obligations_sha256 = "a265c00880939e6dddf6207026e8eb42fe3198f1409e80a4fd7a9a7594a63300"
-queued_obligations_sha256 = "e7cb6b1f695beda1261071ed82aac2548105ef8afa6b7aa1d8420e543d148bc7"
-bytecode_obligations_sha256 = "5df5edcedc8d33a031899e437a17122e96299a5313d1914c9d27f89e72004be1"
+specification_sha256 = "f6768fdf8caf2a13bc20befbc82ebeb097a81f0bfe99a46aecc257aee3d62865"
+source_obligations_sha256 = "1d4156d046aa16a0014d8dec78c8625c5de05d9e791cc2a4e2bcae5a2b4d748e"
+queued_obligations_sha256 = "0f89e9106cae7041467736fcc2e6f1f257feddd90ea3b2005f50e9dd83442981"
+bytecode_obligations_sha256 = "421e89b0c636ea601a9481100f0598e575204cacffc99947830bdd335bee626f"
 seiyaku = "OptionsFactory"
 effects.move_settlement_asset = [
     "transfer(source:source,destination:destination,asset_definition:OptFactorySettlementAsset,amount:amount)",
 ]
-units = { move_settlement_asset = 3, credit_writer = 1, debit_writer = 1, close_position = 48, withdraw_surplus = 7, sync_series = 10, fund_series_collateral = 10, withdraw_series_collateral = 10, close_series = 16, buy_shout = 34, buy_outperformance = 34, exercise_shout_position = 66, exercise_outperformance_position = 121, settle_expired_position = 110 }
+units = { move_settlement_asset = 3, credit_writer = 1, debit_writer = 1, close_position = 52, withdraw_surplus = 9, sync_series = 10, fund_series_collateral = 10, withdraw_series_collateral = 12, close_series = 18, buy_shout = 34, buy_outperformance = 34, exercise_shout_position = 72, exercise_outperformance_position = 132, settle_expired_position = 121 }
 
 ["cover.policy_manager"]
 scale_reads.register_policy = "CoverSettlementAsset"
-specification_sha256 = "eb1ecff046021c3de12f8792ad5fe58d430501bca543d2e2732ad8bd415b2dc0"
-source_obligations_sha256 = "0edb51555ce6f49fda4d8523c6015b87e19098eace8fc6d3209a5133584578ae"
-queued_obligations_sha256 = "8c1e24b9a6ad16b8d549e6179b4f1988763ba4fae646b7542fc4fa599ec07813"
-bytecode_obligations_sha256 = "aa635757a7fb3e62d3976473df58756f9cc5809b0c348d09637387a42ce7a94f"
+specification_sha256 = "a2529db14f22e61c57e553dc06fd0bd56461306bd90e05b4e17c3f6ac7157efe"
+source_obligations_sha256 = "7d54fd6f2f286dd2138acb7d8e396f21e34bf9b96917b2ad37ca732d9262736f"
+queued_obligations_sha256 = "d54c56deddf00d146719399e283a0d5937afcb625c72090a706c67788384cd40"
+bytecode_obligations_sha256 = "09753888d00fa6c77323542c6865b4bb497bbe02f329efce7a4b05b82177a767"
 seiyaku = "PolicyManager"
 effects.move_asset = [
     "transfer(source:source,destination:destination,asset_definition:CoverSettlementAsset,amount:amount)",
 ]
-units = { move_asset = 5, pay_claim = 14, fund_reserve = 8, withdraw_surplus = 9, register_policy = 12, route_claim = 10, push_claim = 10 }
+units = { move_asset = 5, pay_claim = 16, fund_reserve = 11, withdraw_surplus = 14, register_policy = 15, route_claim = 13, push_claim = 13, hajimari = 1, enter_withdrawal_only = 2, exit_withdrawal_only = 1, configure_oracle_authority = 1, configure_oracle_stale_slots = 1, configure_product_terms = 1, sync_automation = 1, heartbeat = 1, configure_trigger_lifecycle = 1, record_observation = 1, expire_policy = 2, native_lifecycle_tick = 9 }
 
 ["bridge.sccp_bridge"]
 specification_sha256 = "2d4966fc5dee4d8de4ca831856cd6e48472c50615abfa20f232fb5b41763fef6"

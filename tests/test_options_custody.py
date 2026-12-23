@@ -145,7 +145,8 @@ class OptionsCustodyTests(unittest.TestCase):
 
     def test_projected_operations(self):
         source, model = proof.CONTRACT.read_text(), proof.MODEL.read_text()
-        proof.check(source, model)
+        custody = proof.CUSTODY.read_text()
+        proof.check(source, model, custody)
         for a, b in [
             ("source != destination", "source == destination"),
             ("amount: payout", "amount: collateral"), ("collateral - payout", "collateral + payout"),
@@ -166,11 +167,16 @@ class OptionsCustodyTests(unittest.TestCase):
             ("OptFactoryLifecycleLastProcessed = processed;", "OptFactoryWriterFreeCollateral = zero_quantity();"),
             ("state StateMap<int, quantity> OptFactorySeriesFreeCollateral",
              "state StateMap<int, int> OptFactorySeriesFreeCollateral"),
+            ("OptFactoryLastPaidSlot = context::block_height();", ""),
+            ("OptFactoryLastPaidSlot != context::block_height()", "OptFactoryLastPaidSlot == context::block_height()"),
+            ("OptFactoryLastPaidSlot = -1", "OptFactoryLastPaidSlot = 0"),
+            ("pay_from_custody(destination: recipient, amount: amount)",
+             "move_settlement_asset(source: OptFactoryAccount, destination: recipient, amount: amount)"),
         ]:
             with self.subTest(source=a):
                 self.assertIn(a, source)
                 with self.assertRaises(ValueError):
-                    proof.check(source.replace(a, b), model)
+                    proof.check(source.replace(a, b), model, custody)
         for a in ("sync → who = c.owner", "b.positions key = none", "pay c auth s.ledger leg",
                   "leg.account = c.factory", "x.free - lock + premium", "pos.locked - payout",
                   "min desired pos.locked", "x.writer.getD c.factory", "pos.buyer", "q ≤ x.free",
@@ -179,7 +185,13 @@ class OptionsCustodyTests(unittest.TestCase):
             with self.subTest(model=a):
                 self.assertIn(a, model)
                 with self.assertRaises(ValueError):
-                    proof.check(source, model.replace(a, "0"))
+                    proof.check(source, model.replace(a, "0"), custody)
+        for a in ("b.owed ≥ q", "b.owed - q, slot⟩ else none\n  | .withdraw", "b.paid ≠ slot ∧ seen ≥ b.owed + q",
+                  "⟨b.held - q, b.owed, slot⟩", "owed := b.owed + q"):
+            with self.subTest(custody=a):
+                self.assertIn(a, custody)
+                with self.assertRaises(ValueError):
+                    proof.check(source, model, custody.replace(a, "0"))
 
 
 if __name__ == "__main__":

@@ -551,16 +551,18 @@ def «options.factory.buy_shout» : Code :=
     (.call "options.factory.buy_position#0" «options.factory.buy_position»)
     .ret
 
+def «options.factory.pay_from_custody» : Code :=
+  .call "options.factory.move_settlement_asset#0"
+    «options.factory.move_settlement_asset»
+
 def «options.factory.close_position» : Code :=
   .seq
-    (.call "options.factory.move_settlement_asset#0"
-      «options.factory.move_settlement_asset»)
+    (.call "options.factory.pay_from_custody#0" «options.factory.pay_from_custody»)
     .ret
 
 def «options.factory.refund_writer» : Code :=
   .choice
-    (.call "options.factory.move_settlement_asset#0"
-      «options.factory.move_settlement_asset»)
+    (.call "options.factory.pay_from_custody#0" «options.factory.pay_from_custody»)
     .skip
 
 def «options.factory.close_series» : Code :=
@@ -604,12 +606,10 @@ def «options.factory.sync_series» : Code :=
     (.call "options.factory.refund_writer#0" «options.factory.refund_writer»)
 
 def «options.factory.withdraw_series_collateral» : Code :=
-  .call "options.factory.move_settlement_asset#0"
-    «options.factory.move_settlement_asset»
+  .call "options.factory.pay_from_custody#0" «options.factory.pay_from_custody»
 
 def «options.factory.withdraw_surplus» : Code :=
-  .call "options.factory.move_settlement_asset#0"
-    «options.factory.move_settlement_asset»
+  .call "options.factory.pay_from_custody#0" «options.factory.pay_from_custody»
 
 def «perps.perps_engine.move_asset_if_needed» : Code :=
   .choice (.choice (.write 0 .transfer) .skip) .skip
@@ -629,6 +629,24 @@ def «perps.perps_engine.settle_collateral» : Code :=
     (.call "perps.perps_engine.move_asset_if_needed#0"
       «perps.perps_engine.move_asset_if_needed»)
     .ret
+
+def «perps.perps_engine.apply_margin_change» : Code :=
+  .seq
+    (.choice
+      (.call "perps.perps_engine.settle_collateral#0"
+        «perps.perps_engine.settle_collateral»)
+      .skip)
+    (.seq
+      (.choice
+        (.call "perps.perps_engine.collect_collateral#1"
+          «perps.perps_engine.collect_collateral»)
+        .skip)
+      (.seq
+        (.choice
+          (.call "perps.perps_engine.settle_collateral#2"
+            «perps.perps_engine.settle_collateral»)
+          .skip)
+        .ret))
 
 def «perps.perps_engine.claim_funding_owed» : Code :=
   .seq
@@ -661,21 +679,9 @@ def «perps.perps_engine.liquidate_position_native» : Code :=
 
 def «perps.perps_engine.modify_position» : Code :=
   .seq
-    (.choice
-      (.call "perps.perps_engine.settle_collateral#0"
-        «perps.perps_engine.settle_collateral»)
-      .skip)
-    (.seq
-      (.choice
-        (.call "perps.perps_engine.collect_collateral#1"
-          «perps.perps_engine.collect_collateral»)
-        .skip)
-      (.seq
-        (.choice
-          (.call "perps.perps_engine.settle_collateral#2"
-            «perps.perps_engine.settle_collateral»)
-          .skip)
-        .ret))
+    (.call "perps.perps_engine.apply_margin_change#0"
+      «perps.perps_engine.apply_margin_change»)
+    .ret
 
 def «perps.perps_engine.process_liquidation_candidate_native» : Code :=
   .seq

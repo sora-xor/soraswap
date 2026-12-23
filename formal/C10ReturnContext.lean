@@ -25,7 +25,7 @@ theorem here : first.isSome := by decide +kernel
 def visit := first.get here
 
 def snapshot (gas : Nat) : Snapshot :=
-  ⟨⟨0x130048,0,[],[]⟩,⟨0x700000,[],[]⟩,⟨100000000,3880762,3880762,3780762,gas⟩⟩
+  ⟨⟨0x130048,0,[],[]⟩,⟨0x700000,[],[]⟩,⟨100000000,3912506,3912506,3812506,gas⟩⟩
 
 theorem called : router.calls = some [visit] := by
   have one {α : Type} (l : Option (List α)) (v : α)
@@ -49,7 +49,7 @@ theorem funded :
 
 def wrong :=
   let s := snapshot 501
-  {s with gas := {s.gas with boundary := 3780761}}
+  {s with gas := {s.gas with boundary := 3812505}}
 
 theorem mismatched :
     CodeC10ReturnDispatch.check env router visit child cursor wrong = none := by decide +kernel

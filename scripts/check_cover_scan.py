@@ -14,7 +14,7 @@ MODEL = ROOT / "formal/SoraSwap/CoverScan.lean"
 def check(source: str, model: str):
     # Match every mutable body, including the eligibility predicate, pre-delete
     # tail read, swap, reverse index update and both cursor normalization sites.
-    cover.check(source, cover.MODEL.read_text())
+    cover.check(source, cover.MODEL.read_text(), cover.CUSTODY.read_text())
     words = declarations(permission_tokens(source))["native_lifecycle_tick"][2]
     slot = words.index("tail_seen")
     limit = words[words.index("range") + 2]

@@ -297,7 +297,7 @@ class Publication(unittest.TestCase):
         with (patch.object(frames.access, "check_signed_native", side_effect=change),
               patch.object(frames.access, "signed_native_projection", return_value="joint"),
               patch.object(frames, "cover_routes", return_value="table"),
-              patch.object(frames.subprocess, "run") as run,
+              patch.object(frames.bounded_run, "run") as run,
               patch("builtins.print"),
               self.assertRaisesRegex(ValueError, "changed during")):
             frames.replay("image", self.owners, self.root, self.root, SimpleNamespace(origins=dict), {})
@@ -371,4 +371,4 @@ class Publication(unittest.TestCase):
                           "C10CarrierDisclosure", "C10CarrierExamples", "C10CarrierFixture",
                           "C10CarrierMarks", "C10CarrierArchive", "C10CarrierArchiveScreen",
                           "C10CarrierArchiveFixture"])
-        self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
+        self.assertFalse(any("limit" in c.kwargs for c in run.call_args_list))

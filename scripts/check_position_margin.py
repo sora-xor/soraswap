@@ -66,7 +66,9 @@ def project(source: str) -> str:
         move_asset_if_needed(from: payer, to: PerpsCustodyAccount, asset: PerpsCollateralAsset, amount: amount,);
         PerpsCollateralPoolBalance = PerpsCollateralPoolBalance SLOT_cash amount;""")
     body("owner_withdrawable_surplus()",
-         "return max_int(a: general_surplus() SLOT_surplus PerpsFundingOwedTotal, b: 0);")
+         # `min_int` matters only for a negative owed total, which the model excludes.
+         """let general = general_surplus();
+         return min_int(a: general, b: max_int(a: general SLOT_surplus PerpsFundingOwedTotal, b: 0));""")
     body("required_initial_margin(int size, int mark_price_bps, int leverage_bps)", """
         require(leverage_bps > 0, E::InvalidLeverage);
         let notional = position_notional(size: size, mark_price_bps: mark_price_bps);
@@ -135,12 +137,31 @@ def project(source: str) -> str:
         require(amount SLOT_withdraw 0, E::InvalidAmount); {settle}
         let next_margin = @PositionMargin SLOT_reduction amount;
         require(next_margin >= 0, E::InsufficientMargin);
-        require(next_margin SLOT_remove required_initial_margin(size: @PositionSize, mark_price_bps: mark_price_bps,
-            leverage_bps: @MarketMaxLeverageBps,), E::InitialMargin,);
+        let required = required_initial_margin(size: @PositionSize, mark_price_bps: mark_price_bps,
+            leverage_bps: @MarketMaxLeverageBps,);
+        require(next_margin SLOT_remove required, E::InitialMargin);
         {maintenance("@PositionSize", "@PositionEntryPrice")}
         let settled = settle_collateral(recipient: context::authority(), amount: amount);
         require(settled == amount, E::CollateralPoolSettle); release_margin_reserve(amount: amount);
         PerpsPositionMargin[position_id] = next_margin; {prices} return next_margin;""", public=True)
+    body("apply_margin_change(int realized_pnl, int margin_delta)", """
+        var settled_pnl = realized_pnl;
+        if realized_pnl > 0 {
+            settled_pnl = settle_collateral(recipient: context::authority(),
+                amount: SLOT_payment(a: realized_pnl, b: general_surplus()),);
+        }
+        if realized_pnl < 0 { release_margin_reserve(amount: 0 - realized_pnl); }
+        if margin_delta > 0 {
+            collect_collateral(payer: context::authority(), amount: margin_delta);
+            reserve_margin(amount: margin_delta);
+        }
+        if margin_delta < 0 {
+            let released_margin = 0 - margin_delta;
+            let settled = settle_collateral(recipient: context::authority(), amount: released_margin,);
+            require(settled == released_margin, E::CollateralPoolSettle);
+            release_margin_reserve(amount: released_margin);
+        }
+        return settled_pnl;""")
     body("modify_position(int position_id, int size_delta, int margin_delta, int requested_leverage_bps,)", f"""
         assert_initialized(); assert_position_owner(position_id); {settle}
         let current_size = @PositionSize; let next_size = current_size SLOT_delta size_delta;
@@ -171,21 +192,7 @@ def project(source: str) -> str:
                 leverage_bps: effective_leverage,), E::InitialMargin,);
         }}
         {maintenance("next_size", "entry_price_bps")}
-        if realized_pnl > 0 {{
-            realized_pnl = settle_collateral(recipient: context::authority(),
-                amount: SLOT_payment(a: realized_pnl, b: general_surplus()),);
-        }}
-        if realized_pnl < 0 {{ release_margin_reserve(amount: 0 - realized_pnl); }}
-        if margin_delta > 0 {{
-            collect_collateral(payer: context::authority(), amount: margin_delta);
-            reserve_margin(amount: margin_delta);
-        }}
-        if margin_delta < 0 {{
-            let released_margin = 0 - margin_delta;
-            let settled = settle_collateral(recipient: context::authority(), amount: released_margin,);
-            require(settled == released_margin, E::CollateralPoolSettle);
-            release_margin_reserve(amount: released_margin);
-        }}
+        realized_pnl = apply_margin_change(realized_pnl: realized_pnl, margin_delta: margin_delta,);
         PerpsPositionSize[position_id] = next_size; PerpsPositionMargin[position_id] = next_margin;
         PerpsPositionEntryPrice[position_id] = entry_price_bps;
         PerpsPositionRealizedPnl[position_id] = @PositionRealizedPnl + realized_pnl; {prices}

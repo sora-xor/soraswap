@@ -210,7 +210,7 @@ def extract(hooks: str, options: str) -> str:
                           amount_out: amount_out, current_slot: current_slot,);
         return 1;""", "settle_twamm_slice")
 
-    writer_fields = {"OptFactoryOwner": 8, "OptFactoryAccount": 13, "OptFactorySettlementAsset": 7,
+    writer_fields = {"OptFactoryOwner": 8, "OptFactoryAccount": 10, "OptFactorySettlementAsset": 7,
                      "OptFactorySeriesWriter": 9, "OptFactorySeriesFreeCollateral": 4,
                      "OptFactoryWriterFreeCollateral": 10, "OptFactorySeriesOpenNotional": 10}
     ot, o, _ = parse(options, "OptionsFactory", writer_fields, "move_settlement_asset",
@@ -234,11 +234,13 @@ def extract(hooks: str, options: str) -> str:
         require(OptFactoryWriterFreeCollateral SLOT_available amount, OptionsFactoryError::ReserveInvariant);
         OptFactorySeriesFreeCollateral[series_id] = free SLOT_debit amount;
         OptFactoryWriterFreeCollateral = OptFactoryWriterFreeCollateral SLOT_total amount;""", "debit_writer")
+    match(o["pay_from_custody"], """OptFactoryLastPaidSlot = context::block_height();
+        move_settlement_asset(source: OptFactoryAccount, destination: destination, amount: amount,);""",
+          "pay_from_custody")
     match(o["refund_writer"], """let free = series_free_collateral(series_id: series_id);
         if free SLOT_positive zero_quantity() {
             debit_writer(series_id: series_id, amount: free);
-            move_settlement_asset(source: OptFactoryAccount,
-                destination: OptFactorySeriesWriter.get(series_id).expect(OptionsFactoryError::IndexCorrupt),
+            pay_from_custody(destination: OptFactorySeriesWriter.get(series_id).expect(OptionsFactoryError::IndexCorrupt),
                 amount: free,);
         }
         OptFactorySeriesWriter.remove(series_id);""", "refund_writer")

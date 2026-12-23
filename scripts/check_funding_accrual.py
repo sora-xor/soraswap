@@ -73,7 +73,7 @@ CALLERS = {
     "open_position": "PerpsPositionFundingIndex[position_id]",
     "modify_position": "settle_position_funding(",
     "remove_margin": "settle_position_funding(",
-    "close_position": "settle_position_funding(",
+    "close_position": "settle_and_value(",
     "run_liquidation_pass": "begin_liquidation_scan(",
     "native_lifecycle_tick": "begin_liquidation_scan(",
 }

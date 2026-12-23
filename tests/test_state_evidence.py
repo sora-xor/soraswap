@@ -15,7 +15,7 @@ class StateEvidenceTests(unittest.TestCase):
         src = state_layout.project()
         self.assertEqual(state_layout.TARGET.read_text(), src)
         self.assertEqual(src.count('  | "'), 20)
-        self.assertEqual(src.count('    ⟨'), 603)
+        self.assertEqual(src.count('    ⟨'), 606)
         self.assertIn('⟨"Positions", (some .name), .position⟩', src)
         self.assertIn('⟨"CoverPolicyPayoutAmount", (some .integer), (.scalar .quantity)⟩', src)
 

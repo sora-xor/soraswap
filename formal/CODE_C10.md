@@ -226,15 +226,18 @@ See the [operands and queue tests](../tests/test_c10_dlmm_operands.py),
 
 ## Compiler comparison
 
-Lean accepted **3,831 source obligations and 16,835 bytecode obligations**
+Lean accepted **4,047 source obligations and 16,930 bytecode obligations**
 for the 20 local C10 contracts. The comparison covered **370 of 370
-public functions**. A separate source replay checked the same 3,831
+public functions**. A separate source replay checked the same 4,047
 obligations with arbitrary opening queued balances and supplies.
-The checker matched 873 source clauses at their original locations.
+The checker matched 966 source clauses at their original locations.
 All 20 compiled images and all four direct imports matched the comparison
 reports byte for byte. These counts come from the current C10 exports.
 
 All 20 contracts were compared again after the fixes of December 2026.
+Cover, options and perpetuals were compared once more after they gained
+the recorded reserve, the slot rule and the margin guarantees. The
+images of the other 17 contracts did not change.
 For the [epoch auction](AUCTION_RESUME.md) and
 [perpetual funding](SoraSwap/FundingAccrual.lean) the comparison also
 shaped the code: the price search takes at most two prices per call, and
@@ -245,7 +248,7 @@ The [public access check](../scripts/check_asset_access.py) covered
 all 87 entrypoints that can reach principal asset writes, including
 through imports. Of these, 86 can transfer, four can mint, three can
 burn and one can register an asset definition. These sets overlap.
-The 87 entrypoints have 576 public postconditions with 1,239 checked
+The 87 entrypoints have 606 public postconditions with 1,299 checked
 instances across their returns. As the [coverage table](ASSET_COVERAGE.md)
 details, 80 have explicit final balance and supply conditions. Seven
 delegate writes and require additional reasoning about their callees.
@@ -330,9 +333,9 @@ executor claims about balances and supply unproved.
 ### Replaying the pool, auction, perpetuals and hook
 
 The pool uses a short-circuit test when checking the price impact.
-In the C10 image a direct branch at word 7469 reaches a common test at
-7472 after two instructions on the fallthrough arm. The verifier
-counts from the arm to allow for the optional jump in other layouts.
+Depending on the layout, an arm either jumps to the common test or falls
+through to it. The verifier counts from the arm to allow for that
+optional jump.
 Both arms must reach the proposed instruction with compatible frames.
 Lean checked 1,569 source claims and 1,189 bytecode claims across 29
 public pool functions.
@@ -366,7 +369,7 @@ describes the extra local checks, their inputs and the observer model.
 
 The local C10 build used an Iroha checkout at `7e8dd27921`. Its compiler,
 verifier and VM crates equal those at `73216ee07e` and `cf0ee26667`. The
-20 files contain **99,688 instructions** and **370 public entrypoints**. The
+20 files contain **99,746 instructions** and **370 public entrypoints**. The
 certificate supplies 107 static paths from public roots to transfer,
 mint, burn, registration or nested-call services. The reviewed
 [origin sets](asset_roots.toml) count 87 distinct public writers across
@@ -432,7 +435,7 @@ original file. It records the visited byte PCs in reverse order.
    checks remain premises.
 
 The [predicate certificate](SoraSwap/CodeC10Predicates.lean) scans every
-word, including unreachable code. In the reviewed build all 3,259
+word, including unreachable code. In the reviewed build all 3,282
 conditional branches test for zero or compare signed values. For the
 precise two-run assumptions see [control observations](PRIVACY.md#control-observations).
 
@@ -499,9 +502,9 @@ literal load, strictly increasing callable PCs in range and a callable
 row for every public entry and every direct call. Coverage describes
 what the interpreter can attempt. A step can still reject.
 
-In the reviewed build, 99,688 instructions use 17 opcodes. The 617
-callable rows cover 370 public and 247 private functions. There are
-11,111 pointer loads and 2,621 integer loads. These counts refer to the
+In the reviewed build, 99,746 instructions use 17 opcodes. The 621
+callable rows cover 370 public and 251 private functions. There are
+11,104 pointer loads and 2,621 integer loads. These counts refer to the
 current bundle. Lean checks the proposed scan depths and row counts.
 
 1. [CS1 decoding](SoraSwap/CodeC10Schema.lean) reads exactly the declared
@@ -975,7 +978,7 @@ mint 10, transfer 4 and burn 1. Balances end at 6 and 3 against supply
 and discards the batch. [Nested tests](SoraSwap/CodeC10NestedChecks.lean)
 exercise two levels of dispatch and reject reordered or omitted children.
 The [compiled cover example](C10GuestExamples.lean) also checks that
-the complete 107-step execution has just one principal effect. Its
+the complete 127-step execution has just one principal effect. Its
 25-unit transfer succeeds with 25 available and fails with 24 under
 the fixture's admission and pricing functions.
 
@@ -1333,8 +1336,8 @@ the sum of return charges throughout the tree fits within the sum of the
 root's direct call debits, which fits within the root gas limit.
 
 In the [compiled example](C10ReturnContext.lean), the router calls the
-pool's `execution_account` with synthetic host responses. The 59,072-byte
-pool artifact and 78-byte binding require 3,780,762 gas before entry.
+pool's `execution_account` with synthetic host responses. The 59,568-byte
+pool artifact and 78-byte binding require 3,812,506 gas before entry.
 The child gets 100,000 units and spends 40 installing its result table.
 The [return example](C10ReturnExamples.lean) supplies a final balance of
 501 units. Capturing the 137-byte account costs 300 and publication costs
@@ -1450,7 +1453,8 @@ for what remains public.
 The [compiled example](C10PrincipalContext.lean) replays the cover
 policy manager's `fund_reserve` entry with synthetic host replies and
 separate envelopes for the sender, recipient, asset and amount. It
-reaches the transfer at step 82 and completes at step 107. The
+reaches the transfer at step 82, adds the amount to the recorded
+reserve and completes at step 127. The
 [settlement check](C10PrincipalExamples.lean) moves 0.25 units from
 account 0 to account 1 and preserves supply. The synthetic ledger
 refuses a sender balance one ledger unit below that amount. A private
@@ -1650,7 +1654,7 @@ offline check makes no assertion about the transaction’s chain status.
 ## Signed cover reserve payment
 
 [`CoverPayment.examplePayment`](C10CoverDisclosure.lean) is a closed example of
-[`fund_reserve`](../contracts/cover/policy_manager.ko#L620). It transfers
+[`fund_reserve`](../contracts/cover/policy_manager.ko#L634). It transfers
 0.25 units of the configured settlement asset from the signing account
 to the reserve. Both start and end states are backed. The admission rule
 in the example accepts only this transfer.
@@ -2058,6 +2062,14 @@ It uses one Lean process per image to bound peak memory. The normal
 selector checks still compare the compiler sidecars. The exporter
 does not use a JSON encoding of the signing payload.
 
+Repeat this replay whenever a compiled image changes. Neither Lean gate
+runs it, and its cover, hub, pool and router examples name instruction
+and literal addresses of the current images. An outdated address either
+fails a check or starts a search that does not end. The
+[driver](../scripts/bounded_run.py) therefore measures each Lean process
+from outside, including swapped pages, and stops it at 16 GB. Lean's own
+`-M` limit is not enough because it misses most of that growth.
+
 These checks need no signing secrets and send nothing to a node.
 They prove agreement on the supplied bytes. The trusted inputs include
 compiler and artifact admission, the origin and completeness of the
@@ -2361,12 +2373,12 @@ disagreement between the first collateral check and second read.
 
 | Helper | Entry | Payment | Condition for emitting a transfer |
 |---|---:|---:|---|
-| Cover | 1958 | 2011 | Distinct accounts, using the settlement asset |
+| Cover | 1996 | 2049 | Distinct accounts, using the settlement asset |
 | Launchpad seed | 461 | 501 | Positive amount and distinct accounts, otherwise skip |
 | Margin | 1958 | 2042 | Collateral and vault present, collateral fetch succeeds |
 | Operators | 1273 | 1322 | Distinct accounts |
 | Options | 4884 | 4941 | Positive amount and distinct accounts, using the settlement asset |
-| Perpetuals | 8741 | 8823 | Positive whole amount, distinct accounts and successful conversion |
+| Perpetuals | 9022 | 9104 | Positive whole amount, distinct accounts and successful conversion |
 
 The conditions describe emission. The ledger still checks each
 operation. In particular, the margin helper checks the presence of the
@@ -2488,11 +2500,16 @@ from the person supplying the proofs.
    history used by the principal receipt. Each edge has a reached
    instruction, service ordinal and successful step.
 2. [Check the route](SoraSwap/CodeC10ReserveTrace.lean) through the
-   107 steps of the retained image. The 15 service calls include the
+   127 steps of the current image. The 20 service calls include the
    state reads at steps 19 and 56 and the transfer at 82. Check the
    literal names and schema pointers, the handles passed to unpack,
-   the fields in both returned tables and the transfer registers.
-   No state write or nested call occurs in this service sequence.
+   the fields in the returned tables and the transfer registers.
+   After the transfer the entry reads the recorded reserve, adds the
+   transferred amount and stores that sum at step 115. `increased`
+   proves that these are the same amount and the same sum. No other
+   state write and no nested call occurs. The point proofs in step 4
+   cover the two reads before the transfer. They do not open the
+   recorded reserve.
 3. [Load the four operands](SoraSwap/CodeC10ReservePacket.lean)
    under the principal policy of the single price reading. The amount
    bytes must also equal the initial argument bytes. Require exactly
@@ -2578,7 +2595,7 @@ raw machine memory or establish a live deployment.
 
 The generated `n3xCaller` certificate joins `n3xPlan`, `n3xTrace`,
 `n3xGuards` and `n3xExecution` for the same compiled hub. Positions are
-word offsets in its 2,980-instruction text. A transfer is omitted when
+word offsets in its 3,060-instruction text. A transfer is omitted when
 the corresponding quantity is zero.
 
 | Entrypoint | Initial assertion | Possible writes in program order |
@@ -4406,8 +4423,8 @@ the current reviewed image and exclude unrelated host instructions.
 
 | Call | C10 word index and service |
 |---|---|
-| `deposit` | 875 transfer, 891 mint |
-| `request_redeem` | 2300 burn |
+| `deposit` | 943 transfer, 959 mint |
+| `request_redeem` | 2383 burn |
 | `claim_redeem` | 390 transfer |
 
 For any vault and any prefix of the history, `prefixBudget` proves the

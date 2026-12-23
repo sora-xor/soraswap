@@ -17,6 +17,27 @@ from verify_contract_proofs import ROOT, permission_tokens as tokens
 CONTRACT = ROOT / "contracts/perps/perps_engine.ko"
 MODEL = ROOT / "formal/SoraSwap/PerpsFunding.lean"
 
+def finish(size, margin, paid, unpaid, status, realized):
+    """The last steps of a close and of both liquidations, after the payouts."""
+    return f"""
+        release_margin_reserve(amount: {margin});
+        credit_unsettled_funding(position_id: position_id, market_id: market_id,
+            kept_margin: margin SLOT_kept {paid},);
+        keep_unpaid_funding_owed(position_id: position_id, market_id: market_id,
+            unpaid_payout: {unpaid},);
+        PerpsPositionRealizedPnl[position_id] =
+            PerpsPositionRealizedPnl.get(key: position_id).unwrap_or(default: 0) + {realized};
+        PerpsMarketOpenInterest[market_id] = max_int(
+            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0) - abs_int({size}), b: 0,);
+        release_idle_funding_balance(market_id: market_id);
+        PerpsPositionSize[position_id] = 0;
+        PerpsPositionMargin[position_id] = 0;
+        PerpsPositionMarkPrice[position_id] = mark_price_bps;
+        PerpsPositionIndexPrice[position_id] = index_price_bps;
+        PerpsPositionStatus[position_id] = {status};
+        PerpsPositionQueuedSlot[position_id] = 0;
+        remove_active_position(market_id: market_id, position_id: position_id);"""
+
 
 def project(source: str) -> str:
     words = reviewed_tokens(source)
@@ -55,11 +76,13 @@ def project(source: str) -> str:
         if scaled SLOT_gain 0 { return scaled / SLOT_scale; }
         return 0 - ((SLOT_scale - 1 - scaled) / SLOT_scale);""")
     body("pending_funding", """
-        let market_id = PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0);
+        return pending_funding_for(position_id: position_id,
+            market_id: PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),);""")
+    body("pending_funding_for", """
         let settled_index = PerpsPositionFundingIndex.get(key: position_id).unwrap_or(default: 0);
         let market_index = PerpsMarketFundingIndex.get(key: market_id).unwrap_or(default: 0);
-        return trader_gain(scaled: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
-            * (settled_index SLOT_index market_index),)
+        return trader_gain(scaled: size * (settled_index SLOT_index market_index))
             SLOT_owed PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0);""")
     body("unrealized_pnl", """
         require(entry_price_bps > 0, PerpsEngineError::InvalidEntryPrice);
@@ -87,11 +110,20 @@ def project(source: str) -> str:
             PerpsMarketFundingIndex.get(key: market_id).unwrap_or(default: 0);
         return 1;""")
     body("position_equity", """
+        return position_equity_for(position_id: position_id,
+            market_id: PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0),
+            size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+            entry_price_bps: PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0),
+            mark_price_bps: mark_price_bps,);""")
+    body("position_equity_for", """
         return PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
-            SLOT_pnl unrealized_pnl(size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
-                entry_price_bps: PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0),
+            SLOT_pnl unrealized_pnl(size: size, entry_price_bps: entry_price_bps,
                 mark_price_bps: mark_price_bps,)
-            SLOT_pending pending_funding(position_id: position_id);""")
+            SLOT_pending pending_funding_for(position_id: position_id, market_id: market_id, size: size);""")
+    body("settle_and_value", """
+        settle_position_funding(position_id: position_id);
+        return position_equity_for(position_id: position_id, market_id: market_id, size: size,
+            entry_price_bps: entry_price_bps, mark_price_bps: mark_price_bps,);""")
     body("credit_unsettled_funding", """
         let unpaid = 0 - pending_funding(position_id: position_id);
         if unpaid > 0 && kept_margin > 0 {
@@ -212,25 +244,21 @@ def project(source: str) -> str:
         activate_due_market_terms(market_id: market_id);
         accrue_market_funding(market_id: market_id, mark_price_bps: mark_price_bps,
             index_price_bps: index_price_bps,);
-        settle_position_funding(position_id: position_id);
+        let size = PerpsPositionSize.get(key: position_id).unwrap_or(default: 0);
+        let entry_price_bps = PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0);
+        let equity = settle_and_value(position_id: position_id, market_id: market_id, size: size,
+            entry_price_bps: entry_price_bps, mark_price_bps: mark_price_bps,);
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
-        let payout = max_int(
-            a: position_equity(position_id: position_id, mark_price_bps: mark_price_bps),
-            b: 0,
-        );
+        let payout = max_int(a: equity, b: 0);
         if status == 3 {
             let maintenance = required_maintenance_margin(
-                size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
+                size: size,
                 mark_price_bps: mark_price_bps,
                 maintenance_margin_bps: PerpsMarketMaintenanceMarginBps
                     .get(key: market_id)
                     .unwrap_or(default: 0),
             );
-            require(
-                position_equity(position_id: position_id, mark_price_bps: mark_price_bps)
-                    >= maintenance,
-                PerpsEngineError::PositionQueued,
-            );
+            require(equity >= maintenance, PerpsEngineError::PositionQueued);
             PerpsMarketQueuedLiquidations[market_id] = max_int(
                 a: PerpsMarketQueuedLiquidations.get(key: market_id).unwrap_or(default: 0) - 1,
                 b: 0,
@@ -242,35 +270,8 @@ def project(source: str) -> str:
             recipient: context::authority(),
             amount: SLOT_budget(a: payout, b: position_payout_budget(margin: margin)),
         );
-        release_margin_reserve(amount: margin);
-        credit_unsettled_funding(
-            position_id: position_id,
-            market_id: market_id,
-            kept_margin: margin SLOT_kept settled_payout,
-        );
-        keep_unpaid_funding_owed(
-            position_id: position_id,
-            market_id: market_id,
-            unpaid_payout: payout SLOT_unpaid settled_payout,
-        );
-        PerpsPositionRealizedPnl[position_id] = PerpsPositionRealizedPnl
-                .get(key: position_id)
-                .unwrap_or(default: 0)
-            + (settled_payout - PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0));
-        PerpsMarketOpenInterest[market_id] = max_int(
-            a: PerpsMarketOpenInterest.get(key: market_id).unwrap_or(default: 0)
-                - abs_int(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)),
-            b: 0,
-        );
-        release_idle_funding_balance(market_id: market_id);
-        PerpsPositionSize[position_id] = 0;
-        PerpsPositionMargin[position_id] = 0;
-        PerpsPositionMarkPrice[position_id] = mark_price_bps;
-        PerpsPositionIndexPrice[position_id] = index_price_bps;
-        PerpsPositionStatus[position_id] = 2;
-        PerpsPositionQueuedSlot[position_id] = 0;
-        remove_active_position(market_id: market_id, position_id: position_id);
-        return settled_payout;""")
+        """ + finish("size", "margin", "settled_payout", "payout SLOT_unpaid settled_payout", "2",
+                     "(settled_payout - margin)") + "return settled_payout;")
     body("claim_funding_owed", """
         assert_initialized();
         require(PerpsPositionOwner.contains(position_id), PerpsEngineError::PositionMissing);

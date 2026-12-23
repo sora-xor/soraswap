@@ -113,7 +113,7 @@ theorem arithmetic (mem : x ∈ compiled) (pool : x.file.owner = CodePoolABI.own
     let net := SwapArithmetic.Projection.adjusted c amount
     CodePoolInverse.runFill x.file c bin limit payable =
       some (SwapArithmetic.Projection.fill c bin limit payable) ∧
-    0 < 1_000_000 - rate ∧ CodePoolInverse.dispatch x.file 2908 [amount,rate] = some net ∧
+    0 < 1_000_000 - rate ∧ CodePoolInverse.dispatch x.file 2991 [amount,rate] = some net ∧
     net + (amount * rate + 999_999) / 1_000_000 = amount := by
   have table := CodePoolInverse.checked (poolImage.all x mem pool).arithmetic
   exact ⟨poolArithmetic mem pool _ bin limit payable,FeeHistory.charge init history params table amount⟩

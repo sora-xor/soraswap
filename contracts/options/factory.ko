@@ -74,6 +74,8 @@ seiyaku OptionsFactory {
     state int OptFactoryOracleStaleSlots;
     state quantity OptFactoryReservedCollateral;
     state quantity OptFactoryWriterFreeCollateral;
+    // The slot of custody's last payment. See `withdraw_surplus`.
+    state int OptFactoryLastPaidSlot;
     state quantity OptFactoryPremiumAccrued;
     state quantity OptFactorySettledPayouts;
 
@@ -259,6 +261,16 @@ seiyaku OptionsFactory {
         );
     }
 
+    // Every payment out of custody goes through here. See `withdraw_surplus`.
+    fn pay_from_custody(AccountId destination, quantity amount) {
+        OptFactoryLastPaidSlot = context::block_height();
+        move_settlement_asset(
+            source: OptFactoryAccount,
+            destination: destination,
+            amount: amount,
+        );
+    }
+
     fn factory_balance() -> quantity {
         return ledger::asset::balance(
             account: OptFactoryAccount,
@@ -298,8 +310,7 @@ seiyaku OptionsFactory {
         let free = series_free_collateral(series_id: series_id);
         if free > zero_quantity() {
             debit_writer(series_id: series_id, amount: free);
-            move_settlement_asset(
-                source: OptFactoryAccount,
+            pay_from_custody(
                 destination: OptFactorySeriesWriter
                     .get(series_id)
                     .expect(OptionsFactoryError::IndexCorrupt),
@@ -469,6 +480,7 @@ seiyaku OptionsFactory {
     }
 
     fn close_position(int position_id, quantity desired_payout) -> quantity
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(result <= desired_payout)
         ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))
         ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
@@ -498,8 +510,7 @@ seiyaku OptionsFactory {
         let payout = min_quantity(left: desired_payout, right: collateral);
         // No balance read here: anyone can settle, and a caller needs a ledger
         // permission to read the custody account. A short balance fails the transfer.
-        move_settlement_asset(
-            source: OptFactoryAccount,
+        pay_from_custody(
             destination: OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner),
             amount: payout,
         );
@@ -745,6 +756,7 @@ seiyaku OptionsFactory {
         OptFactoryOracleStaleSlots = stale_slots;
         OptFactoryReservedCollateral = zero_quantity();
         OptFactoryWriterFreeCollateral = zero_quantity();
+        OptFactoryLastPaidSlot = -1;
         OptFactoryPremiumAccrued = zero_quantity();
         OptFactorySettledPayouts = zero_quantity();
         OptFactoryAutomationExecutor = context::authority();
@@ -798,6 +810,9 @@ seiyaku OptionsFactory {
     kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps)
         ensures(context::authority() == old(OptFactoryOwner))
         ensures(amount > 0)
+        // Custody has paid nothing else in this slot, and pays no second surplus in it.
+        ensures(old(OptFactoryLastPaidSlot) != context::block_height())
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(
             forall(AccountId who, AssetDefinitionId coin:
                 ledger::asset::balance(account: who, asset_definition: coin) ==
@@ -812,13 +827,16 @@ seiyaku OptionsFactory {
     {
         assert_owner();
         require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
-        // Reserved collateral and the writers' balances are never surplus.
+        // Reserved collateral and the writers' balances are never surplus. The ledger balance
+        // excludes payments queued earlier in the same transaction, so it shows a surplus only
+        // while custody has paid nothing in this slot.
         require(
-            factory_balance()
-                >= OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral + amount,
+            OptFactoryLastPaidSlot != context::block_height()
+                && factory_balance()
+                    >= OptFactoryReservedCollateral + OptFactoryWriterFreeCollateral + amount,
             OptionsFactoryError::InsufficientReserve,
         );
-        move_settlement_asset(source: OptFactoryAccount, destination: recipient, amount: amount);
+        pay_from_custody(destination: recipient, amount: amount);
     }
 
     kotoage fn sync_automation(
@@ -1016,6 +1034,7 @@ seiyaku OptionsFactory {
     // The writer takes free balance: collateral no open position reserves,
     // premiums and collateral that settlements released.
     kotoage fn withdraw_series_collateral(int series_id, quantity amount) authorize(AssetOps)
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(
             context::authority() == old(OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount))
         )
@@ -1038,8 +1057,7 @@ seiyaku OptionsFactory {
             OptionsFactoryError::WriterMismatch,
         );
         debit_writer(series_id: series_id, amount: amount);
-        move_settlement_asset(
-            source: OptFactoryAccount,
+        pay_from_custody(
             destination: context::authority(),
             amount: amount,
         );
@@ -1053,6 +1071,10 @@ seiyaku OptionsFactory {
         ensures(context::block_height() >= old(OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0)))
         ensures(!OptFactorySeriesWriter.contains(series_id))
         ensures(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0) == 0)
+        ensures(
+            old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) == 0
+                || OptFactoryLastPaidSlot == context::block_height()
+        )
         ensures(
             forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
                 old(ledger::asset::total_supply(asset_definition: coin)))
@@ -1200,6 +1222,7 @@ seiyaku OptionsFactory {
     }
 
     kotoage fn exercise_shout_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(context::authority() == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)))
         ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
         ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
@@ -1254,6 +1277,7 @@ seiyaku OptionsFactory {
     }
 
     kotoage fn exercise_outperformance_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(context::authority() == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)))
         ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
         ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
@@ -1289,6 +1313,7 @@ seiyaku OptionsFactory {
     // its final result. The owner is paid what is due and the writer gets the
     // rest of the position's collateral back.
     kotoage fn settle_expired_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(OptFactoryLastPaidSlot == context::block_height())
         ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
         ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
         ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))

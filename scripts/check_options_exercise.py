@@ -34,7 +34,7 @@ FIELDS = {
 
 
 def project(source: str) -> str:
-    custody.check(source, custody.MODEL.read_text())
+    custody.check(source, custody.MODEL.read_text(), custody.CUSTODY.read_text())
     mutators = {"apply_oracle_series_settlement", "apply_oracle_shout_mark", "publish_shout_mark",
                 "settle_shout_series", "settle_outperformance_series", "configure_oracle_authority",
                 "configure_oracle_stale_slots", "native_lifecycle_tick"}
