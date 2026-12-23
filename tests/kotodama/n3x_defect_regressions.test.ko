@@ -5,15 +5,11 @@ module N3xDefectRegressions {
     // The vault is its own account. USDC and KUSD share one registered asset
     // because these tests only deposit USDT.
     fixture hub_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("vault", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("user", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("owner");
+        actor("vault");
+        actor("user");
         caller("owner");
-        grant_permission("owner", "read_assets:sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF");
+        grant_permission("owner", "read_assets:vault");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_permission("user", "AssetOps");
@@ -22,7 +18,6 @@ module N3xDefectRegressions {
         register_asset_definition(AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"));
         register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
         set_balance("user", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
-        set_balance("vault", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 50);
         grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
         grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
         grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
@@ -131,11 +126,7 @@ module N3xDefectRegressions {
     // entry points with real balances. The test host registers every asset
     // with whole units only, so deposit fees round down to whole units.
     fixture three_coin_hub {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
+        actor("owner");
         actor("vault");
         actor("holder");
         actor("trader");
@@ -306,6 +297,50 @@ module N3xDefectRegressions {
         );
         test::assert_eq(actual: redeemed, expected: 2970);
         assert_basket(1000, 1000, 1000, 3000);
+    }
+
+    // Use the same uneven opening basket as the smoke forecast regression.
+    #[test(fixture = "three_coin_hub")]
+    fn redemption_quote_matches_the_sum_of_rounded_net_legs() {
+        open_hub(mint_fee_bps: 100, redeem_fee_bps: 100);
+        set_tolerance(1000);
+        let first = holder_deposits(4, 3, 3);
+        set_tolerance(10);
+        let minted = trader_deposits(300, 300, 300);
+        test::assert_eq(actual: minted, expected: 891);
+        assert_basket(301, 300, 300, 901);
+        // Gross shares are 297, 296 and 296. Each leg pays a fee of two.
+        let quote = test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "quote_redeem",
+            arguments: { n3x_amount: minted },
+        );
+        test::assert_eq(actual: quote, expected: 883);
+        let outputs = test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "quote_redemption_assets",
+            arguments: { n3x_amount: minted },
+        );
+        test::assert_eq(actual: outputs.0, expected: 295);
+        test::assert_eq(actual: outputs.1, expected: 294);
+        test::assert_eq(actual: outputs.2, expected: 294);
+        assert_basket(301, 300, 300, 901);
+        let paid = test::invoke_kotoage_as(
+            actor: "trader",
+            kotoage: "burn_and_redeem",
+            arguments: { n3x_amount: minted },
+        );
+        test::assert_eq(actual: paid, expected: quote);
+        assert_basket(4, 4, 4, 10);
+        let remaining = test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "burn_and_redeem",
+            arguments: { n3x_amount: first },
+        );
+        test::assert_eq(actual: remaining, expected: 12);
+        assert_basket(0, 0, 0, 0);
+        test::assert_eq(actual: MintFeesAccrued, expected: 9);
+        test::assert_eq(actual: RedeemFeesAccrued, expected: 6);
     }
 
     // With the built-in tolerance of 0 the first deposit has to be exactly in
@@ -482,11 +517,7 @@ module N3xDefectRegressions {
     // The three coins as in three_coin_hub, with holder and trader each
     // holding 10^51 of every coin: more than the hub's basket cap of 10^46.
     fixture three_coin_hub_at_scale {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
+        actor("owner");
         actor("vault");
         actor("holder");
         actor("trader");

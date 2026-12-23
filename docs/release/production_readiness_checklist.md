@@ -6,7 +6,7 @@ This checklist is the repo-wide release gate for SoraSwap. Taira is the canonica
 - SoraSwap pins Taira to chain `fc56984b-2be7-431d-840e-21514d1883f0` with NetworkId `hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94` and account-chain discriminant `369`. These values are protocol constants, not operator overrides.
 - On 2026-12-02 a read-only `iroha.blocks.get` query to `https://taira.sora.org/v1/mcp` returned height 1 with hash `hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774`. Preflight requires the live block to match the pinned NetworkId before it can accept the saved snapshot or signed probe.
 - No retained SoraSwap release artifact proves this identity yet. Retained earlier testnet artifacts are historical diagnostics and cannot be reused as first-release evidence.
-- Current `deployments/testnet/preflight.latest.json` is missing. The retained chain snapshot targets retired chain `809574f5-fee7-5e69-bfcf-52451e42d50f`, block-1 `2d6b6dacb68b2aca1d0d8e7c9c548da480e061183c7531b3030f0ce6ae519117`. The release gate is blocked before current-chain preflight; historical reports prove no current runtime capability.
+- The retained `deployments/testnet/preflight.latest.json` from `20261212T160511Z` is blocked. The observed NetworkId differed from the required value, so no current chain fingerprint was established. The retained chain snapshot targets retired chain `809574f5-fee7-5e69-bfcf-52451e42d50f`, block-1 `2d6b6dacb68b2aca1d0d8e7c9c548da480e061183c7531b3030f0ce6ae519117`. The release gate is blocked before current-chain preflight; historical reports prove no current runtime capability.
 - Release remains fail-closed until operators refresh `chain.latest.json` from the upgraded Taira runtime and then regenerate preflight, signed nested-call, deploy/contracts, RWA-mode, smoke, console, trader, and trader API evidence against the exact current identity. A historical success or rejection cannot be reused as current evidence.
 - Public preflight commands now default `SORASWAP_SKIP_IROHA_CLI_BUILD=1` when unset, so Taira/production status checks do not start a sibling `cargo build` unless an operator explicitly sets `SORASWAP_SKIP_IROHA_CLI_BUILD=0`.
 - Production cutover is still separate and additionally waits on a ready current Taira preflight: production config, chain snapshot, mutation consent, signer/oracle custody, production nested-call evidence, and production release evidence must be completed before any production claim.
@@ -14,7 +14,7 @@ This checklist is the repo-wide release gate for SoraSwap. Taira is the canonica
 
 ## Current Local Evidence Baseline
 - The full isolated run on Iroha `0bf8f8a458` completed all six deployment phases for 20 contracts. The chain, deploy, contracts and full smoke reports share genesis block `3bbd860a3ea430f12eb1b2d14e7a64c22f5d2318cef92202d77ed3ef718aabff`.
-- Current primitive telemetry at `artifacts/telemetry/defi_2026_primitives_latest.json` has `generated_at: "2026-12-03T04:57:47.029Z"`.
+- Current primitive telemetry at `artifacts/telemetry/defi_2026_primitives_latest.json` has `generated_at: "2026-12-12T04:45:39.755Z"`.
 
 ## Required Local Acceptance
 - `make lint`
@@ -36,8 +36,9 @@ This checklist is the repo-wide release gate for SoraSwap. Taira is the canonica
 - `make test-local-foundation-isolated`
 
 Current acceptance state:
-- The four retained full-run reports cover the current 20-contract manifest on one fresh local chain fingerprint. The independent foundation run deployed six contracts and recorded seven smoke transactions. Signed release candidates must regenerate the full evidence with their pinned binaries.
-- The retained primitive telemetry is `artifacts/telemetry/defi_2026_primitives_latest.json` with `generated_at: "2026-12-03T04:57:47.029Z"`. It is simulation evidence, not a substitute for local deployment evidence.
+- The signed candidate must deploy the current 20-contract manifest on one fresh local chain fingerprint. Its chain, deploy, contracts and smoke reports must all identify that same run.
+- The full `*.latest.json` reports cover 20 contracts at `0bf8f8a458`. The December 12 development run used the `0915a415a8` compiler and the `a53eccf28b` node. Its separate timestamped reports cover 20 contracts, 99 smoke transactions, 79 view results and seven expected rejections. The `750768e1cc` compiler produced identical bytecode and ABI hashes. The December 13 foundation run used that compiler with the `0915a415a8` node, deployed six contracts and recorded seven smoke transactions and 14 view results. Signed release candidates must regenerate the full evidence with their pinned binaries.
+- The retained primitive telemetry is `artifacts/telemetry/defi_2026_primitives_latest.json` with `generated_at: "2026-12-12T04:45:39.755Z"`. It is simulation evidence, not a substitute for local deployment evidence.
 - Static acceptance validates only timestamped evidence paths that actually exist. Historical deployment diagnostics cannot satisfy current release gates.
 - The full smoke report includes the committed atomic token launch, the three observations needed to claim the cover policy, and its settled payout. The evidence checker requires a fourth observation hash when the on-chain count reaches four.
 
@@ -142,4 +143,4 @@ The 2026-10-24 compiler/API migration regenerated local bytecode, native manifes
 | `deployments/testnet/deploy.latest.json` | `20260601T052824Z` |
 | `deployments/testnet/nested_call_probe.latest.json` | `20260601T051817Z` |
 | `deployments/testnet/smoke.latest.json` | `20260602T135416Z` |
-| `artifacts/telemetry/defi_2026_primitives_latest.json` | `2026-12-03T04:57:47.029Z` |
+| `artifacts/telemetry/defi_2026_primitives_latest.json` | `2026-12-12T04:45:39.755Z` |

@@ -170,6 +170,27 @@ module VaultsManagerRegressions {
         );
     }
 
+    #[test(fixture = "vault_actors")]
+    fn redemption_must_be_payable_in_the_underlying_asset_before_burning() {
+        open_vault(1);
+        alice_deposits(2);
+        let request_id = Name::parse("fractional");
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "request_redeem",
+            arguments: { vault_id: vault(), request_id: request_id, shares: 0.5 },
+            expected: VaultError::InvalidAssetPrecision,
+        );
+        test::assert_eq(actual: tokens_of(test::actor_account("alice")), expected: 2);
+        test::assert(VaultTotalShares.get(key: vault()).unwrap_or(default: 0) == 2);
+        test::assert(VaultTotalAssets.get(key: vault()).unwrap_or(default: 0) == 2);
+        test::assert(VaultPendingAssets.get(key: vault()).unwrap_or(default: 1) == 0);
+        alice_requests(request_id, 2);
+        test::set_block_height(height: 101);
+        alice_claims(request_id);
+        test::assert_eq(actual: vault_assets_held(), expected: 0);
+    }
+
     // Audit finding 13: Alice deposits, hands her share tokens to Bob, and
     // the deposit could be redeemed by neither.
     #[test(fixture = "vault_actors")]

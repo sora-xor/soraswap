@@ -11,7 +11,8 @@ ASSET = "6pEP9RjNoZ7beWkT3pLfKoM1dyfi"
 
 
 class LaunchpadTokenSmokeTests(unittest.TestCase):
-    def smoke(self, *, owner="factory-subject", home="issuance.universal", supply="150", held="125", surplus="25", state=None):
+    def smoke(self, *, owner="factory-subject", home="issuance.universal", supply="150", held="125", surplus="25",
+              state=None, height=50):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             payload = directory / "payload.json"
@@ -32,7 +33,7 @@ ensure_launchpad_token_issuance_domain() {
 }
 contract_subject_account_for_literal() { print factory-subject; }
 ensure_soraswap_contract_deploy_bin() { SORASWAP_ACTIVE_CONTRACT_DEPLOY_BIN="$NATIVE_BIN"; }
-soraswap_current_block_height() { print 50; }
+soraswap_current_block_height() { print -r -- "$HEIGHT"; }
 call_contract_and_wait() {
   [[ "$1 $2 $3" == 'selected.toml factory-address create_token_sale' ]] || return 81
   print -r -- "$4" > "$PAYLOAD_FILE"
@@ -51,7 +52,7 @@ asset_value_for_account_id() {
 }
 smoke_launchpad_token_creation selected.toml factory-address payment-asset run_1
 '''], cwd=ROOT, text=True, capture_output=True, env={**os.environ,
-                "REAL_ROOT": str(ROOT), "NATIVE_BIN": str(native), "PAYLOAD_FILE": str(payload),
+                "REAL_ROOT": str(ROOT), "NATIVE_BIN": str(native), "PAYLOAD_FILE": str(payload), "HEIGHT": str(height),
                 "HELD": held, "SURPLUS": surplus, "STATE": json.dumps(state or [1,150,100,25]),
                 "DEFINITION": json.dumps({"id":ASSET,"owning_domain":home,"owned_by":owner,
                     "balance_scope_policy":"Global","total_quantity":supply})})
@@ -69,6 +70,18 @@ smoke_launchpad_token_creation selected.toml factory-address payment-asset run_1
         self.assertEqual(evidence["transaction_hash"], "transaction-hash")
         self.assertEqual(evidence["factory_balance"], "125")
         self.assertEqual(evidence["surplus_balance"], "25")
+
+    def test_creation_requires_a_committed_height_and_reachable_claim_window(self):
+        maximum = 2**64 - 1
+        result, payload = self.smoke(height=maximum - 2000)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(payload["claim_start_slot"], str(maximum - 1000))
+        self.assertEqual(payload["claim_end_slot"], str(maximum))
+        for height in (0, maximum - 1999):
+            with self.subTest(height=height):
+                result, payload = self.smoke(height=height)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(payload)
 
     def test_incorrect_owner_home_supply_or_reserves_fails(self):
         for kwargs in [{"owner":"foreign"},{"home":"foreign.universal"},{"supply":"151"},

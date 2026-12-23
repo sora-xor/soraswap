@@ -5,23 +5,37 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import mimetypes
+import re
 import socketserver
 import sys
+import unicodedata
 import urllib.parse
 import urllib.request
 import urllib.error
 from http import HTTPStatus
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import serve_contract_console as contract_console
+from secure_client_config import _decode_output_escapes, event_restart_tails
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GAS_LIMIT = 1500000
 DEFAULT_ROUTER_CONTRACT_KEY = "dlmm.dlmm_router"
+LAUNCHPAD_CONTRACT_KEY = "launchpad.sale_factory"
+ALLOCATION_FIELDS = (
+    "AllocationSale", "AllocationBuyer", "AllocationPaymentAmount", "AllocationSaleAmount",
+    "AllocationClaimed", "AllocationRefunded",
+)
+SALE_PAYOUT_FIELDS = (
+    "SaleAsset", "PaymentAsset", "Closed", "Successful", "Seeded", "SeedDeadlineSlot",
+    "ClaimInventory", "ClaimStartSlot", "ClaimEndSlot",
+)
 DEFAULT_READ_PROXY_LIMIT_CAP = 500
 DEFAULT_READ_PROXY_OFFSET_CAP = 10000
 DEFAULT_SSE_QUERY_TEXT_CAP = 256
@@ -46,6 +60,57 @@ READ_PROXY_INT_QUERY_LIMITS_BY_PATH = {
         "bucket_secs": {"default": 3600, "minimum": 1, "maximum": 86400},
     },
 }
+
+
+class LaunchpadReadError(ValueError):
+    """A local validation message safe for the allocation response."""
+
+
+def launchpad_name(value: object) -> str:
+    # Iroha Name is a canonical, case-sensitive UTF-8 key. Never rewrite a
+    # pasted ID into the key of a different sale or allocation.
+    if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 255:
+        raise LaunchpadReadError("Expected a non-empty Launchpad name of at most 255 UTF-8 bytes.")
+    if not unicodedata.is_normalized("NFC", value) or re.search(
+        r"[\s@#$\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", value
+    ):
+        raise LaunchpadReadError("Invalid Launchpad name. Copy the exact ID from the contribution.")
+    return value
+
+
+def decode_launchpad_record(
+    result: dict[str, Any], address: str, paths: list[str]
+) -> dict[str, str]:
+    """Accept only a complete, ordered exact-state response for the selected factory."""
+    data = result.get("response_json")
+    if (
+        result.get("ok") is not True or result.get("incomplete")
+        or not isinstance(data, dict)
+        or set(data) != {"contract_address", "paths", "entries", "offset", "limit"}
+        or data["contract_address"] != address or data["paths"] != paths
+        or type(data["offset"]) is not int or data["offset"] != 0
+        or type(data["limit"]) is not int or data["limit"] != len(paths)
+        or not isinstance(data["entries"], list) or len(data["entries"]) != len(paths)
+    ):
+        raise LaunchpadReadError("Could not verify the exact Launchpad state response.")
+    values = {}
+    for path, entry in zip(paths, data["entries"], strict=True):
+        field = path.split("/", 1)[0]
+        if not isinstance(entry, dict) or entry.get("path") != path:
+            raise LaunchpadReadError("Unexpected Launchpad record selector.")
+        if entry == {"path": path, "found": False} and entry["found"] is False:
+            if field == "SeedDeadlineSlot":
+                continue
+            if field == "AllocationSale":
+                raise LaunchpadReadError("This allocation does not exist. Check the allocation ID.")
+        value = entry.get("value_json")
+        if (
+            set(entry) != {"path", "found", "value_json"} or entry["found"] is not True
+            or not isinstance(value, str) or not value or value != value.strip()
+        ):
+            raise LaunchpadReadError(f"Missing or invalid Launchpad field {field}.")
+        values[field] = value
+    return values
 
 
 def _first_query_value(value: str | list[str] | tuple[str, ...] | None) -> str | None:
@@ -174,6 +239,83 @@ def read_bounded_sse_line(upstream: Any) -> bytes:
     return line
 
 
+def checked_sse_tail(tail: bytes, line: bytes, tokens: tuple[bytes, ...]) -> bytes:
+    """Reject exact credential echoes, including matches crossing reads."""
+    window = tail + line
+    if any(token in window for token in tokens):
+        raise OSError("SSE response suppressed")
+    keep = max((len(token) for token in tokens), default=0)
+    return window[-keep:] if keep else b""
+
+
+def checked_event_seeds(
+    signer: contract_console.SignerBinding, tails: tuple[bytes, ...], line: bytes,
+) -> tuple[bytes, ...]:
+    """Keep bounded history separately for each reading of the stream."""
+    if not contract_console.protected_keys(signer):
+        return tails
+    decoded = _decode_output_escapes(line)
+    # Compact before retaining history. Whitespace between Base64 digits
+    # may span arbitrarily many physical lines.
+    table = bytes.maketrans(b"-_", b"+/")
+    views = (line, decoded, line.translate(table, b" \t\n\v\f\r"),
+             decoded.translate(table, b" \t\n\v\f\r"))
+    windows = tuple(tail + view for tail, view in zip(tails[:4], views, strict=True))
+    for window in dict.fromkeys(windows):
+        contract_console.require_seed_free(signer, window)
+    # A fresh decoder may start inside an escape on an earlier line.
+    # Subsequent complete lines append exactly their normal compact view.
+    # A crossing frame uses at most 44 compact bytes on either side.
+    packed = views[3]
+    restarts = event_restart_tails(line)
+    for tail in tails[4:]:
+        if packed:
+            contract_console.require_seed_free(signer, tail + packed[:44])
+        if len(packed) < 44:
+            restarts.add((tail + packed)[-44:])
+    if len(restarts) > 1024:
+        raise ValueError("too many event stream continuations")
+    extra = tuple(t for t in restarts if not windows[3].endswith(t))
+    return tuple(window[-256:] for window in windows) + extra
+
+
+def open_event_stream(
+    torii_url: str, upstream_path: str, query: dict[str, str],
+    signer: contract_console.SignerBinding,
+) -> Any:
+    if upstream_path not in ("/v1/events/sse", "/v1/contracts/events/sse"):
+        raise ValueError("invalid SSE path")
+    authenticated = signer.basic_auth is not None
+    origin = contract_console.url_origin(torii_url, require_https=authenticated, require_root=True)
+    target = f"{torii_url.rstrip('/')}{upstream_path}"
+    if contract_console.url_origin(target, require_https=authenticated) != origin:
+        raise ValueError("invalid SSE origin")
+    if query:
+        target += "?" + urllib.parse.urlencode(query)
+    contract_console.require_seed_free(signer, target.encode("utf-8"))
+    contract_console.require_seed_free(signer, urllib.parse.unquote_to_bytes(target))
+    contract_console.require_seed_free(signer, urllib.parse.unquote_to_bytes(target.replace("+", " ")))
+    contract_console.require_seed_free(signer, b"text/event-stream")
+    for login in contract_console.protected_logins(signer):
+        contract_console.require_basic_request_free(login, target, "text/event-stream")
+    request = urllib.request.Request(target, headers={"Accept": "text/event-stream"}, method="GET")
+    if signer.basic_auth is not None:
+        if not signer.torii_url or contract_console.url_origin(
+            signer.torii_url, require_https=True, require_root=True
+        ) != origin:
+            raise ValueError("SSE credential origin mismatch")
+        login, password = signer.basic_auth
+        contract_console.require_seed_free(signer, f"{login}:{password}".encode("utf-8"))
+        token = base64.b64encode(f"{login}:{password}".encode("utf-8")).decode("ascii")
+        request.add_unredirected_header("Authorization", f"Basic {token}")
+    opener = urllib.request.build_opener(contract_console.NoRedirectHandler())
+    try:
+        return opener.open(request, timeout=300)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+
+
 class FastThreadingHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)
@@ -187,6 +329,10 @@ class TraderUiState:
         self.repo_root = repo_root
         self.ui_root = repo_root / "ui" / "trader"
         self.contract_console_state = contract_console.ContractConsoleState(repo_root, signers)
+
+    @property
+    def signers(self) -> dict[str, contract_console.SignerBinding]:
+        return self.contract_console_state.signers
 
     def list_environments(self) -> list[str]:
         return self.contract_console_state.list_environments()
@@ -230,18 +376,30 @@ class TraderUiState:
             warnings=[],
             source="none",
         )
-        return loaded, signer
+        return loaded, contract_console.with_profile_guards(signer, self.contract_console_state.signers)
 
 
 class TraderUiHandler(BaseHTTPRequestHandler):
     server_version = "SoraSwapTraderUi/0.1"
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if not contract_console.local_request_allowed(self):
+            contract_console.send_browser_error(self, HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        contract_console.send_browser_error(self, code)
 
     @property
     def state(self) -> TraderUiState:
         return self.server.state  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        sys.stderr.write(f"[trader-ui] {self.address_string()} - {contract_console.redact_access_log_message(fmt % args)}\n")
+        line = f"[trader-ui] {self.address_string()} - {contract_console.redact_access_log_message(fmt % args)}\n"
+        contract_console.emit_access_log(self.state.contract_console_state.signers, line)
 
     def resolve_proxy_environment(
         self, environment: str
@@ -287,9 +445,10 @@ class TraderUiHandler(BaseHTTPRequestHandler):
                 basic_auth=signer.basic_auth,
                 timeout=timeout,
                 canonical_signer=signer,
+                environment=environment,
             )
-        except (OSError, ValueError) as exc:
-            raise ConnectionError(f"failed to reach {torii_url}{path}: {exc}") from exc
+        except (OSError, ValueError, HTTPException):
+            raise ConnectionError("Torii request failed.") from None
 
         return contract_console.build_proxy_result(
             environment=environment,
@@ -401,38 +560,19 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
-        request_query = bounded_sse_proxy_query(query_params)
-        upstream_query = urllib.parse.urlencode(request_query, doseq=True)
-        upstream_url = f"{torii_url}{upstream_path}"
-        if upstream_query:
-            upstream_url = f"{upstream_url}?{upstream_query}"
-
-        headers = {"Accept": "text/event-stream"}
-        if signer.basic_auth:
-            token = base64.b64encode(
-                f"{signer.basic_auth[0]}:{signer.basic_auth[1]}".encode("utf-8")
-            ).decode("ascii")
-            headers["Authorization"] = f"Basic {token}"
-
-        request = urllib.request.Request(upstream_url, headers=headers, method="GET")
         try:
-            upstream = urllib.request.urlopen(request, timeout=300)
-        except urllib.error.HTTPError as exc:
-            try:
-                body = contract_console.read_limited_text(exc)
-            except OSError as read_error:
-                body = str(read_error)
-            contract_console.json_response(
-                self,
-                HTTPStatus.BAD_GATEWAY,
-                {"ok": False, "error": f"SSE upstream rejected request: {body or exc.reason}"},
+            logins = contract_console.protected_logins(signer)
+            tokens = tuple(
+                token.encode("utf-8")
+                for login in logins
+                for token in contract_console._response_credential_tokens(login, None)
             )
-            return
-        except OSError as exc:
+            upstream = open_event_stream(torii_url, upstream_path, bounded_sse_proxy_query(query_params), signer)
+        except (OSError, ValueError, HTTPException):
             contract_console.json_response(
                 self,
                 HTTPStatus.BAD_GATEWAY,
-                {"ok": False, "error": f"failed to open SSE stream from {upstream_url}: {exc}"},
+                {"ok": False, "error": "SSE upstream unavailable"},
             )
             return
 
@@ -440,19 +580,30 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
             contract_console.send_browser_security_headers(self)
             self.end_headers()
 
+            tail = decoded_tail = b""
+            seed_tails = (b"",) * 4
             while True:
                 line = read_bounded_sse_line(upstream)
                 if not line:
                     break
-                self.wfile.write(line)
+                tail = checked_sse_tail(tail, line, tokens)
+                if tokens:
+                    decoded_tail = checked_sse_tail(decoded_tail, _decode_output_escapes(line), tokens)
+                seed_tails = checked_event_seeds(signer, seed_tails, line)
+                for login in logins:
+                    contract_console.require_basic_free(login, line)
+                if self.wfile.write(line) != len(line):
+                    break
                 self.wfile.flush()
-        except OSError:
-            return
-        except (BrokenPipeError, ConnectionResetError):
+                # A physical LF cannot be part of an escape. Only EOF can
+                # produce a shorter final line without this boundary.
+                if not line.endswith(b"\n"):
+                    break
+        except (OSError, ValueError, HTTPException):
             return
         finally:
             upstream.close()
@@ -596,9 +747,67 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             return
         self.serve_static(parsed.path)
 
+    def handle_launchpad_allocation(self, body: dict[str, Any]) -> None:
+        """Look up one signer's allocation without exposing an arbitrary state proxy."""
+        try:
+            if set(body) != {"environment", "authority", "contract_address", "allocation"}:
+                raise LaunchpadReadError("Expected environment, authority, contract_address and allocation.")
+            environment, authority = body["environment"], body["authority"]
+            if not isinstance(environment, str) or not isinstance(authority, str):
+                raise LaunchpadReadError("Expected a named environment and signing account.")
+            record, signer, torii_url = self.resolve_proxy_environment(environment)
+            contract_console.require_bound_request_signer(signer, authority=authority, environment=environment)
+            factories = [item["contract_address"] for item in record["contracts"]
+                         if item["contract_key"] == LAUNCHPAD_CONTRACT_KEY]
+            address = body["contract_address"]
+            if not isinstance(address, str) or not address or factories != [address]:
+                raise LaunchpadReadError("Select the deployed Launchpad sale factory for this environment.")
+            allocation = launchpad_name(body["allocation"])
+            allocation_key = json.dumps(allocation, ensure_ascii=False)
+
+            def read(paths: list[str]) -> dict[str, str]:
+                result = self.execute_upstream_request(
+                    environment=environment, signer=signer, torii_url=torii_url, mode="read",
+                    path="/v1/contracts/state",
+                    query={"contract_address": address, "paths": ",".join(paths),
+                           "include_value": "false", "decode": "json"},
+                    timeout=10,
+                )
+                values = decode_launchpad_record(result, address, paths)
+                if values["AllocationBuyer"] != authority:
+                    raise LaunchpadReadError("This allocation does not belong to the signing account.")
+                return values
+
+            # Discover the sale, then read both records in one request. Never
+            # combine a payment from one allocation with another sale's terms.
+            paths = [f"{field}/json-{allocation_key}" for field in ALLOCATION_FIELDS]
+            sale = launchpad_name(read(paths[:2])["AllocationSale"])
+            sale_key = json.dumps(sale, ensure_ascii=False)
+            values = read(paths + [f"{field}/json-{sale_key}" for field in SALE_PAYOUT_FIELDS])
+            if values["AllocationSale"] != sale:
+                raise LaunchpadReadError("The allocation's sale changed. Review it again.")
+            if (values["Successful"] == "1") != ("SeedDeadlineSlot" in values):
+                raise LaunchpadReadError("Could not verify the sale's seeding deadline.")
+        except KeyError:
+            contract_console.json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown environment."})
+            return
+        except LaunchpadReadError as exc:
+            contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        except ValueError:
+            contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Launchpad request."})
+            return
+        except ConnectionError:
+            contract_console.json_response(self, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "Launchpad state unavailable."})
+            return
+        contract_console.json_response(self, HTTPStatus.OK, {
+            "ok": True, "environment": environment, "contract_address": address,
+            "allocation": allocation, "state": values,
+        })
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path not in {"/api/view", "/api/view/batch", "/api/call"}:
+        if parsed.path not in {"/api/view", "/api/view/batch", "/api/call", "/api/launchpad/allocation"}:
             contract_console.json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "unknown API path"})
             return
 
@@ -612,7 +821,10 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": sensitive_key_error})
             return
 
-        environment = str(body.get("environment") or "").strip()
+        if parsed.path == "/api/launchpad/allocation":
+            self.handle_launchpad_allocation(body)
+            return
+        environment = body.get("environment", "")
         if parsed.path == "/api/view/batch":
             try:
                 env_record, signer, torii_url = self.resolve_proxy_environment(environment)
@@ -623,7 +835,7 @@ class TraderUiHandler(BaseHTTPRequestHandler):
                 contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
 
-            authority = str(body.get("authority") or signer.authority or "").strip()
+            authority = body.get("authority", signer.authority)
             items = body.get("items")
             if not environment or not authority or not isinstance(items, list) or not items:
                 contract_console.json_response(
@@ -720,7 +932,7 @@ class TraderUiHandler(BaseHTTPRequestHandler):
             contract_console.json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
-        authority = str(body.get("authority") or signer.authority or "").strip()
+        authority = body.get("authority", signer.authority)
         if not authority:
             contract_console.json_response(
                 self,
@@ -885,7 +1097,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         for issue in evidence_issues:
-            print(f"  - {issue}", file=sys.stderr)
+            contract_console.print_startup(signers, f"  - {issue}", error=True)
         print(
             "Unset the public mutation consent flag for read-only use, or refresh the public evidence.",
             file=sys.stderr,
@@ -895,12 +1107,13 @@ def main(argv: list[str] | None = None) -> int:
     server = FastThreadingHTTPServer((args.host, args.port), TraderUiHandler)
     server.state = state  # type: ignore[attr-defined]
 
-    print(f"SoraSwap trader cockpit listening on http://{args.host}:{args.port}")
+    contract_console.print_startup(signers, f"SoraSwap trader cockpit listening on http://{args.host}:{args.port}")
     for environment in state.list_environments():
         env_record = state.load_environment(environment)
         signer = env_record["signer"]
         preferred_contract = env_record.get("preferred_contract")
-        print(
+        contract_console.print_startup(
+            signers,
             f"  - {environment}: router={'yes' if preferred_contract else 'no'}, "
             f"torii={env_record.get('torii_url') or 'unconfigured'}, "
             f"signer={'yes' if signer.get('configured') else 'no'} "
@@ -908,7 +1121,7 @@ def main(argv: list[str] | None = None) -> int:
             f"call-enabled={'yes' if signer.get('call_enabled') else 'no'}"
         )
         for warning in signer.get("warnings") or []:
-            print(f"      warning: {warning}")
+            contract_console.print_startup(signers, f"      warning: {warning}")
 
     try:
         server.serve_forever()

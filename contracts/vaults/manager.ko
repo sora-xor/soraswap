@@ -25,6 +25,8 @@ seiyaku VaultManager {
         InvalidRedeemDelay = 24,
         SelfTransfer = 25,
         ShareAssetIsUnderlying = 26,
+        InvalidAssetPrecision = 27,
+        UnbackedShareSupply = 28,
     }
 
     // Slots between a redemption request and its claim in an asynchronous
@@ -68,6 +70,14 @@ seiyaku VaultManager {
         require(RequestOwner.contains(key: request_id), VaultError::RequestMissing);
         let owner = RequestOwner.get(key: request_id).unwrap_or(default: context::authority());
         require(owner == context::authority(), VaultError::RequestOwnerMismatch);
+    }
+
+    // The vault redeems its share token from whoever holds it, so share tokens
+    // it did not mint are a claim on its depositors. A holder may burn tokens
+    // directly, so the ledger's supply can be below the vault's count, never above.
+    fn assert_shares_issued_by_vault(AssetDefinitionId _ share_asset, quantity _ issued) {
+        let definition = ledger::query::asset_definition(share_asset).expect(VaultError::IncompleteVaultConfiguration);
+        require(definition.total_quantity <= issued, VaultError::UnbackedShareSupply);
     }
 
     // Slots a redemption waits before its claim: none in a synchronous vault.
@@ -182,7 +192,57 @@ seiyaku VaultManager {
 
     // Shares are minted one for one with the assets paid in and redeemed one
     // for one, so every share token is the same fraction of the vault.
-    kotoage fn deposit(Name vault_id, quantity amount) authorize(AssetOps) {
+    // Minting or burning a partitioned share changes its supply but leaves
+    // the global share balance unchanged. The underlying leg is unconditional.
+    kotoage fn deposit(Name vault_id, quantity amount) authorize(AssetOps)
+        ensures(
+            match VaultShareAsset.get(key: vault_id) { Option::some(coin) =>
+                ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + amount, Option::none => false, }
+        )
+        ensures(
+            VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalAssets.get(key:
+                vault_id).unwrap_or(default: 0)) + amount
+        )
+        ensures(
+            VaultTotalShares.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalShares.get(key:
+                vault_id).unwrap_or(default: 0)) + amount
+        )
+        ensures(
+            VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultPendingAssets.get(key:
+                vault_id).unwrap_or(default: 0))
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => match old(VaultUnderlyingAsset.get(key: vault_id)) {
+                    Option::some(underlying) => match old(VaultCustodyAccount.get(key: vault_id)) {
+                        Option::some(custody) => forall(AccountId who, AssetDefinitionId coin:
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == context::authority() && coin == underlying ? amount : 0)
+                                + (who == custody && coin == underlying ? amount : 0)
+                                + (who == context::authority() && coin == share_asset ? amount : 0) ||
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == context::authority() && coin == underlying ? amount : 0)
+                                + (who == custody && coin == underlying ? amount : 0)),
+                        Option::none => false,
+                    },
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AssetDefinitionId coin:
+                    ledger::asset::total_supply(asset_definition: coin) ==
+                        old(ledger::asset::total_supply(asset_definition: coin))
+                        + (coin == share_asset ? amount : 0)),
+                Option::none => false,
+            }
+        )
+    {
         assert_vault_exists(vault_id: vault_id);
         require(amount > 0, VaultError::InvalidDeposit);
         let underlying_asset = VaultUnderlyingAsset
@@ -197,16 +257,34 @@ seiyaku VaultManager {
         // The ledger accepts a transfer from an account to itself and moves
         // nothing, so the custody account would be minted shares it never paid for.
         require(context::authority() != custody_account, VaultError::SelfTransfer);
+        assert_shares_issued_by_vault(share_asset, VaultTotalShares.get(key: vault_id).unwrap_or(default: 0));
         ledger::asset::transfer(
             source: context::authority(),
             destination: custody_account,
             asset_definition: underlying_asset,
             amount: amount,
         );
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == context::authority() && coin == underlying_asset ? amount : 0)
+                + (who == custody_account && coin == underlying_asset ? amount : 0))
+        );
         ledger::asset::mint(
             account: context::authority(),
             asset_definition: share_asset,
             amount: amount,
+        );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - (share_asset == underlying_asset ? amount : 0) + amount ||
+                ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - (share_asset == underlying_asset ? amount : 0)
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + (coin == share_asset ? amount : 0))
         );
         VaultTotalAssets[vault_id] = VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0)
             + amount;
@@ -216,12 +294,62 @@ seiyaku VaultManager {
 
     // Burns the caller's share tokens and sets their assets aside for the
     // caller's claim. Whoever holds the tokens may call it.
-    kotoage fn request_redeem(Name vault_id, Name request_id, quantity shares) authorize(AssetOps) {
+    kotoage fn request_redeem(Name vault_id, Name request_id, quantity shares) authorize(AssetOps)
+        ensures(
+            match VaultShareAsset.get(key: vault_id) { Option::some(coin) =>
+                ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - shares, Option::none => false, }
+        )
+        ensures(
+            VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalAssets.get(key:
+                vault_id).unwrap_or(default: 0)) - shares
+        )
+        ensures(
+            VaultTotalShares.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalShares.get(key:
+                vault_id).unwrap_or(default: 0)) - shares
+        )
+        ensures(
+            VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultPendingAssets.get(key:
+                vault_id).unwrap_or(default: 0)) + shares
+        )
+        ensures(RequestStatus.get(key: request_id).unwrap_or(default: 0) == 1)
+        ensures(!old(RequestOwner.contains(key: request_id)))
+        ensures(match RequestOwner.get(key: request_id) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(RequestShares.get(key: request_id).unwrap_or(default: 0) == shares)
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::authority() && coin == share_asset ? shares : 0) ||
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))),
+                Option::none => false,
+            }
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AssetDefinitionId coin:
+                    ledger::asset::total_supply(asset_definition: coin) ==
+                        old(ledger::asset::total_supply(asset_definition: coin))
+                        - (coin == share_asset ? shares : 0)),
+                Option::none => false,
+            }
+        )
+    {
         assert_vault_exists(vault_id: vault_id);
         require(!RequestOwner.contains(key: request_id), VaultError::RequestAlreadyExists);
         require(shares > 0, VaultError::InvalidShares);
         let total_shares = VaultTotalShares.get(key: vault_id).unwrap_or(default: 0);
         require(total_shares >= shares, VaultError::InsufficientShares);
+        // Share tokens may have finer precision than the underlying. Check
+        // the eventual one-for-one payment before irreversibly burning them.
+        let underlying = VaultUnderlyingAsset.get(key: vault_id).expect(VaultError::IncompleteVaultConfiguration);
+        let definition = ledger::query::asset_definition(underlying).expect(VaultError::IncompleteVaultConfiguration);
+        require(
+            shares.div_round(divisor: 1, scale: definition.numeric_scale.unwrap_or(28), mode: Rounding::floor) == shares,
+            VaultError::InvalidAssetPrecision,
+        );
         let share_asset = VaultShareAsset
             .get(key: vault_id)
             .expect(VaultError::IncompleteVaultConfiguration);
@@ -229,6 +357,16 @@ seiyaku VaultManager {
             account: context::authority(),
             asset_definition: share_asset,
             amount: shares,
+        );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - shares ||
+                ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset))
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - (coin == share_asset ? shares : 0))
         );
         VaultTotalShares[vault_id] = total_shares - shares;
         VaultTotalAssets[vault_id] = VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0)
@@ -245,7 +383,43 @@ seiyaku VaultManager {
         RequestByIndex[index] = request_id;
     }
 
-    kotoage fn claim_redeem(Name request_id) authorize(AssetOps) {
+    kotoage fn claim_redeem(Name request_id) authorize(AssetOps)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RequestStatus.get(key: request_id).unwrap_or(default: 0) == 2)
+        ensures(
+            old(RequestStatus.get(key: request_id).unwrap_or(default: 0)) == 1 ||
+            old(RequestStatus.get(key: request_id).unwrap_or(default: 0)) == 3
+        )
+        ensures(
+            old(RequestStatus.get(key: request_id).unwrap_or(default: 0)) == 3 ||
+            context::block_height() >= old(RequestClaimSlot.get(key: request_id).unwrap_or(default: 0))
+        )
+        ensures(match old(RequestOwner.get(key: request_id)) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(
+            RequestOwner.get(key: request_id).unwrap_or(default: context::authority()) == context::authority()
+        )
+        ensures(
+            match old(RequestVault.get(key: request_id)) {
+                Option::some(vault_id) => match old(VaultUnderlyingAsset.get(key: vault_id)) {
+                    Option::some(underlying) => match old(VaultCustodyAccount.get(key: vault_id)) {
+                        Option::some(custody) => forall(AccountId who, AssetDefinitionId coin:
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == custody && coin == underlying ?
+                                    old(RequestShares.get(key: request_id).unwrap_or(default: 0)) : 0)
+                                + (who == context::authority() && coin == underlying ?
+                                    old(RequestShares.get(key: request_id).unwrap_or(default: 0)) : 0)),
+                        Option::none => false,
+                    },
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+    {
         assert_request_owner(request_id: request_id);
         let status = RequestStatus.get(key: request_id).unwrap_or(default: 0);
         require(status == 1 || status == 3, VaultError::RequestNotOpen);
@@ -270,6 +444,13 @@ seiyaku VaultManager {
             destination: context::authority(),
             asset_definition: underlying_asset,
             amount: shares,
+        );
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == custody_account && coin == underlying_asset ? shares : 0)
+                + (who == context::authority() && coin == underlying_asset ? shares : 0))
         );
         VaultPendingAssets[vault_id] = VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0)
             - shares;

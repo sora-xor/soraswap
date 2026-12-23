@@ -14,6 +14,8 @@ import tempfile
 import threading
 import urllib.parse
 from datetime import datetime, timezone
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -301,6 +303,8 @@ def current_contract_call_response(
             "contract_address": contract_address,
             "entrypoint": entrypoint,
             "fee_payment": fee_payment,
+            "creation_time_ms": request["creation_time_ms"],
+            "transaction_ttl_ms": request["transaction_ttl_ms"],
             "payload": request.get("payload"),
         },
         sort_keys=True,
@@ -308,7 +312,6 @@ def current_contract_call_response(
     ).encode("utf-8")
     payload_digest_hex = hashlib.blake2b(canonical_call, digest_size=32).hexdigest()
     entrypoint_hash_hex = tx_hash_hex
-    creation_time_ms = int(request.get("creation_time_ms") or 1_750_000_000_003)
     transaction_payload = b"fixture-current-contract-call:" + canonical_call
     receipt: dict[str, Any] = {
         "operation_kind": "contract_call",
@@ -337,9 +340,9 @@ def current_contract_call_response(
         "contract_address": contract_address,
         "code_hash_hex": fixture_code_hash(contract),
         "abi_hash_hex": fixture_abi_hash(contract),
-        "transaction_ttl_ms": None,
+        "transaction_ttl_ms": request["transaction_ttl_ms"],
         "pipeline_status": None,
-        "creation_time_ms": creation_time_ms,
+        "creation_time_ms": request["creation_time_ms"],
         "tx_hash_hex": tx_hash_hex if submitted else None,
         "entrypoint_hash_hex": entrypoint_hash_hex if submitted else None,
         "transaction_payload_b64": None
@@ -384,6 +387,7 @@ ENTRYPOINT_TO_EVENT_KIND = {
     "add_margin": "perps_margin_added",
     "remove_margin": "perps_margin_removed",
     "close_position": "perps_position_closed",
+    "claim_funding_owed": "perps_funding_claimed",
     "sync_funding": "perps_funding_synced",
     "run_liquidation_pass": "perps_liquidation_pass",
     "stake": "farm_staked",
@@ -573,10 +577,14 @@ def parse_str(query: dict[str, list[str]], key: str) -> str:
     return str((query.get(key) or [""])[0] or "").strip()
 
 
+def quantity_text(value: str | int | Decimal) -> str:
+    text = format(Decimal(value), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def format_amount(value: float, digits: int = 4) -> str:
-    if abs(value) >= 1000:
-        return f"{value:,.{digits}f}".rstrip("0").rstrip(".")
-    return f"{value:.{digits}f}".rstrip("0").rstrip(".")
+    text = f"{value:,.{digits}f}"
+    return text.rstrip("0").rstrip(".") if digits else text
 
 
 def format_signed_amount(value: float, symbol: str) -> str:
@@ -728,16 +736,20 @@ class MockToriiState:
         self,
         authority: str,
         input_is_base: int,
-        amount_in: int,
-        amount_out: int,
-        min_out: int,
+        amount_in: str | int | Decimal,
+        amount_out: str | int | Decimal,
+        min_out: str | int | Decimal,
         tx_hash_hex: str | None = None,
     ) -> dict[str, Any]:
+        amount_in = quantity_text(amount_in)
+        amount_out = quantity_text(amount_out)
+        min_out = quantity_text(min_out)
         self.next_record_id += 1
         timestamp_ms = self.next_timestamp()
         tx_hash_hex = tx_hash_hex or self.next_hash_hex()
         record = {
             "record_id": self.next_record_id,
+            "block_height": self.current_height() + 1,
             "authority": authority,
             "input_is_base": input_is_base,
             "amount_in": amount_in,
@@ -752,10 +764,11 @@ class MockToriiState:
             "route_swap",
             authority,
             {
+                "record_id": str(record["record_id"]),
                 "amount_in": amount_in,
                 "amount_out": amount_out,
-                "input_is_base": input_is_base,
                 "min_out": min_out,
+                "input_is_base": str(input_is_base),
             },
             timestamp_ms=timestamp_ms,
             tx_hash_hex=tx_hash_hex,
@@ -832,7 +845,7 @@ class MockToriiState:
                 "gas_limit": 100000,
             }
         )
-        self.status_by_hash[tx_hash_hex] = {"status": {"kind": "Committed"}}
+        self.status_by_hash[tx_hash_hex] = {"status": {"kind": "Applied", "block_height": len(self.contract_events)}}
         self.notify_sse(
             {
                 "event_id": event["event_id"],
@@ -849,10 +862,11 @@ class MockToriiState:
             return None
         return [
             record["authority"],
-            record["input_is_base"],
+            str(record["input_is_base"]),
             record["amount_in"],
             record["amount_out"],
             record["min_out"],
+            str(record["block_height"]),
         ]
 
     def view(self, contract_address: str, entrypoint: str, payload: dict[str, Any]) -> Any:
@@ -860,7 +874,7 @@ class MockToriiState:
             if entrypoint == "router_assets":
                 return [BASE_ASSET_ID, QUOTE_ASSET_ID]
             if entrypoint == "swap_history_head":
-                return self.next_record_id
+                return str(self.next_record_id)
             if entrypoint == "mirror_swap_history":
                 return self.mirror_swap_history(int(payload.get("record_id") or 0))
         if contract_address == FIXTURE_PERPS_ADDRESS:
@@ -981,20 +995,20 @@ class MockToriiState:
         items = []
         for record in fills[offset:offset + limit]:
             input_is_base = int(record["input_is_base"])
-            amount_in = int(record["amount_in"])
-            amount_out = int(record["amount_out"])
-            min_out = int(record["min_out"])
+            amount_in = Decimal(record["amount_in"])
+            amount_out = Decimal(record["amount_out"])
+            min_out = Decimal(record["min_out"])
             side = "buy" if input_is_base == 1 else "sell"
-            price = amount_in / max(amount_out, 1) if input_is_base == 1 else amount_out / max(amount_in, 1)
-            protection_ratio = ((amount_out - min_out) / min_out) if min_out > 0 else None
+            price = float(amount_in / amount_out if input_is_base == 1 else amount_out / amount_in)
+            protection_ratio = float((amount_out - min_out) / min_out) if min_out > 0 else None
             items.append(
                 {
                     "recordId": record["record_id"],
                     "trader": record["authority"],
                     "inputIsBase": input_is_base,
-                    "amountIn": amount_in,
-                    "amountOut": amount_out,
-                    "minOut": min_out,
+                    "amountIn": record["amount_in"],
+                    "amountOut": record["amount_out"],
+                    "minOut": record["min_out"],
                     "side": side,
                     "price": price,
                     "protectionRatio": protection_ratio,
@@ -1038,9 +1052,9 @@ class MockToriiState:
             timestamp_ms = int(record["timestamp_ms"])
             bucket_start_ms = timestamp_ms - (timestamp_ms % bucket_ms)
             input_is_base = int(record["input_is_base"])
-            amount_in = int(record["amount_in"])
-            amount_out = int(record["amount_out"])
-            price = amount_in / max(amount_out, 1) if input_is_base == 1 else amount_out / max(amount_in, 1)
+            amount_in = Decimal(record["amount_in"])
+            amount_out = Decimal(record["amount_out"])
+            price = float(amount_in / amount_out if input_is_base == 1 else amount_out / amount_in)
             entry = buckets.setdefault(
                 bucket_start_ms,
                 {
@@ -1098,13 +1112,16 @@ class MockToriiState:
         context = MODULE_LABELS[module]
 
         if event_kind == "swap_executed":
-            input_is_base = int(payload.get("input_is_base", 1))
-            amount_in = int(payload.get("amount_in", 0))
-            amount_out = int(payload.get("amount_out", 0))
-            min_out = int(payload.get("min_out", 0))
-            action = "Bought quote" if input_is_base == 1 else "Sold quote"
-            exposure = f"{format_amount(amount_in, 0)} -> {format_amount(amount_out, 0)}"
-            context = f"Min out {format_amount(min_out, 0)}"
+            # Native router events are raw projections, without preformatted
+            # labels or an entrypoint name supplied by the browser.
+            return {
+                **{key: event[key] for key in (
+                    "event_id", "schema_version", "provenance", "authority", "timestamp_ms",
+                    "block_height", "block_hash_hex", "result_ok", "contract_address",
+                    "event_kind", "participants", "payload",
+                )},
+                "execution_hash_hex": event["tx_hash_hex"],
+            }
         elif module == "batchAuction":
             order_id = payload.get("order_id")
             amount = payload.get("amount")
@@ -1146,7 +1163,7 @@ class MockToriiState:
                 part
                 for part in [
                     f"Market {market_id}" if isinstance(market_id, int) else "",
-                    f"Position #{position_id}" if isinstance(position_id, int) else "",
+                    f"Position #{position_id}" if isinstance(position_id, (int, str)) else "",
                 ]
                 if part
             ) or "Perps"
@@ -1156,6 +1173,7 @@ class MockToriiState:
                 "perps_margin_added": "Added margin",
                 "perps_margin_removed": "Removed margin",
                 "perps_position_closed": "Closed perp",
+                "perps_funding_claimed": "Claimed funding",
                 "perps_funding_synced": "Synced funding",
                 "perps_liquidation_pass": "Liquidation pass",
             }.get(event_kind, action)
@@ -1310,7 +1328,9 @@ class MockToriiState:
 
     def compute_swap_metrics(self, authority: str) -> dict[str, Any]:
         fills = [record for record in reversed(self.swap_records) if record["authority"] == authority]
-        quote_inventory = 0.0
+        # Preserve all quantity digits when deciding whether a sale has a known basis.
+        quote_inventory = Fraction(0)
+        known_basis = True
         cost_basis_base = 0.0
         realized_pnl_base = 0.0
         total_base_spent = 0.0
@@ -1324,25 +1344,27 @@ class MockToriiState:
 
         normalized_fills = self.swap_fill_items(authority, limit=max(1, len(fills)), offset=0)
         for fill in reversed(normalized_fills):
+            amount_in = Fraction(fill["amountIn"])
+            amount_out = Fraction(fill["amountOut"])
             if fill["side"] == "buy":
-                total_base_spent += fill["amountIn"]
-                total_quote_bought += fill["amountOut"]
-                quote_inventory += fill["amountOut"]
-                cost_basis_base += fill["amountIn"]
+                total_base_spent += float(amount_in)
+                total_quote_bought += float(amount_out)
+                quote_inventory += amount_out
+                cost_basis_base += float(amount_in)
             else:
-                total_base_realized += fill["amountOut"]
-                total_quote_sold += fill["amountIn"]
+                total_base_realized += float(amount_out)
+                total_quote_sold += float(amount_in)
                 sell_count += 1.0
-                inventory_before = quote_inventory
-                basis_before = cost_basis_base
-                sold_quote = min(fill["amountIn"], inventory_before)
-                cost_portion = (basis_before * sold_quote) / inventory_before if inventory_before > 0 else 0.0
-                trade_realized = fill["amountOut"] - cost_portion
+                if amount_in > quote_inventory:
+                    known_basis = False
+                sold_quote = min(amount_in, quote_inventory)
+                cost_portion = cost_basis_base * float(sold_quote / quote_inventory) if quote_inventory else 0.0
+                trade_realized = float(amount_out) - cost_portion
                 realized_pnl_base += trade_realized
                 if trade_realized > 0:
                     win_count += 1.0
-                quote_inventory = max(0.0, inventory_before - fill["amountIn"])
-                cost_basis_base = max(0.0, basis_before - cost_portion)
+                quote_inventory -= sold_quote
+                cost_basis_base = max(0.0, cost_basis_base - cost_portion)
             if isinstance(fill.get("protectionRatio"), (int, float)):
                 cushion_ratio_sum += float(fill["protectionRatio"])
                 cushion_count += 1.0
@@ -1351,23 +1373,23 @@ class MockToriiState:
         avg_exit = (total_base_realized / total_quote_sold) if total_quote_sold > 0 else None
         last_price = normalized_fills[0]["price"] if normalized_fills else None
         unrealized_pnl_base = (
-            (quote_inventory * last_price) - cost_basis_base
-            if isinstance(last_price, (int, float))
+            (float(quote_inventory) * last_price) - cost_basis_base
+            if known_basis and last_price is not None
             else None
         )
-        total_pnl_base = realized_pnl_base + unrealized_pnl_base if unrealized_pnl_base is not None else realized_pnl_base
+        total_pnl_base = realized_pnl_base + unrealized_pnl_base if unrealized_pnl_base is not None else None
 
         return {
             "avgEntry": avg_entry,
             "avgExit": avg_exit,
-            "openQuoteAmount": quote_inventory,
-            "realizedPnlBase": realized_pnl_base,
+            "openQuoteAmount": float(quote_inventory),
+            "realizedPnlBase": realized_pnl_base if known_basis else None,
             "unrealizedPnlBase": unrealized_pnl_base,
             "totalPnlBase": total_pnl_base,
             "totalBaseSpent": total_base_spent,
             "totalBaseRealized": total_base_realized,
             "lastPrice": last_price,
-            "winRate": (win_count / sell_count) if sell_count > 0 else None,
+            "winRate": (win_count / sell_count) if known_basis and sell_count > 0 else None,
             "avgCushionRatio": (cushion_ratio_sum / cushion_count) if cushion_count > 0 else None,
         }
 
@@ -1377,7 +1399,7 @@ class MockToriiState:
         metrics = self.compute_swap_metrics(authority)
         fills = self.swap_fill_items(authority, limit=120, offset=0)
         activities, _ = self.trader_activity_items(authority, 64, 0)
-        latest_by_module = {module: next((item for item in activities if item["moduleKey"] == module), None) for module in MODULE_ORDER}
+        latest_by_module = {module: next((item for item in activities if item.get("moduleKey") == module), None) for module in MODULE_ORDER}
 
         cards = []
         for module in MODULE_ORDER:
@@ -1394,13 +1416,13 @@ class MockToriiState:
                         "statusLabel": "Trading" if fills else "Awaiting flow",
                         "hero": format_signed_amount(metrics["totalPnlBase"], base_symbol)
                         if isinstance(metrics.get("totalPnlBase"), (int, float))
-                        else "No personal PnL yet",
+                        else ("Unknown" if fills else "No personal PnL yet"),
                         "blurb": (
                             f"Avg entry {format_amount(metrics['avgEntry'], 4)} {base_symbol} · "
                             f"Open {format_amount(metrics['openQuoteAmount'], 4)} {quote_symbol} · "
                             f"{len(fills)} executed fills"
                             if fills and isinstance(metrics.get("avgEntry"), (int, float))
-                            else "The router is deployed, but this wallet has no successful fills in the visible journal window yet."
+                            else ("Cost basis unavailable." if fills else "No successful fills in the visible journal window yet.")
                         ),
                         "radarValue": f"{len(fills)} fills" if fills else "No fills",
                         "metrics": [
@@ -1412,7 +1434,8 @@ class MockToriiState:
                             },
                             {
                                 "label": "Realized",
-                                "value": format_signed_amount(metrics["realizedPnlBase"], base_symbol),
+                                "value": format_signed_amount(metrics["realizedPnlBase"], base_symbol)
+                                if metrics["realizedPnlBase"] is not None else "Unknown",
                             },
                             {
                                 "label": "Open Quote",
@@ -1484,9 +1507,9 @@ class MockToriiState:
     def normalize_call_payload(self, entrypoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(payload)
         if entrypoint == "route_swap":
-            normalized.setdefault("amount_in", 100)
+            normalized.setdefault("amount_in", "100")
             normalized.setdefault("input_is_base", 1)
-            normalized.setdefault("min_out", 95)
+            normalized.setdefault("min_out", "95")
         elif entrypoint == "submit_order":
             normalized.setdefault("order_id", "bid-1")
             normalized.setdefault("side", 1)
@@ -1640,6 +1663,7 @@ class MockToriiState:
             normalized.setdefault("market_id", "tbill-1")
             normalized.setdefault("redemption_id", "r-1")
             normalized.setdefault("shares", 250)
+            normalized.setdefault("min_payout", 25250)
         elif entrypoint == "settle_redemption":
             normalized.setdefault("redemption_id", "r-1")
         elif entrypoint == "configure_hook_policy":
@@ -1711,10 +1735,15 @@ class MockToriiState:
                 return {"error": "InvalidStartSlot"}
         tx_hash_hex = tx_hash_hex or self.next_hash_hex()
         if entrypoint == "route_swap":
-            amount_in = int(normalized_payload.get("amount_in", 0))
-            input_is_base = int(normalized_payload.get("input_is_base", 1))
-            min_out = int(normalized_payload.get("min_out", 0))
-            amount_out = max(min_out, amount_in - 7) if input_is_base == 1 else max(min_out, amount_in + 11)
+            amount_in = Decimal(normalized_payload["amount_in"])
+            input_is_base = int(normalized_payload["input_is_base"])
+            min_out = Decimal(normalized_payload["min_out"])
+            with localcontext() as ctx:
+                ctx.prec = 190  # 512-bit mantissa plus 28 decimal places
+                if input_is_base == 1:
+                    amount_out = max(min_out, amount_in - 7 if amount_in > 7 else amount_in)
+                else:
+                    amount_out = max(min_out, amount_in + 11)
             self.append_swap_fill(authority, input_is_base, amount_in, amount_out, min_out, tx_hash_hex)
         else:
             self.append_event(contract_alias, entrypoint, authority, normalized_payload, tx_hash_hex=tx_hash_hex)
@@ -1753,6 +1782,9 @@ class MockToriiHandler(BaseHTTPRequestHandler):
             FIXTURE_PUBLIC_KEY
         ):
             return False
+        raw_key = bytes.fromhex(FIXTURE_PUBLIC_KEY.removeprefix("ed0120"))
+        if values["X-Iroha-Public-Key"] != base64.b64encode(raw_key).decode("ascii"):
+            return False
         timestamp_raw = values["X-Iroha-Timestamp-Ms"]
         try:
             timestamp_ms = int(timestamp_raw)
@@ -1780,6 +1812,39 @@ class MockToriiHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+        if parsed.path == "/v1/contracts/state" and query.get("contract_address") == [FIXTURE_LAUNCHPAD_ADDRESS]:
+            paths = query["paths"][0].split(",")
+            values = {}
+            for allocation, sale, paid, amount, success in (
+                ("alloc-alpha", "seed-alpha", "259.995", "173.33", "1"),
+                ("alloc-refund", "refund-sale", "90", "60", "0"),
+            ):
+                position = {
+                    "AllocationSale": sale, "AllocationBuyer": FIXTURE_AUTHORITY,
+                    "AllocationPaymentAmount": paid, "AllocationSaleAmount": amount,
+                    "AllocationClaimed": "0", "AllocationRefunded": "0",
+                }
+                terms = {
+                    "PaymentAsset": BASE_ASSET_ID, "SaleAsset": QUOTE_ASSET_ID,
+                    "Closed": "1", "Successful": success, "Seeded": success,
+                    "ClaimInventory": "200", "ClaimStartSlot": "1", "ClaimEndSlot": "3",
+                }
+                if success == "1":
+                    terms["SeedDeadlineSlot"] = "10"
+                for name, fields in ((allocation, position), (sale, terms)):
+                    for field, value in fields.items():
+                        values[f"{field}/json-{json.dumps(name)}"] = value
+            entries = [
+                {"path": path, "found": True, "value_json": values[path]}
+                if path in values else {"path": path, "found": False}
+                for path in paths
+            ]
+            json_response(self, HTTPStatus.OK, {
+                "contract_address": FIXTURE_LAUNCHPAD_ADDRESS, "paths": paths,
+                "entries": entries, "offset": 0, "limit": len(paths),
+            })
+            return
 
         if parsed.path.startswith("/v1/assets/definitions/"):
             selector = urllib.parse.unquote(parsed.path.removeprefix("/v1/assets/definitions/"))
@@ -1906,6 +1971,10 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                 })
                 return
             if parsed.path == "/v1/contracts/call":
+                if (type(request.get("creation_time_ms")) is not int or request["creation_time_ms"] <= 0
+                        or type(request.get("transaction_ttl_ms")) is not int or request["transaction_ttl_ms"] != 900_000):
+                    json_response(self, HTTPStatus.BAD_REQUEST, {"code": "invalid_call_lifetime"})
+                    return
                 submitted = "signature_b64" in request or "public_key_hex" in request
                 if submitted and request.get("transaction_payload_b64") != current_contract_call_response(
                     request, submitted=False

@@ -1,0 +1,42 @@
+module AutomationRetryRegressions {
+    koto_test { target: "../../contracts/automation/job_queue.ko" }
+
+    fixture automation_actors {
+        actor("owner");
+        actor("executor");
+        actor("attacker");
+        grant_seiyaku_permission("attacker", "Entry");
+        grant_seiyaku_permission("executor", "Entry");
+        grant_seiyaku_permission("owner", "Entry");
+    }
+
+    fn seed_queued_job(Name job, AccountId owner) {
+        JobOwner[job] = owner;
+        JobPayloadHash[job] = 123456;
+        JobStatus[job] = 1;
+        RetryCount[job] = 0;
+        JobNextSlot[job] = 0;
+        JobCronIntervalSlots[job] = 0;
+        JobMaxRetries[job] = 0;
+        JobRetryDelaySlots[job] = 0;
+        JobLastRunSlot[job] = 0;
+        JobRunCount[job] = 0;
+    }
+
+    // A recurring job allows two retries per failure. Each run ends in
+    // success, so the third run that fails is a new failure.
+    #[test(fixture = "automation_actors")]
+    fn successful_cron_run_restores_the_retry_allowance() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enqueue", arguments: { job: Name::parse("cron"), payload_hash: 1 });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "configure_job", arguments: { job: Name::parse("cron"), next_slot: 0, max_retries: 2, retry_delay_slots: 0 });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "configure_cron", arguments: { job: Name::parse("cron"), interval_slots: 1 });
+        for i in range(3) {
+            test::set_block_height(height: 10 * (i + 1));
+            test::invoke_kotoage_as(actor: "owner", kotoage: "dispatch_job", arguments: { job: Name::parse("cron") });
+            test::invoke_kotoage_as(actor: "owner", kotoage: "retry", arguments: { job: Name::parse("cron") });
+            test::invoke_kotoage_as(actor: "owner", kotoage: "dispatch_job", arguments: { job: Name::parse("cron") });
+            test::invoke_kotoage_as(actor: "owner", kotoage: "complete_run", arguments: { job: Name::parse("cron") });
+        }
+    }
+}

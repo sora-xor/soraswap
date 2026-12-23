@@ -1,0 +1,284 @@
+# Reviewed direct writes in source order and required proof counts per function.
+# scale_reads records the function and asset expression used for precision.
+# supply_reads records the bound on supply issued by the contract itself.
+# Every listed obligation must have a fresh Lean-checked certificate.
+# specification_sha256 covers claim identities and text.
+# Bind ordered claims to the exported Lean formulas and schema uses for
+# invocation snapshots, arbitrary queued effects, and bytecode respectively.
+# See formal/README.md.
+
+["n3x.n3x_hub"]
+scale_reads.asset_scale = "asset"
+supply_reads.assert_supply_issued_by_hub = "n3x_asset"
+specification_sha256 = "c45c635b19ac719eb3e55cf0bd3a2d02faca84d46ee5a1990ac57b7cc14f8bf3"
+source_obligations_sha256 = "a3a2e1f603389fcdd0a5ec3bdf6943ed1603483f39f7e59bdb783b0dcb4fe684"
+queued_obligations_sha256 = "ed1a71d947c3f00dd31f9ada3830af79075f9bdfc4be48f61ae01277fec0258e"
+bytecode_obligations_sha256 = "67587702f3568f1e0ab819ed7a02ade7184707a3573833d2522f9e0716921459"
+seiyaku = "N3xHub"
+effects.deposit_and_mint = [
+    "transfer(source:user,destination:VaultAccount,asset_definition:UsdtAsset,amount:usdt_in)",
+    "transfer(source:user,destination:VaultAccount,asset_definition:UsdcAsset,amount:usdc_in)",
+    "transfer(source:user,destination:VaultAccount,asset_definition:KusdAsset,amount:kusd_in)",
+    "mint(account:user,asset_definition:N3xAsset,amount:minted)",
+]
+effects.burn_and_redeem = [
+    "burn(account:user,asset_definition:N3xAsset,amount:n3x_amount)",
+    "transfer(source:VaultAccount,destination:user,asset_definition:UsdtAsset,amount:usdt_out)",
+    "transfer(source:VaultAccount,destination:user,asset_definition:UsdcAsset,amount:usdc_out)",
+    "transfer(source:VaultAccount,destination:user,asset_definition:KusdAsset,amount:kusd_out)",
+]
+effects.claim_fees = [
+    "transfer(source:VaultAccount,destination:recipient,asset_definition:UsdtAsset,amount:usdt_amount)",
+    "transfer(source:VaultAccount,destination:recipient,asset_definition:UsdcAsset,amount:usdc_amount)",
+    "transfer(source:VaultAccount,destination:recipient,asset_definition:KusdAsset,amount:kusd_amount)",
+]
+units = { deposit_and_mint = 52, burn_and_redeem = 15, claim_fees = 12 }
+
+["dlmm.dlmm_pool"]
+scale_reads.asset_scale = "asset"
+specification_sha256 = "97ee710ec704af22c3da3cb4b9e0623baec27a0a1a7ad0d710f18c7c9de94694"
+source_obligations_sha256 = "f19cecc834e1af4af9f3bb33e2c1aa9f5e151a29a1a8df14effd27f61a83ade5"
+queued_obligations_sha256 = "101bd4fb2dbd1f93db364982345beca2da480089a1929a68d87c4924927d398c"
+bytecode_obligations_sha256 = "e7f34ba540f74aebce92f438b9fb9b73a0a84737807229f37c8486a1cea0cd5d"
+seiyaku = "DlmmPool"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { min_quantity = 4, bin_price = 4, move_asset_if_needed = 3, ensure_bin_indexed = 71, deposit_terms = 6, credit_bin_fee = 10, available_output = 2, adjacent_bin = 4, add_position_liquidity = 6, seed_bin = 6, seed_launchpad_liquidity = 5, add_position_liquidity_impl = 258, remove_position_liquidity = 12, collect_position_fees = 18, checked_swap_debit = 4, swap_plan = 168, swap_direction = 975, swap_exact_in = 5, swap_exact_in_base = 4, swap_exact_in_quote = 4 }
+
+["dlmm.dlmm_router"]
+scale_reads.asset_scale = "asset"
+specification_sha256 = "dd5b59c3e4d9747a7fa23fec0754526c2350d80b93febfda23086cd3247faa2f"
+source_obligations_sha256 = "7a564e49aa67c743691efed9c6b04ee52e8268f273192445105e923c4f7bb740"
+queued_obligations_sha256 = "7a564e49aa67c743691efed9c6b04ee52e8268f273192445105e923c4f7bb740"
+bytecode_obligations_sha256 = "04b4f389cb5bba4393821010ed4cce943d28088cc1e7826e2707fda3179b1ae0"
+seiyaku = "DlmmRouter"
+effects.route_swap_impl = [
+    "transfer(source:trader,destination:RouterContractAccount,asset_definition:BaseAsset,amount:amount_in)",
+    "transfer(source:RouterContractAccount,destination:trader,asset_definition:QuoteAsset,amount:amount_out)",
+    "transfer(source:trader,destination:RouterContractAccount,asset_definition:QuoteAsset,amount:amount_in)",
+    "transfer(source:RouterContractAccount,destination:trader,asset_definition:BaseAsset,amount:amount_out)",
+]
+units = { route_swap_impl = 24, route_swap = 9, route_exact_in_base = 9, route_exact_in_quote = 9 }
+
+["batch_amm.epoch_auction"]
+scale_reads.asset_scale = "asset"
+specification_sha256 = "95fe7cc0b0af55e704677a8a0d6ef2d2af91c2d756d30e3383998f4caa24e93c"
+source_obligations_sha256 = "0e38ae40d70a0a359bcc45e0ccfa292696cfad4d83c18c2382a8a6ade21207bb"
+queued_obligations_sha256 = "a7b5115c79d227969a814cfb46fe00a161c7731fa2e7e5a8e20f7de9b4da46a8"
+bytecode_obligations_sha256 = "eb4404f462e961466284d6faa762d54b109879842d9fe7ae1eb74b8be5647141"
+seiyaku = "EpochAuction"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { epoch_status_for = 2, epoch_clearing_tick_for = 2, epoch_clearing_base_for = 2, epoch_bid_base_at_clearing_for = 2, epoch_ask_base_at_clearing_for = 2, quote_for_base = 2, lot_for_tick = 2, whole_lots = 2, capacity_for_order = 3, move_asset_if_needed = 3, submit_order = 8, cancel_order = 10, capacity_before_order = 6, settle_order = 96 }
+
+["launchpad.liquidity_executor"]
+specification_sha256 = "e2cba8e14a454f5a873fb67304ff311378d6e0c1c055a3f850c4775810c0ade8"
+source_obligations_sha256 = "972d3ac0fe5d6115912bd79ac3282100d579d1b157987418db94b6eef774975c"
+queued_obligations_sha256 = "972d3ac0fe5d6115912bd79ac3282100d579d1b157987418db94b6eef774975c"
+bytecode_obligations_sha256 = "de7419bde466d4de265782752ac4556ea91610add396e1b63544d8db48382ce1"
+seiyaku = "LaunchpadLiquidityExecutor"
+effects.move_seed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_seed = 3, seed_liquidity = 2 }
+
+["launchpad.sale_factory"]
+scale_reads.asset_scale = "asset"
+specification_sha256 = "f54384ab4d387a4ebd0d547a72a9b0bb11c8f4af3a9e9eb75ecb94fbe72a9b46"
+source_obligations_sha256 = "07fafcb23f5017a016291131616a02d81b367fbca4880a732279e2ddaae3699d"
+queued_obligations_sha256 = "c3ac0fc04b1d22b60c797f340dad15ce97c9807924d980f8aa5fa0005b9844ba"
+bytecode_obligations_sha256 = "b2651dcdf7aaa7a6db58f95f60252789fc95b1281ce9d1c8af933dacfe70bb1a"
+seiyaku = "SaleFactory"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+effects.create_token_sale = [
+    "register(asset_definition:sale_asset,name:\"SALE\",spec:NumericSpec::fractional(28),mintable:Mintable::Once,owning_domain:owning_domain)",
+    "mint(account:FactoryAccount,asset_definition:sale_asset,amount:initial_supply)",
+]
+units = { move_asset_if_needed = 3, create_token_sale = 16, contribute_recorded = 10, deposit_seed_inventory = 8, deposit_claim_inventory = 8, seed_liquidity = 10, finalize_sale_activation = 13, claim_allocation = 21, refund_allocation = 7, withdraw_inventory = 9 }
+
+["referral.registry"]
+scale_reads.accrue = "RewardAsset"
+specification_sha256 = "9a44a2f361537c5710d82fed6856d4b6fa858d00f80de9b66477ed23cfe0841f"
+source_obligations_sha256 = "4b6cc5454a4dcf8e1b1a9b21460387c57ecf683ac94657cae8221637dc63ca8f"
+queued_obligations_sha256 = "1e58d903ff7e0d7a866a6ea2f1c4444e6b2e9e51f179b5cf28b73befad1edd33"
+bytecode_obligations_sha256 = "09cdc9431b46e802583207b30452fbe167369221dbc6ecf25aea0b362a561dc2"
+seiyaku = "ReferralRegistry"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset_if_needed = 4, accrue = 4, claim = 6 }
+
+["automation.job_queue"]
+specification_sha256 = "62a5bf7fd7f0537d1c022b4a3d08da325866895ca0d9d842161f51db47c12b8d"
+source_obligations_sha256 = "67231129630289f197a0b703de365b1b0c5c013371ad3854b07438fb4435bb81"
+queued_obligations_sha256 = "67231129630289f197a0b703de365b1b0c5c013371ad3854b07438fb4435bb81"
+bytecode_obligations_sha256 = "ae72f3b98a08c90deb9db745d529606a153ae75be1d5f6496be5bc8128ed4b73"
+seiyaku = "JobQueue"
+effects = {}
+units = { enqueue = 3 }
+
+["farms.farm"]
+scale_reads.claim = "RewardAsset"
+specification_sha256 = "eb6fd129bf75a7d8f77cd8d2a482640ae348ab8eb7b9a1a0c68309fd8d88aaaa"
+source_obligations_sha256 = "88bed821ba9d769ade43545f7cf306d961f3d9d4b7aa37c856b51d58dafcfc95"
+queued_obligations_sha256 = "100bf6e003dc4f45c4a2784fa127e40db53c1bdbd00858449734a752b6ff6da3"
+bytecode_obligations_sha256 = "2ebb245a30f38ea7b908a7b074105324be5ed4667457bec5ce2fb374d061e728"
+seiyaku = "Farm"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset_if_needed = 4, sync_slot_impl = 45, fund_rewards = 8, stake = 42, unstake = 36, claim = 21 }
+
+["perps.perps_engine"]
+specification_sha256 = "a9b5961be508d088a6d7a9ae60a1ecf66e3b98989cff42311e1f029e3aa81fc2"
+source_obligations_sha256 = "3d2171f5ae7a891f672161eb82561339d9c2d1ebc9f3c45280402cae8ef8334b"
+queued_obligations_sha256 = "e1e1ea5b6ea01d9db03c990411ce5ed56bc6f15557e81b9c87d8c0638ab76922"
+bytecode_obligations_sha256 = "50a0a35c31b9fb7e6ebb4ec1aa655f30c22769d937860100f4dc4d86599bb59e"
+seiyaku = "PerpsEngine"
+effects.move_asset_if_needed = [
+    "transfer(source:from,destination:to,asset_definition:asset,amount:checked_quantity(amount))",
+]
+units = { abs_int = 2, max_int = 2, min_int = 2, normalized_scan_cursor = 3, wrapped_market_slot = 3, move_asset_if_needed = 6, collect_collateral = 12, reserve_margin = 2, release_margin_reserve = 2, settle_collateral = 16, trader_gain = 4, settle_position_funding = 22, assert_market_accepts_risk = 3, append_active_position = 5, remove_active_position = 75, liquidate_position = 40, liquidate_position_native = 25, process_liquidation_candidate = 48, process_liquidation_candidate_native = 48, native_lifecycle_tick = 50, fund_collateral_pool = 18, withdraw_collateral_surplus = 26, claim_funding_owed = 24, open_position = 31, add_margin = 26, remove_margin = 26, run_liquidation_pass = 70, close_position = 27, modify_position = 58, funded_slots = 6 }
+
+["options.factory"]
+scale_reads.asset_scale = "asset"
+specification_sha256 = "c3a9f7c8d4b732cefd7099e0e9a4bbf0720803d736d89abeb1bb287993d0c568"
+source_obligations_sha256 = "a265c00880939e6dddf6207026e8eb42fe3198f1409e80a4fd7a9a7594a63300"
+queued_obligations_sha256 = "e7cb6b1f695beda1261071ed82aac2548105ef8afa6b7aa1d8420e543d148bc7"
+bytecode_obligations_sha256 = "5df5edcedc8d33a031899e437a17122e96299a5313d1914c9d27f89e72004be1"
+seiyaku = "OptionsFactory"
+effects.move_settlement_asset = [
+    "transfer(source:source,destination:destination,asset_definition:OptFactorySettlementAsset,amount:amount)",
+]
+units = { move_settlement_asset = 3, credit_writer = 1, debit_writer = 1, close_position = 48, withdraw_surplus = 7, sync_series = 10, fund_series_collateral = 10, withdraw_series_collateral = 10, close_series = 16, buy_shout = 34, buy_outperformance = 34, exercise_shout_position = 66, exercise_outperformance_position = 121, settle_expired_position = 110 }
+
+["cover.policy_manager"]
+scale_reads.register_policy = "CoverSettlementAsset"
+specification_sha256 = "eb1ecff046021c3de12f8792ad5fe58d430501bca543d2e2732ad8bd415b2dc0"
+source_obligations_sha256 = "0edb51555ce6f49fda4d8523c6015b87e19098eace8fc6d3209a5133584578ae"
+queued_obligations_sha256 = "8c1e24b9a6ad16b8d549e6179b4f1988763ba4fae646b7542fc4fa599ec07813"
+bytecode_obligations_sha256 = "aa635757a7fb3e62d3976473df58756f9cc5809b0c348d09637387a42ce7a94f"
+seiyaku = "PolicyManager"
+effects.move_asset = [
+    "transfer(source:source,destination:destination,asset_definition:CoverSettlementAsset,amount:amount)",
+]
+units = { move_asset = 5, pay_claim = 14, fund_reserve = 8, withdraw_surplus = 9, register_policy = 12, route_claim = 10, push_claim = 10 }
+
+["bridge.sccp_bridge"]
+specification_sha256 = "2d4966fc5dee4d8de4ca831856cd6e48472c50615abfa20f232fb5b41763fef6"
+source_obligations_sha256 = "ad88273948849a5ffc05fa0515d86ef4900988ffb80487b96d531ea57825763e"
+queued_obligations_sha256 = "5e8b6c048c7acf88c78a52c26e01b97b0c3c21f7101278876a1f5e33332e0076"
+bytecode_obligations_sha256 = "2d37a8139fb63aeeb00a9fce803900e12bfb452117e29a472ca6036b3575c298"
+seiyaku = "SccpBridge"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+effects.spend_outbound = [
+    "burn(account:sender,asset_definition:local_asset,amount:amount)",
+]
+effects.settle_inbound = [
+    "mint(account:recipient,asset_definition:local_asset,amount:amount)",
+]
+units = { move_asset_if_needed = 3, spend_outbound = 7, settle_inbound = 7, register_bridge_asset = 9, lock_to_remote = 13, finalize_inbound = 13 }
+
+["intents.settlement_router"]
+scale_reads.checked_asset_scale = "asset"
+specification_sha256 = "56039c89ce12fa43dc57c0ca6792eb1bfc5a6577944ba28583371016687b5897"
+source_obligations_sha256 = "e939b3df6f000d4d46e5cd4eb6b5b7a3db683e7021d35875ec207950643a5b54"
+queued_obligations_sha256 = "df82b4c11f3f157680e79f707b24f85d9d8e0dcdc85717562fa3905ab7377ac7"
+bytecode_obligations_sha256 = "c9a7f406bd78cba9b0c940e8effa8ed1b767b05c9803ba9d19a0b7173da374f8"
+seiyaku = "IntentSettlementRouter"
+effects.move_asset = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset = 2, open_intent = 7, cancel_intent = 7, fill_intent = 14 }
+
+["vaults.manager"]
+scale_reads.request_redeem = "underlying"
+supply_reads.assert_shares_issued_by_vault = "share_asset"
+specification_sha256 = "b10f9b2dea49ff8151f780d93c6d12cc7a645b650126cc27c2add906cacb1b08"
+source_obligations_sha256 = "487c21de584445479982be9f0f415c9face4fe020692b19d18d6e3d9fae91f5d"
+queued_obligations_sha256 = "1c705c26ecae2518de89c080390ca0200af57f605c8eba294cbc0231e20420aa"
+bytecode_obligations_sha256 = "d6ba3609ec6d5f06ac51634c8b13b2dca7de6b053303446c79d641dfd14c885d"
+seiyaku = "VaultManager"
+effects.deposit = [
+    "transfer(source:context::authority(),destination:custody_account,asset_definition:underlying_asset,amount:amount)",
+    "mint(account:context::authority(),asset_definition:share_asset,amount:amount)",
+]
+effects.request_redeem = [
+    "burn(account:context::authority(),asset_definition:share_asset,amount:shares)",
+]
+effects.claim_redeem = [
+    "transfer(source:custody_account,destination:context::authority(),asset_definition:underlying_asset,amount:shares)",
+]
+units = { deposit = 9, request_redeem = 22, claim_redeem = 8 }
+
+["operators.registry"]
+scale_reads.request_unbond = "asset"
+specification_sha256 = "d05e9ce9cd0b242e451ebc7dd0ae165bb43f41ae42239e646a8a0d0d5409be4d"
+source_obligations_sha256 = "cd7bab3525f0ed05424070425ec0f03593970d289a41288e46dfbeb227b1ae1a"
+queued_obligations_sha256 = "e514c40d7ce9ae8de10bd7169a4e41e1ee0a13874a1c82a30083efe051f9168a"
+bytecode_obligations_sha256 = "8378ee351619ac774d3b113af4d7538cc099898db39314fd21a4ccec45d409a4"
+seiyaku = "OperatorRegistry"
+effects.move_asset = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset = 3, bond = 7, request_unbond = 2, withdraw_bond = 7, accrue_fees = 6, claim_fees = 7 }
+
+["margin.portfolio_margin"]
+scale_reads.liquidation_seizure = "collateral_asset"
+specification_sha256 = "9c2a9d06569b3d9c293278b8d5a0f586a90998ef03ff5d7bd6866cd45a2aceab"
+source_obligations_sha256 = "60d8c113d5c54d3128921cef0d3d7fec5f32fa42ca8c949ee8aac9004e3341bc"
+queued_obligations_sha256 = "5c7c5533d8143d87b712b2d2c20f9d2ad18e4a3106351d1a4d3c921c589858bb"
+bytecode_obligations_sha256 = "271745ff72a76a0bca8aa1589b98aebcdef32814cc1e1654a2162d360a86c63b"
+seiyaku = "PortfolioMargin"
+effects.move_market_collateral = [
+    "transfer(source:source,destination:destination,asset_definition:collateral_asset,amount:amount)",
+]
+units = { move_market_collateral = 3, deposit_collateral = 13, withdraw_collateral = 18, liquidate_account = 18 }
+
+["rwa.market"]
+scale_reads.request_redemption = "nav_asset"
+specification_sha256 = "7d522b0590567a99226a24a52d72d1e7bb92be0fa0cfcc1c8d000a26d174ff45"
+source_obligations_sha256 = "f425c5519a7c16d1325f2d4d3da90d04a07e61b105bc3fbfe1964e22b870d4d5"
+queued_obligations_sha256 = "ab77e3824a477e8e5098c97fe95c824a6cb2c110f33dafd3873b67f7e816a6b3"
+bytecode_obligations_sha256 = "2d7fd034bd3642aa9a4b0588f6f1dc15f5ca5083f18fc46c8703a1036b7a0689"
+seiyaku = "RwaMarket"
+effects.request_redemption = [
+    "transfer(source:context::authority(),destination:context::seiyaku_subject(),asset_definition:share_asset,amount:shares)",
+]
+effects.settle_redemption = [
+    "transfer(source:context::authority(),destination:owner,asset_definition:nav_asset,amount:payout)",
+    "transfer(source:context::seiyaku_subject(),destination:context::authority(),asset_definition:share_asset,amount:shares)",
+]
+effects.cancel_redemption = [
+    "transfer(source:context::seiyaku_subject(),destination:owner,asset_definition:share_asset,amount:shares)",
+]
+units = { request_redemption = 9, settle_redemption = 10, cancel_redemption = 7 }
+
+["dlmm_hooks.hook_manager"]
+scale_reads.assert_valid_slices = "input_asset(input_is_base:input_is_base)"
+specification_sha256 = "52e9f5cda86a040be5049a66cc652a46a1631a4b1f06af7bd6dbe676501e6777"
+source_obligations_sha256 = "5f7f2ac5c050d704bb52c311df6f50aaaa0e3db6716212a4687217b1e791f503"
+queued_obligations_sha256 = "daedeb45fde176f797a5fbb0f72f5ad4d29af53205f177a634e5a02518f2717a"
+bytecode_obligations_sha256 = "5b429e0c716bdf3887f9af76c01bb3afe60c79cf06a73fb3d297ac4ad20487ab"
+seiyaku = "DlmmHookManager"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset_if_needed = 3, allocate_slot = 10, record_twamm_fill = 3, settle_twamm_slice = 6, schedule_twamm = 64, cancel_twamm = 22, remove_stale_twamm = 22, claim_twamm = 16, native_twamm_tick = 51 }
+
+["escrow.conditional_escrow"]
+specification_sha256 = "1a37c6da76201710fca6f6774e567fcc7aa1cff5375a0813c0dd680b24ba5ef9"
+source_obligations_sha256 = "705dfd710625b629a41ed59639380dc531a6294ec50aec8816c66ab000abff1f"
+queued_obligations_sha256 = "c5889563870316f16c70edaabbdb0d236fcbde09c7031ad36c6732193d86a447"
+bytecode_obligations_sha256 = "d19b038f4150cbf91467ae680b4cd0f55e88c18c627fc3c8a1485799823a3e80"
+seiyaku = "ConditionalEscrow"
+effects.move_asset_if_needed = [
+    "transfer(source:source,destination:destination,asset_definition:asset,amount:amount)",
+]
+units = { move_asset_if_needed = 3, accept_impl = 13, open_escrow = 9, accept_escrow = 10, native_by_call_settle = 2, cancel_escrow = 10, refund_expired = 11 }

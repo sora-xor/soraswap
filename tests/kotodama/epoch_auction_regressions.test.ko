@@ -4,12 +4,8 @@ module EpochAuctionRegressions {
     fixture auction_actors {
         register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
         register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("guardian");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "Entry");
@@ -73,10 +69,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(AuctionInitialized == 1);
@@ -94,10 +88,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
     }
@@ -112,10 +104,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -135,10 +125,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -168,10 +156,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -201,10 +187,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -237,10 +221,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -280,10 +262,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -303,10 +283,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -340,10 +318,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -374,6 +350,19 @@ module EpochAuctionRegressions {
     }
 
     #[test]
+    fn payable_lots_use_both_asset_scales() {
+        // One cent at 0.3 requires at least 0.0334 base at four places.
+        let lot = lot_for_tick(300000, 4, 2);
+        test::assert(lot == 0.0334);
+        test::assert(whole_lots(0.0333, lot) == 0);
+        test::assert(whole_lots(0.1001, lot) == 0.0668);
+        test::assert(quote_for_base(base_amount: lot, tick: 300000, scale: 2) == 0.01);
+        // A single base unit already buys at least one quote unit here.
+        test::assert(whole_lots(0.01, lot_for_tick(300000, 2, 4)) == 0.01);
+        test::assert(lot_for_tick(500000, 28, 28) == 0.0000000000000000000000000002);
+    }
+
+    #[test]
     fn partial_fills_conserve_indivisible_base_and_quote() {
         let first = filled_prefix(1, 2, 3, 0);
         let second = filled_prefix(2, 2, 3, 0);
@@ -395,10 +384,8 @@ module EpochAuctionRegressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                custody_account: test::actor_account("guardian"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_auction(owner: owner, guardian: guardian);
@@ -407,6 +394,7 @@ module EpochAuctionRegressions {
         EpochLowerTick = 1_000_000;
         EpochUpperTick = 3_000_000;
         EpochTickStep = 1_000_000;
+        EpochSweepTick = 1_000_000;
         // A later epoch must still clear after more than 64 historical submissions.
         EpochFirstOrderIndexById[1] = 70;
         NextOrderIndex = 72;
@@ -425,9 +413,14 @@ module EpochAuctionRegressions {
         OrderAmount[Name::parse("ask")] = 10;
         OrderLimitTick[Name::parse("ask")] = 1_000_000;
         OrderStatus[Name::parse("ask")] = 1;
-        let clearing = compute_clearing();
-        test::assert(clearing.0 == 3_000_000);
-        test::assert(clearing.1 == 10);
-        test::assert(clearing.2 == clearing.3);
+        for _call in range(8) {
+            if EpochStatus == 1 {
+                advance_clearing(current_slot: 10);
+            }
+        }
+        test::assert(EpochStatus == 2);
+        test::assert(EpochClearingTick == 3_000_000);
+        test::assert(EpochClearingBase == 10);
+        test::assert(EpochBidBaseAtClearing == EpochAskBaseAtClearing);
     }
 }

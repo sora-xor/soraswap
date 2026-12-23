@@ -2,12 +2,8 @@ module LaunchpadSaleFactoryV1Regressions {
     koto_test { target: "../../contracts/launchpad/sale_factory.ko" }
 
     fixture sale_factory_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("owner");
+        actor("guardian");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "AssetOps");
@@ -27,7 +23,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(FactoryInitialized == 1);
@@ -46,7 +42,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                guardian: test::actor_account("owner"),
             },
             expected: SaleFactoryError::InvalidAuthoritySeparation,
         );
@@ -59,7 +55,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -80,7 +76,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -99,7 +95,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 sale: Name::parse("first_sale"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 unit_price: 1,
                 soft_cap: 1,
                 hard_cap: 100,
@@ -130,7 +126,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -147,7 +143,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -180,7 +176,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -205,7 +201,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -217,7 +213,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 124,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -240,7 +236,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -252,7 +248,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 99,
                 seed_inventory: 25,
@@ -275,7 +271,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -287,7 +283,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -308,7 +304,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -331,7 +327,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -363,7 +359,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -375,7 +371,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("launchpad-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -398,7 +394,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -410,7 +406,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 owning_domain: DomainId::parse("missing-tokens.universal"),
                 sale_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 payment_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 initial_supply: 150,
                 claim_inventory: 100,
                 seed_inventory: 25,
@@ -426,23 +422,15 @@ module LaunchpadSaleFactoryV1Regressions {
         test::assert(!SaleAsset.contains(Name::parse("token_sale")));
     }
 
-    // Accounts are spelled out because exact transfer permissions name the
-    // source bucket as `asset#account`. The executor address is a placeholder:
+    // The executor address is a placeholder because
     // the local test host installs only the factory, so no nested call can run.
     fixture launchpad_custody_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
-        actor("seller", AccountId::parse("sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX"));
-        actor(
-            "attacker",
-            AccountId::parse("sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD"),
-        );
-        actor("buyer", AccountId::parse("sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5"));
-        actor("treasury", AccountId::parse("sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN"));
+        actor("owner");
+        actor("guardian");
+        actor("seller");
+        actor("attacker");
+        actor("buyer");
+        actor("treasury");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "AssetOps");
@@ -454,55 +442,24 @@ module LaunchpadSaleFactoryV1Regressions {
         grant_seiyaku_permission("attacker", "Entry");
         grant_seiyaku_permission("buyer", "AssetOps");
         // The factory's own account in this host, to call it as an authority.
-        actor(
-            "factory_self",
-            AccountId::parse("sorauﾛ1PLqaNAXｺｵdqｻZUQphGﾜﾑLy8DﾇWaGpYﾏXHggﾈｽPｵPECM3L"),
-        );
+        actor("factory_self", "irohac1qyqqqqqqqqqqqqzkcu7g6y8t59m9z9k5vmlc5k2lv3esf5gcm3hne");
         grant_seiyaku_permission("factory_self", "AssetOps");
         // Holds no permission on the factory.
-        actor(
-            "bystander",
-            AccountId::parse("sorauﾛ1PtヱvpﾂXxﾗｦヰ3oｻﾕxERｺ7y1ﾉBaｳｴQﾕｳｷvｶPｿqvﾗhXRHX2N"),
-        );
+        actor("bystander");
         caller("owner");
         register_account("treasury");
         grant_permission("owner", "read_assets:seiyaku_subject");
-        grant_permission(
-            "owner",
-            "read_assets:sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX",
-        );
-        grant_permission(
-            "owner",
-            "read_assets:sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5",
-        );
-        grant_permission(
-            "owner",
-            "read_assets:sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN",
-        );
+        grant_permission("owner", "read_assets:seller");
+        grant_permission("owner", "read_assets:buyer");
+        grant_permission("owner", "read_assets:treasury");
         set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
         set_balance("seller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
         set_balance("attacker", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 100000);
         set_balance("attacker", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 100000);
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"6pEP9RjNoZ7beWkT3pLfKoM1dyfi#sorauﾛ1NｾFUﾃwVﾉkC5Lﾇｽｼi9UBiｺﾄﾅ3XXxi66DﾈJdwLｾｴS1FWUSX\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"6TEAJqbb8oEPmLncoNiMRbLEK6tw#sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"5N3DQmQr8sx9bKRU87WVkqQR6D2j#sorauﾛ1Pﾖjhs3WﾗﾔbDﾑ682ﾑﾓﾅsﾒﾄQ5hgｳXG79kgdGUoｳXヰXLBQJD\"}",
-            ),
-        );
+        grant_seiyaku_transfer_effect_permission("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("seller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("attacker", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"));
+        grant_seiyaku_transfer_effect_permission("attacker", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"));
     }
 
     // The payment asset and the sale token of the honest sales. The tests
@@ -544,7 +501,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -610,7 +567,7 @@ module LaunchpadSaleFactoryV1Regressions {
                 claim_end_slot: 200,
             },
         );
-        test::invoke_kotoage_as(
+        test::expect_reject_as(
             actor: "attacker",
             kotoage: "contribute_recorded",
             arguments: {
@@ -618,7 +575,13 @@ module LaunchpadSaleFactoryV1Regressions {
                 allocation: Name::parse("hostile_alloc"),
                 payment_amount: 10000,
             },
+            expected: SaleFactoryError::SeedPairMismatch,
         );
+        test::assert(!AllocationSale.contains(Name::parse("hostile_alloc")));
+        test::assert_eq(actual: Raised.get(Name::parse("hostile")).unwrap_or(zero_quantity()), expected: 0);
+        test::assert_eq(actual: held(account: FactoryAccount, asset: worthless_payment()), expected: 0);
+        // Simulate a corrupted raise to exercise the independent seed guard.
+        Raised[Name::parse("hostile")] = 10000;
         test::invoke_kotoage_as(
             actor: "attacker",
             kotoage: "deposit_claim_inventory",
@@ -714,7 +677,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -831,7 +794,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -925,7 +888,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -1094,7 +1057,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -1231,10 +1194,11 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
         test::invoke_kotoage_as(
             actor: "seller",
             kotoage: "init_sale",
@@ -1383,10 +1347,11 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
         test::assert_eq(actual: SeedGraceSlots, expected: DEFAULT_SEED_GRACE_SLOTS);
         test::expect_reject_as(
             actor: "guardian",
@@ -1513,10 +1478,11 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
         test::invoke_kotoage_as(
             actor: "seller",
             kotoage: "init_sale",
@@ -1601,10 +1567,11 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
         test::invoke_kotoage_as(
             actor: "seller",
             kotoage: "init_sale",
@@ -1772,7 +1739,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -1912,7 +1879,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -2062,7 +2029,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -2161,7 +2128,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -2266,7 +2233,7 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -2319,10 +2286,11 @@ module LaunchpadSaleFactoryV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 executor_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        bind_executor_pair();
         test::invoke_kotoage_as(
             actor: "seller",
             kotoage: "init_sale",

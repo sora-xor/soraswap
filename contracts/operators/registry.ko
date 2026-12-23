@@ -23,6 +23,7 @@ seiyaku OperatorRegistry {
         UnbondNotReleased = 17,
         InvalidUnbondDelay = 18,
         SelfTransfer = 19,
+        InvalidAssetPrecision = 20,
     }
 
     // Slots between an unbond request and its release when no delay is set.
@@ -82,6 +83,18 @@ seiyaku OperatorRegistry {
             asset_definition: asset,
             amount: amount,
         );
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     view fn main() authorize(anyone) -> int {
@@ -112,7 +125,23 @@ seiyaku OperatorRegistry {
         OperatorJailed[service] = 1;
     }
 
-    kotoage fn bond(Name service, quantity amount) authorize(AssetOps) {
+    kotoage fn bond(Name service, quantity amount) authorize(AssetOps)
+        ensures(amount > 0)
+        ensures(OperatorBonded.get(key: service).unwrap_or(default: 0) >= amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == OperatorBondAsset.get(key:
+                        service).unwrap_or(default: coin) ? amount : 0)
+                    + (who == OperatorBondVault.get(key: service).unwrap_or(default: context::authority()) &&
+                        coin == OperatorBondAsset.get(key: service).unwrap_or(default: coin) ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_operator_service(service: service);
         require(amount > 0, OperatorError::InvalidBond);
         require(
@@ -145,11 +174,29 @@ seiyaku OperatorRegistry {
     // The amount stops counting as bond at once and stays in the bond vault
     // until the release slot. A further request joins the pending amount and
     // restarts the delay for all of it.
-    kotoage fn request_unbond(Name service, quantity amount) authorize(AssetOps) {
+    kotoage fn request_unbond(Name service, quantity amount) authorize(AssetOps)
+        ensures(
+            OperatorBonded.get(key: service).unwrap_or(default: 0) == old(OperatorBonded.get(key:
+                service).unwrap_or(default: 0)) - amount
+        )
+        ensures(
+            OperatorUnbonding.get(key: service).unwrap_or(default: 0) == old(OperatorUnbonding.get(key:
+                service).unwrap_or(default: 0)) + amount
+        )
+    {
         assert_operator_service(service: service);
         require(amount > 0, OperatorError::InvalidBond);
         let bonded = OperatorBonded.get(key: service).unwrap_or(default: 0);
         require(amount <= bonded, OperatorError::InsufficientBond);
+        // A single withdrawal pays the entire pending amount. An unpayable
+        // fraction would also block any earlier request for this service.
+        let asset = OperatorBondAsset.get(key: service).expect(OperatorError::IncompleteBondConfiguration);
+        let definition = ledger::query::asset_definition(asset).expect(OperatorError::IncompleteBondConfiguration);
+        require(
+            amount.div_round(divisor: 1, scale: definition.numeric_scale.unwrap_or(28), mode: Rounding::floor)
+                        == amount,
+            OperatorError::InvalidAssetPrecision,
+        );
         let remaining = bonded - amount;
         OperatorBonded[service] = remaining;
         OperatorUnbonding[service] = OperatorUnbonding.get(key: service).unwrap_or(default: 0)
@@ -160,7 +207,25 @@ seiyaku OperatorRegistry {
         }
     }
 
-    kotoage fn withdraw_bond(Name service) authorize(AssetOps) -> quantity {
+    kotoage fn withdraw_bond(Name service) authorize(AssetOps) -> quantity
+        ensures(result == old(OperatorUnbonding.get(key: service).unwrap_or(default: 0)))
+        ensures(
+            context::block_height() >= old(OperatorUnbondReleaseSlot.get(key: service).unwrap_or(default: 0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OperatorBondVault.get(key: service).unwrap_or(default: context::authority()) &&
+                        coin == OperatorBondAsset.get(key: service).unwrap_or(default: coin) ? result : 0)
+                    + (who == context::authority() && coin == OperatorBondAsset.get(key:
+                        service).unwrap_or(default: coin) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_operator_service(service: service);
         let amount = OperatorUnbonding.get(key: service).unwrap_or(default: 0);
         require(amount > 0, OperatorError::NoUnbondPending);
@@ -210,7 +275,22 @@ seiyaku OperatorRegistry {
         }
     }
 
-    kotoage fn accrue_fees(Name service, quantity amount) authorize(AssetOps) {
+    kotoage fn accrue_fees(Name service, quantity amount) authorize(AssetOps)
+        ensures(OperatorFeesAccrued.get(key: service).unwrap_or(default: 0) >= amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == OperatorFeeAsset.get(key:
+                        service).unwrap_or(default: coin) ? amount : 0)
+                    + (who == OperatorFeeVault.get(key: service).unwrap_or(default: context::authority()) &&
+                        coin == OperatorFeeAsset.get(key: service).unwrap_or(default: coin) ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_operator_exists(service: service);
         require(amount > 0, OperatorError::InvalidFees);
         require(
@@ -235,7 +315,23 @@ seiyaku OperatorRegistry {
             + amount;
     }
 
-    kotoage fn claim_fees(Name service) authorize(AssetOps) -> quantity {
+    kotoage fn claim_fees(Name service) authorize(AssetOps) -> quantity
+        ensures(result == old(OperatorFeesAccrued.get(key: service).unwrap_or(default: 0)))
+        ensures(OperatorFeesAccrued.get(key: service).unwrap_or(default: 0) == 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OperatorFeeVault.get(key: service).unwrap_or(default: context::authority()) &&
+                        coin == OperatorFeeAsset.get(key: service).unwrap_or(default: coin) ? result : 0)
+                    + (who == context::authority() && coin == OperatorFeeAsset.get(key:
+                        service).unwrap_or(default: coin) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_operator_service(service: service);
         require(
             OperatorJailed.get(key: service).unwrap_or(default: 1) == 0,

@@ -76,7 +76,11 @@ jq -e '
   and (.network_id | type == "array" and length == 32 and all(.[]; type == "number" and . == floor and . >= 0 and . <= 255))
   and (.committed_height | type == "number" and . >= 1)
   and (.light_client_profiles | type == "array")
-' "$TMP_DIR/capabilities.json" >/dev/null
+  and (.limits == {recent_messages: 50, outbound_page: 256, controls_page: 64, rotations_page: 16})
+' "$TMP_DIR/capabilities.json" >/dev/null || {
+  echo "live SCCP capabilities or page limits do not match Iroha v1" >&2
+  exit 1
+}
 if [[ "$public_env" == "testnet" ]]; then
   python3 - "$TMP_DIR/capabilities.json" "$SORASWAP_TESTNET_CHAIN_ID_DEFAULT" "$SORASWAP_TESTNET_NETWORK_ID_DEFAULT" <<'PYTHON'
 import json
@@ -89,10 +93,15 @@ if capabilities["chain_id"] != sys.argv[2] or bytes(capabilities["network_id"]) 
     raise SystemExit("live SCCP capabilities belong to another Taira chain or NetworkId")
 PYTHON
 fi
-jq -e 'type == "array" and all(.[];
-  (.network.network | IN("ethereum_mainnet", "bsc_mainnet", "ton_mainnet"))
-  and (.route_id | type == "string")
-  and (.revisions | type == "object"))' "$TMP_DIR/registry.json" >/dev/null
+jq -e '{
+  ethereum_mainnet: "taira_eth_xor", bsc_mainnet: "taira_bsc_xor",
+  ton_mainnet: "taira_ton_xor", ton_testnet: "taira_ton_testnet_xor"
+} as $routes | type == "array" and all(.[];
+  (.route_id | type == "string") and .route_id == $routes[.network.network]
+  and (.revisions | type == "object"))' "$TMP_DIR/registry.json" >/dev/null || {
+  echo "live SCCP registry contains an invalid network, route ID or revision map" >&2
+  exit 1
+}
 
 route_count="$(jq 'length' "$TMP_DIR/registry.json")"
 revision_count="$(jq '[.[] | .revisions | length] | add // 0' "$TMP_DIR/registry.json")"

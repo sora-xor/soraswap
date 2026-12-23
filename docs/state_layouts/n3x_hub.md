@@ -59,6 +59,7 @@ View tuple fields returned by `fee_reserve_state()`:
 
 Notes:
 - The layout is intentionally singleton and deterministic for the first Kotodama port.
+- `quote_redemption_assets` reads the three basket balances, supply, asset precisions and redemption fee. It has no stored quote or reservation and leaves every balance unchanged.
 - Basket balances are redeemable backing only. Mint fees are credited into per-asset fee reserves instead of basket backing; redeem burns the gross basket share, pays the user net output, and moves the redeem fees into reserves.
 - Any net deposit below the smallest n3x denomination after mint rounding stays in basket backing. A partial redemption leaves the fractional remainder of each basket share in that asset’s backing. Burning the full supply releases the remaining backing after per-asset fees.
 - `MintFeesAccrued` tracks aggregate mint-side fees in basket units, and `RedeemFeesAccrued` tracks the sum of per-asset redeem-side fees. `claim_fees(recipient)` is owner-only and transfers only `FeeReserve*` balances, then zeroes those reserves without changing basket backing. The recipient cannot be `VaultAccount`: the reserves are only zeroed when the tokens leave the vault.
@@ -67,5 +68,6 @@ Notes:
 - `TargetToleranceBps` is in basis points, from 0 to 10,000. `hajimari(...)` sets it to 0 and only the owner changes it through `set_target_tolerance_bps`. It is returned by `target_tolerance_bps()`; the tuples of `mirror_state()` and `hub_config()` are unchanged. An instance initialized before this field existed has no value for it; it has to be deployed and initialized anew.
 - Bootstrap targets the deployed `n3x_hub` contract subject as `VaultAccount` unless an explicit custody account is selected before initialization. `VaultAccount` is immutable afterward.
 - `BasketUsdt`, `BasketUsdc`, `BasketKusd`, `TotalN3x` and the fee reserves only change together with a real transfer into or out of `VaultAccount`. The vault account itself is refused as depositor, redeemer and fee recipient (`SelfTransfer`).
-- Bootstrap treats nonzero basket or fee counters with `TotalN3x == 0` as a hard accounting mismatch instead of zeroing state through a production entrypoint.
+- `TotalN3x` counts the n3x the hub minted and has not redeemed. The ledger's total supply of `N3xAsset` may be lower after a direct burn. If it is higher, some n3x was issued outside the hub and every deposit is refused with `UnbackedSupply`.
+- Burning the last n3x empties the basket. `MintFeesAccrued` and `RedeemFeesAccrued` remain cumulative even at zero supply, and unclaimed fee reserves remain available to the owner.
 - The public smoke targets, `make smoke-testnet-readonly` and `SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make smoke-testnet`, read those fields through `/v1/contracts/view` and record both raw view tuples and decoded integer values in the smoke reports.

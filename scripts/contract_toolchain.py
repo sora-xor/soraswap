@@ -154,7 +154,7 @@ def run(args):
     flags = ["--source-root", str(root), "--chain-discriminant", str(discriminant)]
 
     def koto(command, *arguments):
-        target = ["--host-profile", "abi-v1"] if command in {"build", "test"} else []
+        target = ["--host-profile", "iroha.ivm.c10.v1"] if command in {"build", "test"} else []
         subprocess.run([str(args.koto), command, *map(str, arguments), *target, *flags], cwd=root, check=True)
 
     def build(contract, verify=False):

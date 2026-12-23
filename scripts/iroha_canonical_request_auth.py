@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import base64
+from contextlib import ExitStack
 import hashlib
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -21,33 +23,45 @@ ED25519_PUBLIC_MULTIHASH_RE = re.compile(r"^ed0120([0-9A-Fa-f]{64})$", re.IGNORE
 CANONICAL_NETWORK_ID_RE = re.compile(r"^hash:([0-9A-F]{64})#([0-9A-F]{4})$")
 CANONICAL_ACCOUNT_AUTH_HEADERS = (
     "X-Iroha-Account",
+    "X-Iroha-Public-Key",
     "X-Iroha-Signature",
     "X-Iroha-Timestamp-Ms",
     "X-Iroha-Nonce",
 )
 
 
-def _anonymous_regular_file(payload: bytes) -> int:
-    fd, path = tempfile.mkstemp(prefix="soraswap-ed25519-sign-")
-    try:
-        os.fchmod(fd, 0o600)
-        view = memoryview(payload)
-        offset = 0
-        while offset < len(view):
-            written = os.write(fd, view[offset:])
-            if written <= 0:
-                raise OSError("short write while preparing Ed25519 signing input")
-            offset += written
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.unlink(path)
-        return fd
-    except Exception:
-        os.close(fd)
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        raise
+def _check_signing_input(fd: int, expected_size: int) -> None:
+    opened = os.fstat(fd)
+    if (
+        fd <= 2
+        or os.get_inheritable(fd)
+        or not stat.S_ISREG(opened.st_mode)
+        or stat.S_IMODE(opened.st_mode) != 0o600
+        or opened.st_uid != os.geteuid()
+        or opened.st_nlink != 0
+        or opened.st_size != expected_size
+    ):
+        raise OSError("unsafe Ed25519 signing input descriptor")
+
+
+def _anonymous_regular_file(files: ExitStack, payload: bytes) -> int:
+    # OpenSSL -rawin needs seekable inputs. TemporaryFile creates an unnamed
+    # file or unlinks it before returning, including on macOS. Keep it open
+    # for /dev/fd and register cleanup before handling any secret bytes.
+    handle = files.enter_context(tempfile.TemporaryFile(mode="w+b", buffering=0))
+    fd = handle.fileno()
+    os.fchmod(fd, 0o600)
+    view = memoryview(payload)
+    offset = 0
+    while offset < len(view):
+        _check_signing_input(fd, offset)
+        written = os.write(fd, view[offset:])
+        if written <= 0 or written > len(view) - offset:
+            raise OSError("invalid write while preparing Ed25519 signing input")
+        offset += written
+    _check_signing_input(fd, len(view))
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
 
 
 def _run_openssl_pkeyutl(
@@ -56,9 +70,8 @@ def _run_openssl_pkeyutl(
     openssl = shutil.which("openssl")
     if not openssl:
         raise ValueError("local Ed25519 signing requires the openssl executable")
-    descriptors: list[int] = []
-    try:
-        descriptors = [_anonymous_regular_file(value) for value in inputs]
+    with ExitStack() as files:
+        descriptors = [_anonymous_regular_file(files, value) for value in inputs]
         command = [openssl, "pkeyutl", *arguments]
         command = [
             part.format(**{f"fd{index}": fd for index, fd in enumerate(descriptors)})
@@ -67,17 +80,18 @@ def _run_openssl_pkeyutl(
         try:
             return subprocess.run(
                 command,
-                capture_output=True,
+                # Only the staged descriptors supply inputs to pkeyutl.
+                env={},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 check=False,
                 close_fds=True,
                 pass_fds=tuple(descriptors),
                 timeout=10,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ValueError("local Ed25519 signing failed to execute") from exc
-    finally:
-        for fd in descriptors:
-            os.close(fd)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError("local Ed25519 signing failed to execute") from None
 
 
 def raw_ed25519_public_key_hex(public_key: str | None) -> str:
@@ -101,22 +115,26 @@ def verify_ed25519_signature_b64(
     public_der = bytes.fromhex("302a300506032b6570032100") + bytes.fromhex(
         raw_ed25519_public_key_hex(public_key)
     )
-    verified = _run_openssl_pkeyutl(
-        [
-            "-verify",
-            "-rawin",
-            "-pubin",
-            "-inkey",
-            "/dev/fd/{fd0}",
-            "-keyform",
-            "DER",
-            "-in",
-            "/dev/fd/{fd1}",
-            "-sigfile",
-            "/dev/fd/{fd2}",
-        ],
-        [public_der, message, signature],
-    )
+    try:
+        verified = _run_openssl_pkeyutl(
+            [
+                "-verify",
+                "-rawin",
+                "-pubin",
+                "-inkey",
+                "/dev/fd/{fd0}",
+                "-keyform",
+                "DER",
+                "-in",
+                "/dev/fd/{fd1}",
+                "-sigfile",
+                "/dev/fd/{fd2}",
+            ],
+            [public_der, message, signature],
+        )
+    except OSError:
+        # Descriptor setup and teardown errors can include local paths.
+        raise ValueError("local Ed25519 signing failed to execute") from None
     return verified.returncode == 0
 
 
@@ -133,10 +151,13 @@ def sign_ed25519_message(
     private_der = bytes.fromhex("302e020100300506032b657004220420") + bytes.fromhex(
         private_match.group(1)
     )
-    signed = _run_openssl_pkeyutl(
-        ["-sign", "-rawin", "-inkey", "/dev/fd/{fd0}", "-keyform", "DER", "-in", "/dev/fd/{fd1}"],
-        [private_der, message],
-    )
+    try:
+        signed = _run_openssl_pkeyutl(
+            ["-sign", "-rawin", "-inkey", "/dev/fd/{fd0}", "-keyform", "DER", "-in", "/dev/fd/{fd1}"],
+            [private_der, message],
+        )
+    except OSError:
+        raise ValueError("local Ed25519 signing failed to execute") from None
     if signed.returncode != 0 or len(signed.stdout) != 64:
         raise ValueError(f"local {context} failed")
     signature_b64 = base64.b64encode(signed.stdout).decode("ascii")
@@ -166,9 +187,13 @@ def canonical_network_id_bytes(network_id: Any) -> bytes:
 
 
 def canonical_ed25519_account_header(public_key: str | None) -> str:
-    # AccountAddress V1: header(version=0, single-key, norm=1), controller tag,
-    # Ed25519 curve id, one-byte key length, then the raw controller key.
-    return "0x02000120" + raw_ed25519_public_key_hex(public_key)
+    # Iroha AccountIdBytes::single_key uses normalization 2 and Ed25519
+    # curve 1. Only the digest preimage includes the controller tag and length.
+    key = bytes.fromhex(raw_ed25519_public_key_hex(public_key))
+    digest = hashlib.blake2b(
+        bytes.fromhex("04000120") + key, digest_size=48, person=b"iroha:acct:id:v1"
+    ).digest()
+    return "0x" + (bytes.fromhex("0401") + digest).hex()
 
 
 def _canonical_form_decode(raw: str) -> str:
@@ -310,8 +335,15 @@ def build_account_request_headers(
         message,
         context="canonical account request signing",
     )
+    # V1 disallows an all-zero signature even if the verifier reports success.
+    if signature == base64.b64encode(bytes(64)).decode("ascii"):
+        raise ValueError("canonical request signature must be nonzero")
     return {
         "X-Iroha-Account": canonical_ed25519_account_header(public_key),
+        # Torii binds the untagged signing key to the account before verification.
+        "X-Iroha-Public-Key": base64.b64encode(
+            bytes.fromhex(raw_ed25519_public_key_hex(public_key))
+        ).decode("ascii"),
         "X-Iroha-Signature": signature,
         "X-Iroha-Timestamp-Ms": str(timestamp_ms),
         "X-Iroha-Nonce": nonce,

@@ -201,6 +201,18 @@ seiyaku SaleFactory {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     // The lifecycle tick only has open sales to visit. A closed sale gives its
@@ -297,6 +309,7 @@ seiyaku SaleFactory {
     }
 
     fn activate_seed(Name sale) -> quantity {
+        require(FactoryWithdrawalOnly == 0, SaleFactoryError::WithdrawalOnly);
         assert_sale_owner(sale: sale);
         require(Closed.get(sale).unwrap_or(0) == 1, SaleFactoryError::SaleOpen);
         require(Successful.get(sale).unwrap_or(0) == 1, SaleFactoryError::SaleFailed);
@@ -430,8 +443,10 @@ seiyaku SaleFactory {
     ) authorize(AssetOps) {
         assert_owner();
         require(cadence_slots > 0, SaleFactoryError::InvalidCadence);
+        // A tick's heap is 1 MiB and never reclaimed. A batch that does not fit
+        // would fail at every slot and stop the lifecycle.
         require(
-            max_items_per_tick > 0 && max_items_per_tick <= 64,
+            max_items_per_tick > 0 && max_items_per_tick <= 16,
             SaleFactoryError::InvalidMaxItems,
         );
         require(enabled == 0 || enabled == 1, SaleFactoryError::InvalidEnabled);
@@ -539,7 +554,33 @@ seiyaku SaleFactory {
         quantity hard_cap,
         int claim_start_slot,
         int claim_end_slot,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(SaleTokenInitialSupply.get(sale).unwrap_or(0) == initial_supply)
+        ensures(
+            ClaimInventory.get(sale).unwrap_or(0) + SeedInventory.get(sale).unwrap_or(0) <= initial_supply
+        )
+        ensures(SaleTokenCreated.get(sale).unwrap_or(0) == 1)
+        ensures(!old(SaleAsset.contains(sale)))
+        ensures(SaleAsset.contains(sale) && SaleAsset.get(sale).unwrap_or(sale_asset) == sale_asset)
+        ensures(SaleOwner.contains(sale) && SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(Treasury.contains(sale) && Treasury.get(sale).unwrap_or(FactoryOwner) == treasury)
+        ensures(initial_supply > 0)
+        ensures(ClaimInventory.get(sale).unwrap_or(0) == claim_inventory)
+        ensures(SeedInventory.get(sale).unwrap_or(0) == seed_inventory)
+        ensures(treasury != FactoryAccount)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + (coin == sale_asset ? initial_supply : 0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    + (who == FactoryAccount && coin == sale_asset ? initial_supply : 0)
+                    - (who == FactoryAccount && coin == sale_asset ? initial_supply - claim_inventory - seed_inventory : 0)
+                    + (who == treasury && coin == sale_asset ? initial_supply - claim_inventory - seed_inventory : 0))
+        )
+    {
         assert_owner();
         require(
             initial_supply > zero_quantity()
@@ -592,7 +633,28 @@ seiyaku SaleFactory {
         Name sale,
         Name allocation,
         quantity payment_amount,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(AllocationPaymentAmount.get(allocation).unwrap_or(0) == payment_amount)
+        ensures(AllocationSaleAmount.get(allocation).unwrap_or(0) == result)
+        ensures(Raised.get(sale).unwrap_or(0) <= old(HardCap.get(sale).unwrap_or(0)))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin ==
+                        PaymentAsset.get(sale).unwrap_or(SaleAsset.get(sale).unwrap_or(fallback_asset())) ?
+                        payment_amount : 0)
+                    + (who == FactoryAccount && coin == PaymentAsset.get(sale).unwrap_or(SaleAsset.get(sale).unwrap_or(fallback_asset())) ? payment_amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(AllocationBuyer.get(allocation).unwrap_or(FactoryOwner) == context::authority())
+        ensures(
+            Raised.get(sale).unwrap_or(0) == old(Raised.get(sale).unwrap_or(0)) + payment_amount
+        )
+    {
         require(FactoryWithdrawalOnly == 0, SaleFactoryError::WithdrawalOnly);
         assert_sale_exists(sale: sale);
         require(!AllocationSale.contains(allocation), SaleFactoryError::AllocationExists);
@@ -602,6 +664,9 @@ seiyaku SaleFactory {
             SaleFactoryError::SaleClosed,
         );
         require(payment_amount > zero_quantity(), SaleFactoryError::InvalidAmount);
+        // Issuance is independent of activation. An unsupported pair must
+        // never enter custody, even before the seller configures a seed plan.
+        assert_seed_pair(sale: sale);
         let next_raised = Raised.get(sale).unwrap_or(zero_quantity()) + payment_amount;
         require(
             next_raised <= HardCap.get(sale).unwrap_or(zero_quantity()),
@@ -646,7 +711,23 @@ seiyaku SaleFactory {
         close_sale_impl(sale: sale);
     }
 
-    kotoage fn deposit_seed_inventory(Name sale, quantity amount) authorize(AssetOps) -> quantity {
+    kotoage fn deposit_seed_inventory(Name sale, quantity amount) authorize(AssetOps) -> quantity
+        ensures(SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(result > 0 && result == amount)
+        ensures(SeedInventory.get(sale).unwrap_or(0) == old(SeedInventory.get(sale).unwrap_or(0)) + amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? amount : 0)
+                    + (who == FactoryAccount && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        require(FactoryWithdrawalOnly == 0, SaleFactoryError::WithdrawalOnly);
         assert_sale_owner(sale: sale);
         require(Seeded.get(sale).unwrap_or(0) == 0, SaleFactoryError::SaleSeeded);
         require(amount > zero_quantity(), SaleFactoryError::InvalidAmount);
@@ -662,7 +743,23 @@ seiyaku SaleFactory {
         return amount;
     }
 
-    kotoage fn deposit_claim_inventory(Name sale, quantity amount) authorize(AssetOps) -> quantity {
+    kotoage fn deposit_claim_inventory(Name sale, quantity amount) authorize(AssetOps) -> quantity
+        ensures(SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(result > 0 && result == amount)
+        ensures(ClaimInventory.get(sale).unwrap_or(0) == old(ClaimInventory.get(sale).unwrap_or(0)) + amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? amount : 0)
+                    + (who == FactoryAccount && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        require(FactoryWithdrawalOnly == 0, SaleFactoryError::WithdrawalOnly);
         assert_sale_owner(sale: sale);
         require(amount > zero_quantity(), SaleFactoryError::InvalidAmount);
         move_asset_if_needed(
@@ -693,14 +790,38 @@ seiyaku SaleFactory {
         SeedSaleAmount[sale] = sale_amount;
     }
 
-    kotoage fn seed_liquidity(Name sale) authorize(AssetOps) -> quantity {
+    kotoage fn seed_liquidity(Name sale) authorize(AssetOps) -> quantity
+        ensures(SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(result > 0)
+        ensures(old(Seeded.get(sale).unwrap_or(0)) == 0)
+        ensures(Seeded.get(sale).unwrap_or(0) == 1)
+        ensures(SeedActivationShares.get(sale).unwrap_or(0) == result)
+        ensures(
+            SeedInventory.get(sale).unwrap_or(0) + SeedSaleUsed.get(sale).unwrap_or(0) == old(SeedInventory.get(sale).unwrap_or(0))
+        )
+        ensures(
+            TreasuryPaymentReleased.get(sale).unwrap_or(0) + SeedPaymentUsed.get(sale).unwrap_or(0) == old(Raised.get(sale).unwrap_or(0))
+        )
+    {
         return activate_seed(sale: sale);
     }
 
     kotoage fn finalize_sale_activation(
         Name sale,
         quantity claim_inventory_amount,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(result > 0)
+        ensures(old(Seeded.get(sale).unwrap_or(0)) == 0)
+        ensures(Seeded.get(sale).unwrap_or(0) == 1)
+        ensures(SeedActivationShares.get(sale).unwrap_or(0) == result)
+        ensures(
+            SeedInventory.get(sale).unwrap_or(0) + SeedSaleUsed.get(sale).unwrap_or(0) == old(SeedInventory.get(sale).unwrap_or(0))
+        )
+        ensures(
+            TreasuryPaymentReleased.get(sale).unwrap_or(0) + SeedPaymentUsed.get(sale).unwrap_or(0) == old(Raised.get(sale).unwrap_or(0))
+        )
+    {
         assert_sale_owner(sale: sale);
         if Closed.get(sale).unwrap_or(0) == 0 {
             close_sale_impl(sale: sale);
@@ -720,7 +841,25 @@ seiyaku SaleFactory {
         return activate_seed(sale: sale);
     }
 
-    kotoage fn claim_allocation(Name allocation) authorize(AssetOps) -> quantity {
+    kotoage fn claim_allocation(Name allocation) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == FactoryAccount && coin == SaleAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(PaymentAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(fallback_asset())) ? result : 0)
+                    + (who == context::authority() && coin ==
+                        SaleAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(PaymentAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(fallback_asset())) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            AllocationClaimed.get(allocation).unwrap_or(0) ==
+                        old(AllocationClaimed.get(allocation).unwrap_or(0)) + result
+        )
+    {
         assert_allocation_exists(allocation: allocation);
         require(
             AllocationBuyer.get(allocation).unwrap_or(FactoryOwner) == context::authority(),
@@ -754,7 +893,22 @@ seiyaku SaleFactory {
         return amount;
     }
 
-    kotoage fn refund_allocation(Name allocation) authorize(AssetOps) -> quantity {
+    kotoage fn refund_allocation(Name allocation) authorize(AssetOps) -> quantity
+        ensures(result == old(AllocationPaymentAmount.get(allocation).unwrap_or(0)))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == FactoryAccount && coin == PaymentAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(SaleAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(fallback_asset())) ? result : 0)
+                    + (who == context::authority() && coin ==
+                        PaymentAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(SaleAsset.get(AllocationSale.get(allocation).unwrap_or(missing_name())).unwrap_or(fallback_asset())) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(AllocationRefunded.get(allocation).unwrap_or(0) == 1)
+    {
         assert_allocation_exists(allocation: allocation);
         require(
             AllocationBuyer.get(allocation).unwrap_or(FactoryOwner) == context::authority(),
@@ -793,7 +947,25 @@ seiyaku SaleFactory {
     // failed sale and a successful sale past its seed deadline have no claim
     // and no seeding ahead, so all of it is free. A seeded sale keeps what its
     // buyers bought and have not claimed yet.
-    kotoage fn withdraw_inventory(Name sale) authorize(AssetOps) -> quantity {
+    kotoage fn withdraw_inventory(Name sale) authorize(AssetOps) -> quantity
+        ensures(SaleOwner.get(sale).unwrap_or(FactoryOwner) == context::authority())
+        ensures(result > 0)
+        ensures(SeedInventory.get(sale).unwrap_or(0) == 0)
+        ensures(
+            result + ClaimInventory.get(sale).unwrap_or(0) == old(ClaimInventory.get(sale).unwrap_or(0) + SeedInventory.get(sale).unwrap_or(0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == FactoryAccount && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? result : 0)
+                    + (who == context::authority() && coin == SaleAsset.get(sale).unwrap_or(PaymentAsset.get(sale).unwrap_or(fallback_asset())) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_sale_owner(sale: sale);
         require(Closed.get(sale).unwrap_or(0) == 1, SaleFactoryError::SaleOpen);
         var reserved = zero_quantity();

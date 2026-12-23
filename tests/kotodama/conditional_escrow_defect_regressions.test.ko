@@ -3,14 +3,10 @@ module ConditionalEscrowDefectRegressions {
 
     // Custody is its own account and holds a real maker's escrow of 100.
     fixture escrow_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("maker", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
-        actor("taker", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("owner");
+        actor("custody");
+        actor("maker");
+        actor("taker");
         caller("owner");
         grant_permission("owner", "read_assets:maker");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");

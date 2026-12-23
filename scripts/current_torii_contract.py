@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import errno
+from http.client import HTTPException
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.error import URLError
 
 try:
     from serve_contract_console import (
@@ -19,6 +22,7 @@ try:
         load_signer_binding,
         proxy_torii_request,
         redact_diagnostic_text,
+        require_bound_request_signer,
         url_origin,
     )
 except ModuleNotFoundError:
@@ -30,6 +34,7 @@ except ModuleNotFoundError:
         load_signer_binding,
         proxy_torii_request,
         redact_diagnostic_text,
+        require_bound_request_signer,
         url_origin,
     )
 
@@ -43,13 +48,21 @@ class ContractSubmissionError(ContractTransportError):
 
 
 LOWER_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+# An upstream code may be arbitrary response text. Only display the local
+# failure labels used by the detached contract call flow.
+PUBLIC_FAILURE_CODES = (
+    "contract_call_detached_signing_failed",
+    "contract_call_simulation_failed",
+    "contract_call_submission_failed",
+    "invalid_contract_call_submission_response",
+)
 
 
 def _closed_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ContractTransportError(f"request JSON contains duplicate field: {key}")
+            raise ContractTransportError("request JSON contains duplicate field")
         result[key] = value
     return result
 
@@ -81,9 +94,7 @@ def _require_exact_fields(
             f"{context} request is missing current field(s): {', '.join(sorted(missing))}"
         )
     if unexpected:
-        raise ContractTransportError(
-            f"{context} request contains unsupported field(s): {', '.join(sorted(unexpected))}"
-        )
+        raise ContractTransportError(f"{context} request contains unsupported field(s)")
 
 
 def _validate_request(command: str, request: dict[str, Any], authority: str) -> str:
@@ -223,16 +234,32 @@ def _execute_once(
     request_payload: dict[str, Any],
     timeout: int,
 ) -> dict[str, Any]:
-    status, response_text, content_type = proxy_torii_request(
-        torii_url,
-        path,
-        method="POST",
-        payload=request_payload,
-        query=None,
-        basic_auth=signer.basic_auth,
-        timeout=timeout,
-        canonical_signer=signer,
-    )
+    try:
+        status, response_text, content_type = proxy_torii_request(
+            torii_url,
+            path,
+            method="POST",
+            payload=request_payload,
+            query=None,
+            basic_auth=signer.basic_auth,
+            timeout=timeout,
+            canonical_signer=signer,
+            environment=environment,
+        )
+    except (OSError, ValueError, HTTPException) as exc:
+        # Keep the existing retry signals for reads and preparation. Once a
+        # submission has been attempted, the caller must reconcile its hash.
+        if mode != "call-submit":
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, TimeoutError):
+                raise ConnectionError("Torii request timed out.") from None
+            if isinstance(reason, ConnectionResetError):
+                raise ConnectionError("Connection reset by Torii.") from None
+            if isinstance(reason, ConnectionRefusedError):
+                raise ConnectionError("Connection refused by Torii.") from None
+            if isinstance(reason, OSError) and reason.errno == errno.EADDRNOTAVAIL:
+                raise ConnectionError("Torii connection failed (EADDRNOTAVAIL).") from None
+        raise ConnectionError("Torii request failed.") from None
     return build_proxy_result(
         environment=environment,
         torii_url=torii_url,
@@ -249,9 +276,12 @@ def _execute_once(
 
 def _successful_response(result: dict[str, Any], *, context: str) -> Any:
     if not result.get("ok"):
+        if (result.get("error_code") == "contract_call_submission_failed"
+                and "attempted_tx_hash" in result and "upstream_status" not in result):
+            raise ContractSubmissionError(f"Torii request failed. Check transaction {result['attempted_tx_hash']}.")
         status = result.get("upstream_status")
         code = result.get("error_code")
-        suffix = f" ({code})" if isinstance(code, str) and code else ""
+        suffix = f" ({code})" if isinstance(code, str) and code in PUBLIC_FAILURE_CODES else ""
         body = result.get("response_json")
         detail = body.get("message") if isinstance(body, dict) else None
         if isinstance(body, dict) and isinstance(body.get("error"), dict):
@@ -263,7 +293,9 @@ def _successful_response(result: dict[str, Any], *, context: str) -> Any:
                 f"{context} failed for {result['attempted_tx_hash']} (Torii HTTP {status}{suffix}){diagnostic}"
             )
         if code == "contract_call_detached_signing_failed":
-            raise ContractTransportError(f"{context} failed: {result.get('error')}")
+            error = result.get("error")
+            message = redact_diagnostic_text(error)[:512] if isinstance(error, str) else "detached signing failed"
+            raise ContractTransportError(f"{context} failed: {message}")
         raise ContractTransportError(f"{context} failed with Torii HTTP {status}{suffix}{diagnostic}")
     response = result.get("response_json")
     if not isinstance(response, (dict, list)):
@@ -363,8 +395,10 @@ def main() -> int:
         source="shell-contract-transport",
         repo_root=Path(REPO_ROOT),
     )
-    if not signer.can_call or signer.authority != args.authority:
-        raise ContractTransportError("client config cannot authenticate the requested authority")
+    try:
+        require_bound_request_signer(signer, authority=args.authority, environment=args.environment)
+    except ValueError as exc:
+        raise ContractTransportError("client config cannot authenticate the requested authority or environment") from exc
     require_https = signer.basic_auth is not None or args.environment == "production"
     if signer.torii_url is None or url_origin(
         signer.torii_url,
@@ -385,6 +419,7 @@ def main() -> int:
             torii_url=args.torii_url,
             request_payload=request,
             artifact=args.artifact,
+            preserve_shell_timing=True,
             timeout=args.timeout,
         )
         response = _successful_response(result, context="contract call submission")

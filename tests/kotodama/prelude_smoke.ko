@@ -8,12 +8,8 @@ seiyaku PreludeSmoke {
     }
 
     fixture actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("attacker", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("attacker");
         grant_seiyaku_permission("owner", "Entry");
         grant_seiyaku_permission("attacker", "Entry");
     }
@@ -104,21 +100,21 @@ seiyaku PreludeSmoke {
             actor: "owner",
             kotoage: "require_authority_payload",
             arguments: {
-                expected: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                expected: test::actor_account("owner"),
             },
         );
         test::expect_any_reject_as(
             actor: "attacker",
             kotoage: "require_authority_payload",
             arguments: {
-                expected: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                expected: test::actor_account("owner"),
             },
         );
         test::expect_any_reject_as(
             actor: "owner",
             kotoage: "require_authority_payload",
             arguments: {
-                expected: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                expected: test::actor_account("attacker"),
             },
         );
     }

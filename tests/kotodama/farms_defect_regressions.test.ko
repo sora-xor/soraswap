@@ -4,15 +4,11 @@ module FarmDefectRegressions {
     // The farm is driven through its public entry points with real balances.
     // The treasury is its own account and the seiyaku may move both assets.
     fixture farm_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("treasury", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("staker", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("owner");
+        actor("treasury");
+        actor("staker");
         caller("owner");
-        grant_permission("owner", "read_assets:sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV");
+        grant_permission("owner", "read_assets:staker");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Entry");
         grant_seiyaku_permission("owner", "AssetOps");
@@ -20,7 +16,7 @@ module FarmDefectRegressions {
         grant_seiyaku_permission("treasury", "AssetOps");
         register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
         register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
-        set_balance("staker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        set_balance("staker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 2_000_000_000);
         set_balance("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000);
         set_balance("treasury", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 500);
         set_balance("treasury", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 500);
@@ -75,6 +71,214 @@ module FarmDefectRegressions {
             ),
             expected: 1,
         );
+    }
+
+    // A 1/3 index increment alone credits 0.999999999. The remaining
+    // 0.000000001 belongs to the same position, even if the budget is empty.
+    #[test(fixture = "farm_market")]
+    fn sole_position_can_claim_the_last_unit_before_and_after_exit() {
+        open_farm();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("solo"), amount: 3 },
+        );
+        test::set_block_height(height: 2);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "sync_slot", arguments: {});
+        test::assert_eq(actual: RewardBudget, expected: 0);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("solo") },
+        );
+        test::assert_eq(actual: RewardDistributed, expected: 1);
+        test::assert_eq(actual: RewardIndexRemainder, expected: 0);
+
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::set_block_height(height: 3);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("solo"), amount: 3 },
+        );
+        test::assert_eq(actual: TotalStaked, expected: 0);
+        test::assert_eq(actual: RewardIndexRemainder, expected: 0);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("solo") },
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(
+                account: test::actor_account("staker"), asset_definition: reward_asset(),
+            ),
+            expected: 2,
+        );
+    }
+
+    #[test(fixture = "farm_market")]
+    fn one_reward_is_payable_even_if_the_index_did_not_advance() {
+        open_farm();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("large"), amount: 2_000_000_000 },
+        );
+        test::set_block_height(height: 2);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("large") },
+        );
+        test::assert_eq(actual: GlobalRewardIndex, expected: 0);
+        test::assert_eq(actual: RewardDistributed, expected: 1);
+        test::assert_eq(actual: RewardIndexRemainder, expected: 0);
+        test::expect_reject_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("large") },
+            expected: FarmError::NoReward,
+        );
+    }
+
+    #[test(fixture = "farm_market")]
+    fn late_position_cannot_take_an_earlier_positions_carry() {
+        open_farm();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("early"), amount: 3 },
+        );
+        test::set_block_height(height: 2);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("late"), amount: 1 },
+        );
+        // A change of denominator must not round the original reward below
+        // one transferable unit while the later position is still present.
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("early") },
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("late"), amount: 1 },
+        );
+        test::assert_eq(actual: Accrued.get(Name::parse("late")).unwrap_or(1), expected: 0);
+        test::assert_eq(actual: RewardDistributed, expected: 1);
+    }
+
+    #[test(fixture = "farm_market")]
+    fn shared_positions_can_claim_once_without_exiting() {
+        open_farm();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 2 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("first"), amount: 3 },
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("second"), amount: 3 },
+        );
+        test::set_block_height(height: 3);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("first") },
+        );
+        test::expect_reject_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("first") },
+            expected: FarmError::NoReward,
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("second") },
+        );
+        test::assert_eq(actual: RewardDistributed, expected: 2);
+        test::assert_eq(actual: TotalStaked, expected: 6);
+
+        // The next four units fold the prior remainder into the integer
+        // index. Neither position may accrue its earlier credit again.
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 4 });
+        test::set_block_height(height: 7);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("first") },
+        );
+        test::assert_eq(actual: RewardIndexRemainder, expected: 0);
+        test::assert_eq(actual: Accrued.get(Name::parse("first")).unwrap_or(1), expected: 0);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("second") },
+        );
+        test::assert_eq(actual: Accrued.get(Name::parse("second")).unwrap_or(1), expected: 0);
+        test::assert_eq(actual: RewardDistributed, expected: 6);
+    }
+
+    #[test(fixture = "farm_market")]
+    fn equal_positions_keep_equal_credits_when_they_exit_in_sequence() {
+        open_farm();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 2 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("first"), amount: 3 },
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("second"), amount: 3 },
+        );
+        test::set_block_height(height: 3);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("first"), amount: 3 },
+        );
+        test::assert_eq(actual: carry_share(TotalStaked), expected: 1);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("first") },
+        );
+        test::assert_eq(actual: RewardDistributed, expected: 1);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("second"), amount: 3 },
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "claim", arguments: { position: Name::parse("second") },
+        );
+        test::assert_eq(actual: TotalStaked, expected: 0);
+        test::assert_eq(actual: RewardIndexRemainder, expected: 0);
+        test::assert_eq(actual: RewardDistributed, expected: 2);
+    }
+
+    #[test(fixture = "farm_market")]
+    fn checkpoint_preserves_exact_carry_after_budget_exhaustion() {
+        open_farm();
+        test::expect_reject_as(
+            actor: "owner", kotoage: "position_reward_debt",
+            arguments: { position: Name::parse("join") },
+            expected: FarmError::PositionMissing,
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("stay"), amount: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("leave"), amount: 2 },
+        );
+        test::set_block_height(height: 2);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("leave"), amount: 2 },
+        );
+        test::set_block_height(height: 3);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "stake",
+            arguments: { position: Name::parse("join"), amount: 3 },
+        );
+        // The last emission used a basis of 3. Projecting its carry to
+        // the new total of 4 and back to 3 would round down twice.
+        let checkpoint = test::invoke_kotoage_as(
+            actor: "owner", kotoage: "position_reward_debt",
+            arguments: { position: Name::parse("join") },
+        );
+        test::assert_eq(actual: checkpoint.0, expected: 333_333_333);
+        test::assert_eq(actual: checkpoint.1, expected: 1);
+        test::assert_eq(actual: RewardBudget, expected: 0);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "fund_rewards", arguments: { amount: 1 });
+        test::set_block_height(height: 4);
+        test::invoke_kotoage_as(
+            actor: "staker", kotoage: "unstake",
+            arguments: { position: Name::parse("join"), amount: 1 },
+        );
+        let accrued = Accrued.get(Name::parse("join")).unwrap_or(0);
+        test::assert_eq(actual: accrued, expected: 0.7499999999999999999999999999);
+        test::assert_eq(actual: claimable_reward(accrued, 9), expected: 0.749999999);
     }
 
     // The treasury already holds the tokens: a budget or a stake recorded for

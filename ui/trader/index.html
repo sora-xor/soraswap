@@ -28,6 +28,7 @@
           <button id="refresh-workspace" class="action-button primary" type="button">Refresh</button>
           <button id="clear-trader-state" class="action-button" type="button">Clear State</button>
         </div>
+        <div id="clear-trader-warning" hidden>Clear State removes pending reminders for all accounts in this tab. Copy any hashes first. Trades already sent can still complete.</div>
       </header>
 
       <div id="status-banner" class="banner muted">Loading trader cockpit…</div>
@@ -272,9 +273,12 @@
               <pre id="trade-preview">{}</pre>
             </div>
 
+            <section id="earlier-trades" aria-label="Earlier transactions" hidden></section>
             <div class="ticket-action-footer">
-              <button id="trade-submit" class="action-button primary" type="button">Submit Swap</button>
-              <div id="trade-result" class="banner muted">No trade submitted.</div>
+              <div id="trade-validation" role="status" aria-atomic="true" hidden></div>
+              <div id="trade-storage-warning" role="alert" hidden></div>
+              <button id="trade-submit" class="action-button primary" type="button" aria-describedby="trade-validation trade-storage-warning">Submit Swap</button>
+              <div id="trade-result" class="banner muted" role="status">No trade receipt to display.</div>
             </div>
           </section>
 

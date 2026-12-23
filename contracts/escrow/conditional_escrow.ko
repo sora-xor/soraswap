@@ -55,16 +55,59 @@ seiyaku ConditionalEscrow {
     ) {
         if amount > 0 {
             require(source != destination, EscrowError::SelfTransfer);
+            prove(source != destination && amount > 0);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,
                 asset_definition: asset,
                 amount: amount,
             );
+            prove(
+                forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == asset ? amount : 0)
+                    + (who == destination && coin == asset ? amount : 0))
+            );
+            prove(
+                forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                    old(ledger::asset::total_supply(asset_definition: coin)))
+            );
         }
     }
 
-    fn accept_impl(Name escrow_id, int condition_code, bool triggered) -> quantity {
+    fn accept_impl(Name escrow_id, int condition_code, bool triggered) -> quantity
+        ensures(old(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0)) == 1)
+        ensures(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 2)
+        ensures(result == old(EscrowAmount.get(key: escrow_id).unwrap_or(default: 0)))
+        ensures(
+            triggered || context::authority() == EscrowTaker.get(key: escrow_id).unwrap_or(default:
+                context::authority())
+        )
+        ensures(EscrowConditionCode.get(key: escrow_id).unwrap_or(default: 0) == condition_code)
+        ensures(
+            EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0) <= 0 || context::block_height() <=
+                EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(EscrowAcceptedSlot.get(key: escrow_id).unwrap_or(default: 0) == context::block_height())
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == EscrowContractId && coin == EscrowAsset.get(key: escrow_id).unwrap_or(default: coin) ? result : 0)
+                    + (who == EscrowTaker.get(key: escrow_id).unwrap_or(default: context::authority()) && coin == EscrowAsset.get(key: escrow_id).unwrap_or(default: coin) ? result : 0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(who != EscrowContractId,
+                    ledger::asset::balance(account: who, asset_definition: coin) >=
+                    old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+    {
         assert_complete_escrow(escrow_id: escrow_id);
         require(
             EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 1,
@@ -127,7 +170,23 @@ seiyaku ConditionalEscrow {
         quantity amount,
         int expiry_slot,
         int condition_code,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(expiry_slot == 0 || expiry_slot >= context::block_height())
+        ensures(!old(EscrowMaker.contains(key: escrow_id)))
+        ensures(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 1)
+        ensures(EscrowAmount.get(key: escrow_id).unwrap_or(default: 0) == amount)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == asset ? amount : 0)
+                    + (who == EscrowContractId && coin == asset ? amount : 0))
+        )
+    {
         require(!EscrowMaker.contains(key: escrow_id), EscrowError::EscrowAlreadyExists);
         require(amount > 0, EscrowError::InvalidAmount);
         require(
@@ -152,11 +211,49 @@ seiyaku ConditionalEscrow {
         EscrowRefundedSlot[escrow_id] = 0;
     }
 
-    kotoage fn accept_escrow(Name escrow_id, int condition_code) authorize(AssetOps) -> quantity {
+    kotoage fn accept_escrow(Name escrow_id, int condition_code) authorize(AssetOps) -> quantity
+        ensures(old(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0)) == 1)
+        ensures(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 2)
+        ensures(result == old(EscrowAmount.get(key: escrow_id).unwrap_or(default: 0)))
+        ensures(EscrowTaker.get(key: escrow_id).unwrap_or(default: context::authority()) == context::authority())
+        ensures(EscrowConditionCode.get(key: escrow_id).unwrap_or(default: 0) == condition_code)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(EscrowAcceptedSlot.get(key: escrow_id).unwrap_or(default: 0) == context::block_height())
+        ensures(
+            EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0) <= 0 || context::block_height() <= EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0)
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == EscrowContractId && coin == EscrowAsset.get(key: escrow_id).unwrap_or(default: coin) ? result : 0)
+                    + (who == EscrowTaker.get(key: escrow_id).unwrap_or(default: context::authority()) && coin == EscrowAsset.get(key: escrow_id).unwrap_or(default: coin) ? result : 0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(who != EscrowContractId,
+                    ledger::asset::balance(account: who, asset_definition: coin) >=
+                    old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+    {
         return accept_impl(escrow_id: escrow_id, condition_code: condition_code, triggered: false);
     }
 
-    kotoage fn native_by_call_settle() authorize(AssetOps) -> quantity {
+    kotoage fn native_by_call_settle() authorize(AssetOps) -> quantity
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(who != EscrowContractId,
+                    ledger::asset::balance(account: who, asset_definition: coin) >=
+                    old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+    {
         let trigger_event = context::trigger_event();
         if let Option::some(escrow_id) = trigger_event.get_name(Name::parse("escrow_id")) {
             if let Option::some(condition_code) = trigger_event.get_int(
@@ -173,7 +270,34 @@ seiyaku ConditionalEscrow {
         return 0;
     }
 
-    kotoage fn cancel_escrow(Name escrow_id) authorize(AssetOps) -> quantity {
+    kotoage fn cancel_escrow(Name escrow_id) authorize(AssetOps) -> quantity
+        ensures(old(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0)) == 1)
+        ensures(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 3)
+        ensures(result == old(EscrowAmount.get(key: escrow_id).unwrap_or(default: 0)))
+        ensures(
+            EscrowMaker.get(key: escrow_id).unwrap_or(default: context::authority()) == context::authority()
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            EscrowRefundedSlot.get(key: escrow_id).unwrap_or(default: 0) == context::block_height()
+        )
+        ensures(
+            match old(EscrowMaker.get(key: escrow_id)) {
+                Option::some(maker) => match old(EscrowAsset.get(key: escrow_id)) {
+                    Option::some(asset) => forall(AccountId who, AssetDefinitionId coin:
+                        ledger::asset::balance(account: who, asset_definition: coin) ==
+                            old(ledger::asset::balance(account: who, asset_definition: coin))
+                            - (who == EscrowContractId && coin == asset ? result : 0)
+                            + (who == maker && coin == asset ? result : 0)),
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+    {
         assert_complete_escrow(escrow_id: escrow_id);
         let maker = EscrowMaker.get(key: escrow_id).unwrap_or(default: context::authority());
         require(maker == context::authority(), EscrowError::MakerMismatch);
@@ -197,7 +321,33 @@ seiyaku ConditionalEscrow {
         return amount;
     }
 
-    kotoage fn refund_expired(Name escrow_id) authorize(AssetOps) -> quantity {
+    kotoage fn refund_expired(Name escrow_id) authorize(AssetOps) -> quantity
+        ensures(old(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0)) == 1)
+        ensures(EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 4)
+        ensures(result == old(EscrowAmount.get(key: escrow_id).unwrap_or(default: 0)))
+        ensures(EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0) > 0)
+        ensures(EscrowExpirySlot.get(key: escrow_id).unwrap_or(default: 0) < context::block_height())
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            EscrowRefundedSlot.get(key: escrow_id).unwrap_or(default: 0) == context::block_height()
+        )
+        ensures(
+            match old(EscrowMaker.get(key: escrow_id)) {
+                Option::some(maker) => match old(EscrowAsset.get(key: escrow_id)) {
+                    Option::some(asset) => forall(AccountId who, AssetDefinitionId coin:
+                        ledger::asset::balance(account: who, asset_definition: coin) ==
+                            old(ledger::asset::balance(account: who, asset_definition: coin))
+                            - (who == EscrowContractId && coin == asset ? result : 0)
+                            + (who == maker && coin == asset ? result : 0)),
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+    {
         assert_complete_escrow(escrow_id: escrow_id);
         require(
             EscrowStatus.get(key: escrow_id).unwrap_or(default: 0) == 1,

@@ -70,6 +70,16 @@ seiyaku EpochAuction {
     state quantity EpochAskBaseAtClearing;
     state int EpochLastCloseSlot;
 
+    // Progress of the clearing sweep over the price grid after the deadline:
+    // the next price to evaluate and the best result among the earlier ones.
+    state int EpochSweepTick;
+    state int EpochSweepFirstBest;
+    state int EpochSweepLastBest;
+    state quantity EpochSweepBase;
+    state quantity EpochSweepImbalance;
+    state quantity EpochSweepBid;
+    state quantity EpochSweepAsk;
+
     state StateMap<int, int> EpochStatusById;
     state StateMap<int, int> EpochClearingTickById;
     state StateMap<int, quantity> EpochClearingBaseById;
@@ -168,35 +178,60 @@ seiyaku EpochAuction {
         return OrderAmount.get(order_id).unwrap_or(zero_quantity());
     }
 
-    fn epoch_status_for(int order_epoch) -> int {
+    fn epoch_status_for(int order_epoch) -> int
+        ensures(
+            result == (order_epoch == EpochId
+                ? EpochStatus : EpochStatusById.get(order_epoch).unwrap_or(0))
+        )
+    {
         if order_epoch == EpochId {
             return EpochStatus;
         }
         return EpochStatusById.get(order_epoch).unwrap_or(0);
     }
 
-    fn epoch_clearing_tick_for(int order_epoch) -> int {
+    fn epoch_clearing_tick_for(int order_epoch) -> int
+        ensures(
+            result == (order_epoch == EpochId && !EpochClearingTickById.contains(order_epoch)
+                ? EpochClearingTick : EpochClearingTickById.get(order_epoch).unwrap_or(0))
+        )
+    {
         if order_epoch == EpochId && !EpochClearingTickById.contains(order_epoch) {
             return EpochClearingTick;
         }
         return EpochClearingTickById.get(order_epoch).unwrap_or(0);
     }
 
-    fn epoch_clearing_base_for(int order_epoch) -> quantity {
+    fn epoch_clearing_base_for(int order_epoch) -> quantity
+        ensures(
+            result == (order_epoch == EpochId && !EpochClearingBaseById.contains(order_epoch)
+                ? EpochClearingBase : EpochClearingBaseById.get(order_epoch).unwrap_or(0))
+        )
+    {
         if order_epoch == EpochId && !EpochClearingBaseById.contains(order_epoch) {
             return EpochClearingBase;
         }
         return EpochClearingBaseById.get(order_epoch).unwrap_or(zero_quantity());
     }
 
-    fn epoch_bid_base_at_clearing_for(int order_epoch) -> quantity {
+    fn epoch_bid_base_at_clearing_for(int order_epoch) -> quantity
+        ensures(
+            result == (order_epoch == EpochId && !EpochBidBaseAtClearingById.contains(order_epoch)
+                ? EpochBidBaseAtClearing : EpochBidBaseAtClearingById.get(order_epoch).unwrap_or(0))
+        )
+    {
         if order_epoch == EpochId && !EpochBidBaseAtClearingById.contains(order_epoch) {
             return EpochBidBaseAtClearing;
         }
         return EpochBidBaseAtClearingById.get(order_epoch).unwrap_or(zero_quantity());
     }
 
-    fn epoch_ask_base_at_clearing_for(int order_epoch) -> quantity {
+    fn epoch_ask_base_at_clearing_for(int order_epoch) -> quantity
+        ensures(
+            result == (order_epoch == EpochId && !EpochAskBaseAtClearingById.contains(order_epoch)
+                ? EpochAskBaseAtClearing : EpochAskBaseAtClearingById.get(order_epoch).unwrap_or(0))
+        )
+    {
         if order_epoch == EpochId && !EpochAskBaseAtClearingById.contains(order_epoch) {
             return EpochAskBaseAtClearing;
         }
@@ -246,7 +281,9 @@ seiyaku EpochAuction {
         return quote_amount.div_round(divisor: tick_price(tick), scale: scale, mode: Rounding::floor);
     }
 
-    fn quote_for_base(quantity base_amount, int tick, int scale) -> quantity {
+    fn quote_for_base(quantity base_amount, int tick, int scale) -> quantity
+        ensures((base_amount > 0 && tick > 0) || result == 0)
+    {
         if base_amount == zero_quantity() || tick <= 0 {
             return zero_quantity();
         }
@@ -258,19 +295,60 @@ seiyaku EpochAuction {
         );
     }
 
-    fn order_crosses_tick(Name order_id, int tick) -> int {
+    // The side of an order that accepts the price, or zero.
+    fn crossing_side(Name order_id, int tick) -> int {
         let side = OrderSide.get(order_id).unwrap_or(0);
         let limit = OrderLimitTick.get(order_id).unwrap_or(0);
         if side == 1 && limit >= tick {
             return 1;
         }
         if side == 2 && limit <= tick {
-            return 1;
+            return 2;
         }
         return 0;
     }
 
-    fn totals_at_tick(int tick, int scale) -> (quantity, quantity, quantity) {
+    fn asset_unit(int _ scale) -> quantity {
+        let quantity smallest = 0.0000000000000000000000000001;
+        return smallest.div_round(divisor: 1, scale: scale, mode: Rounding::ceil);
+    }
+
+    // Each nonzero fill must be worth at least one unit of quote. Zero
+    // means the asset's own precision already guarantees this at this tick.
+    fn lot_for_tick(int _ tick, int _ base_scale, int _ quote_scale) -> quantity
+        ensures(result >= 0)
+    {
+        let unit = asset_unit(quote_scale);
+        let size = unit.div_round(divisor: tick_price(tick), scale: base_scale, mode: Rounding::ceil);
+        if size <= asset_unit(base_scale) {
+            return zero_quantity();
+        }
+        return size;
+    }
+
+    fn whole_lots(quantity _ amount, quantity _ lot) -> quantity
+        ensures(lot != 0 || result == amount)
+    {
+        if lot == zero_quantity() {
+            return amount;
+        }
+        let size = decimal::from_quantity(value: lot);
+        let count = amount.div_round(divisor: size, scale: 0, mode: Rounding::floor);
+        return count.mul_div_round(multiplier: size, divisor: 1, scale: 28, mode: Rounding::floor);
+    }
+
+    fn capacity_for_order(Name order_id, int side, int tick, int scale, quantity lot) -> quantity
+        ensures(result >= 0)
+    {
+        let amount = order_amount_value(order_id);
+        if side == 1 {
+            return whole_lots(base_capacity_for_bid(quote_amount: amount, tick: tick, scale: scale), lot);
+        }
+        return whole_lots(amount, lot);
+    }
+
+    fn totals_at_tick(int tick, int scale, int quote_scale) -> (quantity, quantity, quantity) {
+        let lot = lot_for_tick(tick, scale, quote_scale);
         var bid_base = zero_quantity();
         var ask_base = zero_quantity();
         let first = EpochFirstOrderIndexById.get(EpochId).expect(EpochAuctionError::OrderIndexCorrupt);
@@ -279,64 +357,97 @@ seiyaku EpochAuction {
             if index >= NextOrderIndex {
                 break;
             }
-            require(OrderByIndex.contains(index), EpochAuctionError::OrderIndexCorrupt);
-            let order_id = OrderByIndex.get(index).unwrap_or(Name::parse("missing"));
+            let order_id = OrderByIndex.get(index).expect(EpochAuctionError::OrderIndexCorrupt);
             if OrderStatus.get(order_id).unwrap_or(0) == 1
-                && order_epoch_value(order_id) == EpochId
-                && order_crosses_tick(order_id: order_id, tick: tick) == 1
+                && OrderEpoch.get(order_id).unwrap_or(0) == EpochId
             {
-                if OrderSide.get(order_id).unwrap_or(0) == 1 {
-                    bid_base = bid_base
-                        + base_capacity_for_bid(
-                            quote_amount: order_amount_value(order_id),
-                            tick: tick,
-                            scale: scale,
-                        );
-                } else {
-                    ask_base = ask_base + order_amount_value(order_id);
+                let side = crossing_side(order_id: order_id, tick: tick);
+                if side != 0 {
+                    let capacity = capacity_for_order(order_id: order_id, side: side, tick: tick, scale: scale, lot: lot);
+                    if side == 1 {
+                        bid_base = bid_base + capacity;
+                    } else {
+                        ask_base = ask_base + capacity;
+                    }
                 }
             }
         }
         return (bid_base, ask_base, min_quantity(left: bid_base, right: ask_base));
     }
 
-    fn compute_clearing() -> (int, quantity, quantity, quantity) {
+    // Evaluates the next one or two prices of the grid and keeps the best one
+    // so far. Two prices need at most 32 orders: a call that reads more than 64
+    // rows of the longest names runs out of heap. The book is frozen from the
+    // deadline on, so the result does not depend on how the sweep is split.
+    // The call after the last price closes the epoch.
+    fn advance_clearing(int current_slot) {
         let scale = asset_scale(AuctionBaseAsset);
-        var tick = EpochLowerTick;
-        var first_best_tick = 0;
-        var last_best_tick = 0;
-        var best_base = zero_quantity();
-        var best_imbalance = zero_quantity();
-        var best_found = 0;
-        for _tick_index in range(64) {
-            if tick > EpochUpperTick {
-                break;
-            }
-            let totals = totals_at_tick(tick: tick, scale: scale);
-            let imbalance = quantity_distance(left: totals.0, right: totals.1);
-            if best_found == 0
-                || totals.2 > best_base
-                || (totals.2 == best_base && imbalance < best_imbalance)
-            {
-                first_best_tick = tick;
-                last_best_tick = tick;
-                best_base = totals.2;
-                best_imbalance = imbalance;
-                best_found = 1;
-            } else {
-                if totals.2 == best_base && imbalance == best_imbalance {
-                    last_best_tick = tick;
+        let quote_scale = asset_scale(AuctionQuoteAsset);
+        if EpochSweepTick <= EpochUpperTick {
+            let slots = NextOrderIndex
+                - EpochFirstOrderIndexById.get(EpochId).expect(EpochAuctionError::OrderIndexCorrupt);
+            var tick = EpochSweepTick;
+            var first_best_tick = EpochSweepFirstBest;
+            var last_best_tick = EpochSweepLastBest;
+            var best_base = EpochSweepBase;
+            var best_imbalance = EpochSweepImbalance;
+            var best_bid = EpochSweepBid;
+            var best_ask = EpochSweepAsk;
+            for step in range(2) {
+                if tick > EpochUpperTick || (step > 0 && (step + 1) * slots > 64) {
+                    break;
                 }
+                let totals = totals_at_tick(tick: tick, scale: scale, quote_scale: quote_scale);
+                let imbalance = quantity_distance(left: totals.0, right: totals.1);
+                if totals.2 > best_base
+                    || (totals.2 == best_base && imbalance < best_imbalance)
+                {
+                    first_best_tick = tick;
+                    last_best_tick = tick;
+                    best_base = totals.2;
+                    best_imbalance = imbalance;
+                    best_bid = totals.0;
+                    best_ask = totals.1;
+                } else {
+                    if totals.2 == best_base && imbalance == best_imbalance {
+                        last_best_tick = tick;
+                    }
+                }
+                tick = tick + EpochTickStep;
             }
-            tick = tick + EpochTickStep;
+            EpochSweepTick = tick;
+            EpochSweepFirstBest = first_best_tick;
+            EpochSweepLastBest = last_best_tick;
+            EpochSweepBase = best_base;
+            EpochSweepImbalance = best_imbalance;
+            EpochSweepBid = best_bid;
+            EpochSweepAsk = best_ask;
+            return;
         }
-        if best_base == zero_quantity() {
-            return (0, zero_quantity(), zero_quantity(), zero_quantity());
+        var clearing_tick = EpochSweepFirstBest;
+        var bid_base = EpochSweepBid;
+        var ask_base = EpochSweepAsk;
+        let midpoint_steps = (EpochSweepLastBest - EpochSweepFirstBest) / EpochTickStep / 2;
+        // Lot sizes can change across the grid, so equally good endpoints
+        // no longer guarantee that the midpoint is also a winner.
+        if midpoint_steps > 0 && EpochSweepBase > zero_quantity() {
+            let midpoint = EpochSweepFirstBest + midpoint_steps * EpochTickStep;
+            let totals = totals_at_tick(tick: midpoint, scale: scale, quote_scale: quote_scale);
+            if totals.2 == EpochSweepBase
+                && quantity_distance(left: totals.0, right: totals.1) == EpochSweepImbalance
+            {
+                clearing_tick = midpoint;
+                bid_base = totals.0;
+                ask_base = totals.1;
+            }
         }
-        let midpoint_steps = (last_best_tick - first_best_tick) / EpochTickStep / 2;
-        let best_tick = first_best_tick + midpoint_steps * EpochTickStep;
-        let best_totals = totals_at_tick(tick: best_tick, scale: scale);
-        return (best_tick, best_totals.2, best_totals.0, best_totals.1);
+        close_current_epoch(
+            clearing_tick: clearing_tick,
+            clearing_base: EpochSweepBase,
+            bid_base_at_clearing: bid_base,
+            ask_base_at_clearing: ask_base,
+            close_slot: current_slot,
+        );
     }
 
     fn move_asset_if_needed(
@@ -354,6 +465,18 @@ seiyaku EpochAuction {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn close_epoch_impl(int reject_before_deadline) {
@@ -373,14 +496,9 @@ seiyaku EpochAuction {
             );
             return;
         }
-        let clearing = compute_clearing();
-        close_current_epoch(
-            clearing_tick: clearing.0,
-            clearing_base: clearing.1,
-            bid_base_at_clearing: clearing.2,
-            ask_base_at_clearing: clearing.3,
-            close_slot: current_slot,
-        );
+        // The epoch stays active until every price is evaluated: the trigger
+        // or any caller of `close_epoch` continues the sweep.
+        advance_clearing(current_slot: current_slot);
     }
 
     fn assert_valid_initialization(
@@ -447,6 +565,13 @@ seiyaku EpochAuction {
         EpochBidBaseAtClearing = zero_quantity();
         EpochAskBaseAtClearing = zero_quantity();
         EpochLastCloseSlot = 0;
+        EpochSweepTick = 0;
+        EpochSweepFirstBest = 0;
+        EpochSweepLastBest = 0;
+        EpochSweepBase = zero_quantity();
+        EpochSweepImbalance = zero_quantity();
+        EpochSweepBid = zero_quantity();
+        EpochSweepAsk = zero_quantity();
         NextOrderIndex = 1;
         EpochFreeSlotCount = 0;
     }
@@ -502,6 +627,13 @@ seiyaku EpochAuction {
         EpochBidBaseAtClearing = zero_quantity();
         EpochAskBaseAtClearing = zero_quantity();
         EpochLastCloseSlot = 0;
+        EpochSweepTick = lower_tick;
+        EpochSweepFirstBest = 0;
+        EpochSweepLastBest = 0;
+        EpochSweepBase = zero_quantity();
+        EpochSweepImbalance = zero_quantity();
+        EpochSweepBid = zero_quantity();
+        EpochSweepAsk = zero_quantity();
         EpochFreeSlotCount = 0;
         persist_current_epoch_state();
         ledger::trigger::set_enabled(trigger: close_trigger_name(), enabled: 1 == 1);
@@ -512,7 +644,24 @@ seiyaku EpochAuction {
         int side,
         quantity amount,
         int limit_tick,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(OrderStatus.get(key: order_id).unwrap_or(default: 0) == 1)
+        ensures(OrderAmount.get(key: order_id).unwrap_or(default: 0) == amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == (side == 1 ? AuctionQuoteAsset :
+                        AuctionBaseAsset) ? amount : 0)
+                    + (who == AuctionContractId && coin == (side == 1 ? AuctionQuoteAsset : AuctionBaseAsset)
+                        ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(OrderOwner.get(order_id).unwrap_or(AuctionContractId) == context::authority())
+    {
         assert_active_epoch();
         assert_not_paused();
         require(side == 1 || side == 2, EpochAuctionError::InvalidSide);
@@ -564,7 +713,23 @@ seiyaku EpochAuction {
         EpochOrderCount = EpochOrderCount + 1;
     }
 
-    kotoage fn cancel_order(Name order_id) authorize(AssetOps) {
+    kotoage fn cancel_order(Name order_id) authorize(AssetOps)
+        ensures(old(OrderStatus.get(key: order_id).unwrap_or(default: 0)) == 1)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == AuctionContractId && coin == (OrderSide.get(order_id).unwrap_or(0) == 1 ?
+                        AuctionQuoteAsset : AuctionBaseAsset) ? OrderAmount.get(order_id).unwrap_or(0) : 0)
+                    + (who == context::authority() && coin == (OrderSide.get(order_id).unwrap_or(0) == 1 ?
+                        AuctionQuoteAsset : AuctionBaseAsset) ? OrderAmount.get(order_id).unwrap_or(0) : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(OrderStatus.get(order_id).unwrap_or(0) == 2)
+    {
         require(
             order_owner_value(order_id) == context::authority(),
             EpochAuctionError::OrderOwnerMismatch,
@@ -617,18 +782,12 @@ seiyaku EpochAuction {
         }
     }
 
-    fn capacity_for_order(Name order_id, int side, int tick, int scale) -> quantity {
-        let amount = order_amount_value(order_id);
-        if side == 1 {
-            return base_capacity_for_bid(quote_amount: amount, tick: tick, scale: scale);
-        }
-        return amount;
-    }
-
-    fn capacity_before_order(Name order_id, int order_epoch, int side, int tick, int scale) -> quantity {
+    fn capacity_before_order(Name order_id, int order_epoch, int side, int tick, int scale, quantity lot) -> quantity
+        ensures(result >= 0)
+    {
         let first = EpochFirstOrderIndexById.get(order_epoch).expect(EpochAuctionError::OrderIndexCorrupt);
         var prefix = zero_quantity();
-        for offset in range(64) {
+        for offset in range(64) invariant(prefix >= 0) {
             let prior = OrderByIndex.get(first + offset).expect(EpochAuctionError::OrderIndexCorrupt);
             if prior == order_id {
                 return prefix;
@@ -636,9 +795,8 @@ seiyaku EpochAuction {
             require(order_epoch_value(prior) == order_epoch, EpochAuctionError::OrderIndexCorrupt);
             // Settled orders still count toward the immutable clearing allocation.
             if OrderStatus.get(prior).unwrap_or(0) != 2
-                && OrderSide.get(prior).unwrap_or(0) == side
-                && order_crosses_tick(order_id: prior, tick: tick) == 1 {
-                prefix = prefix + capacity_for_order(order_id: prior, side: side, tick: tick, scale: scale);
+                && crossing_side(order_id: prior, tick: tick) == side {
+                prefix = prefix + capacity_for_order(order_id: prior, side: side, tick: tick, scale: scale, lot: lot);
             }
         }
         require(false, EpochAuctionError::OrderIndexCorrupt);
@@ -654,7 +812,27 @@ seiyaku EpochAuction {
         );
     }
 
-    kotoage fn settle_order(Name order_id) authorize(AssetOps) -> quantity {
+    kotoage fn settle_order(Name order_id) authorize(AssetOps) -> quantity
+        ensures(old(OrderStatus.get(order_id).unwrap_or(0)) == 1)
+        ensures(OrderStatus.get(order_id).unwrap_or(0) == 3)
+        ensures(OrderOwner.get(order_id).unwrap_or(context::authority()) == context::authority())
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            result == (OrderSide.get(order_id).unwrap_or(0) == 1 ? OrderBaseOut.get(order_id).unwrap_or(0) : OrderQuoteOut.get(order_id).unwrap_or(0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == AuctionContractId && coin == AuctionBaseAsset ? (OrderSide.get(order_id).unwrap_or(0) == 1 ? OrderBaseOut.get(order_id).unwrap_or(0) : OrderBaseRefund.get(order_id).unwrap_or(0)) : 0)
+                    + (who == context::authority() && coin == AuctionBaseAsset ? (OrderSide.get(order_id).unwrap_or(0) == 1 ? OrderBaseOut.get(order_id).unwrap_or(0) : OrderBaseRefund.get(order_id).unwrap_or(0)) : 0)
+                    - (who == AuctionContractId && coin == AuctionQuoteAsset ? (OrderSide.get(order_id).unwrap_or(0) == 1 ? OrderQuoteRefund.get(order_id).unwrap_or(0) : OrderQuoteOut.get(order_id).unwrap_or(0)) : 0)
+                    + (who == context::authority() && coin == AuctionQuoteAsset ? (OrderSide.get(order_id).unwrap_or(0) == 1 ? OrderQuoteRefund.get(order_id).unwrap_or(0) : OrderQuoteOut.get(order_id).unwrap_or(0)) : 0))
+        )
+    {
         let order_epoch = order_epoch_value(order_id);
         require(epoch_status_for(order_epoch) == 2, EpochAuctionError::EpochNotClosed);
         require(
@@ -675,7 +853,7 @@ seiyaku EpochAuction {
 
         if tick <= 0
             || matched_base == zero_quantity()
-            || order_crosses_tick(order_id: order_id, tick: tick) == 0
+            || crossing_side(order_id: order_id, tick: tick) == 0
         {
             if side == 1 {
                 quote_refund = amount;
@@ -685,11 +863,12 @@ seiyaku EpochAuction {
         } else {
             let base_scale = asset_scale(AuctionBaseAsset);
             let quote_scale = asset_scale(AuctionQuoteAsset);
+            let lot = lot_for_tick(tick, base_scale, quote_scale);
             let total = (side == 1) ? bid_base_at_clearing : ask_base_at_clearing;
-            let prior = capacity_before_order(order_id: order_id, order_epoch: order_epoch, side: side, tick: tick, scale: base_scale);
-            let capacity = capacity_for_order(order_id: order_id, side: side, tick: tick, scale: base_scale);
-            let before = filled_prefix(prior, matched_base, total, base_scale);
-            let after = filled_prefix(prior + capacity, matched_base, total, base_scale);
+            let prior = capacity_before_order(order_id: order_id, order_epoch: order_epoch, side: side, tick: tick, scale: base_scale, lot: lot);
+            let capacity = capacity_for_order(order_id: order_id, side: side, tick: tick, scale: base_scale, lot: lot);
+            let before = whole_lots(filled_prefix(prior, matched_base, total, base_scale), lot);
+            let after = whole_lots(filled_prefix(prior + capacity, matched_base, total, base_scale), lot);
             base_out = after - before;
             let quote = quote_for_base(base_amount: after, tick: tick, scale: quote_scale)
                 - quote_for_base(base_amount: before, tick: tick, scale: quote_scale);

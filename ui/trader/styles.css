@@ -61,6 +61,8 @@ select,
 .banner,
 .lead,
 .subdued,
+.metric-cell,
+.insight-cell,
 .detail-list dd,
 .fill-card,
 .fill-meta,
@@ -859,6 +861,23 @@ button:disabled {
   gap: 12px;
 }
 
+.ticket-stage input {
+  font-size: 1rem;
+}
+
+#clear-trader-warning {
+  grid-column: 1 / -1;
+}
+
+#clear-trader-warning,
+#trade-validation,
+#trade-storage-warning {
+  color: #852f1b;
+  font-size: 0.88rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .field-help {
   margin-top: -2px;
   font-size: 0.78rem;
@@ -907,6 +926,40 @@ button:disabled {
   margin: 0;
 }
 
+/* Expanded recovery instructions must not cover fields on short screens. */
+@media (max-height: 760px) {
+  .ticket-action-footer:has(#trade-storage-warning:not([hidden]), #trade-result button) {
+    position: static;
+  }
+}
+
+#earlier-trades code,
+#trade-result code {
+  display: block;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+  user-select: all;
+}
+
+#earlier-trades button,
+#trade-result button {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.contribution-reference {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid currentColor;
+  overflow-wrap: anywhere;
+}
+
+.contribution-reference [role="status"]:not(:empty) {
+  display: block;
+  margin-top: 6px;
+}
+
 .confirmation-dialog {
   width: min(720px, calc(100vw - 28px));
   padding: 0;
@@ -919,6 +972,11 @@ button:disabled {
 .confirmation-dialog::backdrop {
   background: rgba(17, 25, 37, 0.38);
   backdrop-filter: blur(4px);
+}
+
+#confirmation-warning {
+  white-space: pre-line;
+  line-height: 1.45;
 }
 
 .confirmation-panel {

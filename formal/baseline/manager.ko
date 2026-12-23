@@ -1,0 +1,537 @@
+seiyaku VaultManager {
+    permission Admin;
+    permission AssetOps;
+    permission Entry;
+
+    error enum VaultError {
+        InvalidCadence = 1,
+        InvalidMaxItems = 2,
+        InvalidEnabledFlag = 3,
+        VaultMissing = 4,
+        VaultAlreadyExists = 5,
+        InvalidStrategy = 6,
+        InvalidAsyncFlag = 7,
+        InvalidDeposit = 8,
+        RequestAlreadyExists = 12,
+        InvalidShares = 13,
+        InsufficientShares = 15,
+        RequestMissing = 16,
+        RequestOwnerMismatch = 17,
+        RequestNotOpen = 18,
+        ClaimNotReady = 19,
+        IncompleteVaultConfiguration = 20,
+        ShareAssetAlreadyBound = 22,
+        VaultOwnerMismatch = 23,
+        InvalidRedeemDelay = 24,
+        SelfTransfer = 25,
+        ShareAssetIsUnderlying = 26,
+        InvalidAssetPrecision = 27,
+    }
+
+    // Slots between a redemption request and its claim in an asynchronous
+    // vault whose owner has set no delay: the claim comes in a later slot.
+    const int DEFAULT_REDEEM_DELAY_SLOTS = 1;
+    // A longer delay would lock a redemption for good in all but name.
+    const int MAX_REDEEM_DELAY_SLOTS = 1000000;
+
+    state StateMap<Name, AccountId> VaultOwner;
+    state StateMap<Name, AssetDefinitionId> VaultUnderlyingAsset;
+    state StateMap<Name, AssetDefinitionId> VaultShareAsset;
+    state StateMap<Name, AccountId> VaultCustodyAccount;
+    state StateMap<Name, int> VaultStrategyCode;
+    state StateMap<Name, int> VaultAsyncRedeem;
+    state StateMap<Name, int> VaultRedeemDelaySlots;
+    state StateMap<Name, quantity> VaultTotalAssets;
+    state StateMap<Name, quantity> VaultTotalShares;
+    state StateMap<Name, quantity> VaultPendingAssets;
+    state StateMap<AssetDefinitionId, Name> VaultByShareAsset;
+    // Number of vaults that hold an asset as their underlying asset.
+    state StateMap<AssetDefinitionId, int> UnderlyingAssetVaultCount;
+    state StateMap<Name, AccountId> RequestOwner;
+    state StateMap<Name, Name> RequestVault;
+    state StateMap<Name, quantity> RequestShares;
+    state StateMap<Name, int> RequestClaimSlot;
+    state StateMap<Name, int> RequestStatus;
+    state int NextRequestIndex;
+    state StateMap<int, Name> RequestByIndex;
+    state int VaultLifecycleCadenceSlots;
+    state int VaultLifecycleMaxItems;
+    state int VaultLifecycleEnabled;
+    state int VaultLifecycleNextSlot;
+    state int VaultLifecycleCursor;
+    state int VaultLifecycleLastSlot;
+    state int VaultLifecycleLastProcessed;
+    fn assert_vault_exists(Name vault_id) {
+        require(VaultOwner.contains(key: vault_id), VaultError::VaultMissing);
+    }
+
+    fn assert_request_owner(Name request_id) {
+        require(RequestOwner.contains(key: request_id), VaultError::RequestMissing);
+        let owner = RequestOwner.get(key: request_id).unwrap_or(default: context::authority());
+        require(owner == context::authority(), VaultError::RequestOwnerMismatch);
+    }
+
+    // Slots a redemption waits before its claim: none in a synchronous vault.
+    fn redeem_delay(Name vault_id) -> int {
+        if VaultAsyncRedeem.get(key: vault_id).unwrap_or(default: 0) == 0 {
+            return 0;
+        }
+        return VaultRedeemDelaySlots
+            .get(key: vault_id)
+            .unwrap_or(default: DEFAULT_REDEEM_DELAY_SLOTS);
+    }
+
+    hajimari() {
+        NextRequestIndex = 1;
+        VaultLifecycleCadenceSlots = 0;
+        VaultLifecycleMaxItems = 16;
+        VaultLifecycleEnabled = 0;
+        VaultLifecycleNextSlot = 0;
+        VaultLifecycleCursor = 1;
+        VaultLifecycleLastSlot = 0;
+        VaultLifecycleLastProcessed = 0;
+    }
+
+    trigger soraswap_vault_lifecycle_tick -> native_lifecycle_tick {
+        on time schedule(start_ms: 100000, period_ms: 120000);
+        repeats indefinitely;
+        metadata {
+            tag: "soraswap";
+            "module": "vaults.manager";
+            __enabled: false;
+        }
+    }
+
+    view fn main() authorize(anyone) -> int {
+        return 1;
+    }
+
+    kotoage fn configure_trigger_lifecycle(
+        int cadence_slots,
+        int max_items_per_tick,
+        int enabled,
+    ) authorize(Admin) {
+        require(cadence_slots >= 0, VaultError::InvalidCadence);
+        require(max_items_per_tick > 0 && max_items_per_tick <= 16, VaultError::InvalidMaxItems);
+        require(enabled == 0 || enabled == 1, VaultError::InvalidEnabledFlag);
+        if enabled == 1 {
+            require(cadence_slots > 0, VaultError::InvalidCadence);
+        }
+        VaultLifecycleCadenceSlots = cadence_slots;
+        VaultLifecycleMaxItems = max_items_per_tick;
+        VaultLifecycleEnabled = enabled;
+        VaultLifecycleNextSlot = context::block_height() + cadence_slots;
+        ledger::trigger::set_enabled(
+            trigger: Name::parse("soraswap_vault_lifecycle_tick"),
+            enabled: enabled == 1,
+        );
+    }
+
+    kotoage fn register_vault(
+        Name vault_id,
+        AssetDefinitionId underlying_asset,
+        AssetDefinitionId share_asset,
+        AccountId custody_account,
+        int strategy_code,
+        int async_redeem,
+    ) authorize(Admin) {
+        require(!VaultOwner.contains(key: vault_id), VaultError::VaultAlreadyExists);
+        require(strategy_code >= 0, VaultError::InvalidStrategy);
+        require(async_redeem == 0 || async_redeem == 1, VaultError::InvalidAsyncFlag);
+        // A share token is the whole claim on a vault, so it names one vault only.
+        require(!VaultByShareAsset.contains(key: share_asset), VaultError::ShareAssetAlreadyBound);
+        // The vault mints its share token for every deposit. Minting an asset
+        // a vault holds as backing, its own or another vault's, would create
+        // that asset from nothing and dilute everyone who redeems against it.
+        require(
+            share_asset != underlying_asset
+                && UnderlyingAssetVaultCount.get(key: share_asset).unwrap_or(default: 0) == 0,
+            VaultError::ShareAssetIsUnderlying,
+        );
+        VaultByShareAsset[share_asset] = vault_id;
+        UnderlyingAssetVaultCount[underlying_asset] = UnderlyingAssetVaultCount
+            .get(key: underlying_asset)
+            .unwrap_or(default: 0)
+            + 1;
+        VaultOwner[vault_id] = context::authority();
+        VaultUnderlyingAsset[vault_id] = underlying_asset;
+        VaultShareAsset[vault_id] = share_asset;
+        VaultCustodyAccount[vault_id] = custody_account;
+        VaultStrategyCode[vault_id] = strategy_code;
+        VaultAsyncRedeem[vault_id] = async_redeem;
+        VaultTotalAssets[vault_id] = 0;
+        VaultTotalShares[vault_id] = 0;
+        VaultPendingAssets[vault_id] = 0;
+    }
+
+    // Applies to redemptions requested afterwards; an open one keeps its claim slot.
+    kotoage fn set_redeem_delay(Name vault_id, int delay_slots) authorize(Admin) {
+        assert_vault_exists(vault_id: vault_id);
+        require(
+            VaultOwner.get(key: vault_id).unwrap_or(default: context::authority())
+                == context::authority(),
+            VaultError::VaultOwnerMismatch,
+        );
+        require(
+            VaultAsyncRedeem.get(key: vault_id).unwrap_or(default: 0) == 1
+                && delay_slots >= 1
+                && delay_slots <= MAX_REDEEM_DELAY_SLOTS,
+            VaultError::InvalidRedeemDelay,
+        );
+        VaultRedeemDelaySlots[vault_id] = delay_slots;
+    }
+
+    // Shares are minted one for one with the assets paid in and redeemed one
+    // for one, so every share token is the same fraction of the vault.
+    // Minting or burning a partitioned share changes its supply but leaves
+    // the global share balance unchanged. The underlying leg is unconditional.
+    kotoage fn deposit(Name vault_id, quantity amount) authorize(AssetOps)
+        ensures(
+            match VaultShareAsset.get(key: vault_id) { Option::some(coin) =>
+                ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + amount, Option::none => false, }
+        )
+        ensures(
+            VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalAssets.get(key:
+                vault_id).unwrap_or(default: 0)) + amount
+        )
+        ensures(
+            VaultTotalShares.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalShares.get(key:
+                vault_id).unwrap_or(default: 0)) + amount
+        )
+        ensures(
+            VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultPendingAssets.get(key:
+                vault_id).unwrap_or(default: 0))
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => match old(VaultUnderlyingAsset.get(key: vault_id)) {
+                    Option::some(underlying) => match old(VaultCustodyAccount.get(key: vault_id)) {
+                        Option::some(custody) => forall(AccountId who, AssetDefinitionId coin:
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == context::authority() && coin == underlying ? amount : 0)
+                                + (who == custody && coin == underlying ? amount : 0)
+                                + (who == context::authority() && coin == share_asset ? amount : 0) ||
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == context::authority() && coin == underlying ? amount : 0)
+                                + (who == custody && coin == underlying ? amount : 0)),
+                        Option::none => false,
+                    },
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AssetDefinitionId coin:
+                    ledger::asset::total_supply(asset_definition: coin) ==
+                        old(ledger::asset::total_supply(asset_definition: coin))
+                        + (coin == share_asset ? amount : 0)),
+                Option::none => false,
+            }
+        )
+    {
+        assert_vault_exists(vault_id: vault_id);
+        require(amount > 0, VaultError::InvalidDeposit);
+        let underlying_asset = VaultUnderlyingAsset
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        let share_asset = VaultShareAsset
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        let custody_account = VaultCustodyAccount
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        // The ledger accepts a transfer from an account to itself and moves
+        // nothing, so the custody account would be minted shares it never paid for.
+        require(context::authority() != custody_account, VaultError::SelfTransfer);
+        ledger::asset::transfer(
+            source: context::authority(),
+            destination: custody_account,
+            asset_definition: underlying_asset,
+            amount: amount,
+        );
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == context::authority() && coin == underlying_asset ? amount : 0)
+                + (who == custody_account && coin == underlying_asset ? amount : 0))
+        );
+        ledger::asset::mint(
+            account: context::authority(),
+            asset_definition: share_asset,
+            amount: amount,
+        );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - (share_asset == underlying_asset ? amount : 0) + amount ||
+                ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - (share_asset == underlying_asset ? amount : 0)
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + (coin == share_asset ? amount : 0))
+        );
+        VaultTotalAssets[vault_id] = VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0)
+            + amount;
+        VaultTotalShares[vault_id] = VaultTotalShares.get(key: vault_id).unwrap_or(default: 0)
+            + amount;
+    }
+
+    // Burns the caller's share tokens and sets their assets aside for the
+    // caller's claim. Whoever holds the tokens may call it.
+    kotoage fn request_redeem(Name vault_id, Name request_id, quantity shares) authorize(AssetOps)
+        ensures(
+            match VaultShareAsset.get(key: vault_id) { Option::some(coin) =>
+                ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - shares, Option::none => false, }
+        )
+        ensures(
+            VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalAssets.get(key:
+                vault_id).unwrap_or(default: 0)) - shares
+        )
+        ensures(
+            VaultTotalShares.get(key: vault_id).unwrap_or(default: 0) == old(VaultTotalShares.get(key:
+                vault_id).unwrap_or(default: 0)) - shares
+        )
+        ensures(
+            VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0) == old(VaultPendingAssets.get(key:
+                vault_id).unwrap_or(default: 0)) + shares
+        )
+        ensures(RequestStatus.get(key: request_id).unwrap_or(default: 0) == 1)
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::authority() && coin == share_asset ? shares : 0) ||
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))),
+                Option::none => false,
+            }
+        )
+        ensures(
+            match old(VaultShareAsset.get(key: vault_id)) {
+                Option::some(share_asset) => forall(AssetDefinitionId coin:
+                    ledger::asset::total_supply(asset_definition: coin) ==
+                        old(ledger::asset::total_supply(asset_definition: coin))
+                        - (coin == share_asset ? shares : 0)),
+                Option::none => false,
+            }
+        )
+    {
+        assert_vault_exists(vault_id: vault_id);
+        require(!RequestOwner.contains(key: request_id), VaultError::RequestAlreadyExists);
+        require(shares > 0, VaultError::InvalidShares);
+        let total_shares = VaultTotalShares.get(key: vault_id).unwrap_or(default: 0);
+        require(total_shares >= shares, VaultError::InsufficientShares);
+        // Share tokens may have finer precision than the underlying. Check
+        // the eventual one-for-one payment before irreversibly burning them.
+        let underlying = VaultUnderlyingAsset.get(key: vault_id).expect(VaultError::IncompleteVaultConfiguration);
+        let definition = ledger::query::asset_definition(underlying).expect(VaultError::IncompleteVaultConfiguration);
+        require(
+            shares.div_round(divisor: 1, scale: definition.numeric_scale.unwrap_or(28), mode: Rounding::floor) == shares,
+            VaultError::InvalidAssetPrecision,
+        );
+        let share_asset = VaultShareAsset
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        ledger::asset::burn(
+            account: context::authority(),
+            asset_definition: share_asset,
+            amount: shares,
+        );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - shares ||
+                ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset))
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - (coin == share_asset ? shares : 0))
+        );
+        VaultTotalShares[vault_id] = total_shares - shares;
+        VaultTotalAssets[vault_id] = VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0)
+            - shares;
+        VaultPendingAssets[vault_id] = VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0)
+            + shares;
+        RequestOwner[request_id] = context::authority();
+        RequestVault[request_id] = vault_id;
+        RequestShares[request_id] = shares;
+        RequestClaimSlot[request_id] = context::block_height() + redeem_delay(vault_id: vault_id);
+        RequestStatus[request_id] = 1;
+        let index = NextRequestIndex;
+        NextRequestIndex = index + 1;
+        RequestByIndex[index] = request_id;
+    }
+
+    kotoage fn claim_redeem(Name request_id) authorize(AssetOps)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RequestStatus.get(key: request_id).unwrap_or(default: 0) == 2)
+        ensures(
+            RequestOwner.get(key: request_id).unwrap_or(default: context::authority()) == context::authority()
+        )
+        ensures(
+            match old(RequestVault.get(key: request_id)) {
+                Option::some(vault_id) => match old(VaultUnderlyingAsset.get(key: vault_id)) {
+                    Option::some(underlying) => match old(VaultCustodyAccount.get(key: vault_id)) {
+                        Option::some(custody) => forall(AccountId who, AssetDefinitionId coin:
+                            ledger::asset::balance(account: who, asset_definition: coin) ==
+                                old(ledger::asset::balance(account: who, asset_definition: coin))
+                                - (who == custody && coin == underlying ?
+                                    old(RequestShares.get(key: request_id).unwrap_or(default: 0)) : 0)
+                                + (who == context::authority() && coin == underlying ?
+                                    old(RequestShares.get(key: request_id).unwrap_or(default: 0)) : 0)),
+                        Option::none => false,
+                    },
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+    {
+        assert_request_owner(request_id: request_id);
+        let status = RequestStatus.get(key: request_id).unwrap_or(default: 0);
+        require(status == 1 || status == 3, VaultError::RequestNotOpen);
+        if status == 1 {
+            require(
+                context::block_height()
+                    >= RequestClaimSlot.get(key: request_id).unwrap_or(default: 0),
+                VaultError::ClaimNotReady,
+            );
+        }
+        require(RequestVault.contains(key: request_id), VaultError::RequestMissing);
+        let vault_id = RequestVault.get(key: request_id).unwrap_or(default: request_id);
+        let shares = RequestShares.get(key: request_id).unwrap_or(default: 0);
+        let underlying_asset = VaultUnderlyingAsset
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        let custody_account = VaultCustodyAccount
+            .get(key: vault_id)
+            .expect(VaultError::IncompleteVaultConfiguration);
+        ledger::asset::transfer(
+            source: custody_account,
+            destination: context::authority(),
+            asset_definition: underlying_asset,
+            amount: shares,
+        );
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == custody_account && coin == underlying_asset ? shares : 0)
+                + (who == context::authority() && coin == underlying_asset ? shares : 0))
+        );
+        VaultPendingAssets[vault_id] = VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0)
+            - shares;
+        RequestStatus[request_id] = 2;
+    }
+
+    kotoage fn native_lifecycle_tick() authorize(Entry) {
+        if VaultLifecycleEnabled == 0 {
+            return;
+        }
+        let current_slot = context::block_height();
+        if VaultLifecycleNextSlot > 0 && current_slot < VaultLifecycleNextSlot {
+            return;
+        }
+        var int processed = 0;
+        var int index = VaultLifecycleCursor;
+        if index <= 0 || index >= NextRequestIndex {
+            index = 1;
+        }
+        for _step in range(16) {
+            if processed >= VaultLifecycleMaxItems || index >= NextRequestIndex {
+                break;
+            }
+            if let Option::some(request_id) = RequestByIndex.get(key: index) {
+                if RequestStatus.get(key: request_id).unwrap_or(default: 0) == 1
+                    && current_slot >= RequestClaimSlot.get(key: request_id).unwrap_or(default: 0)
+                {
+                    RequestStatus[request_id] = 3;
+                }
+            }
+            processed = processed + 1;
+            index = index + 1;
+        }
+        if index >= NextRequestIndex {
+            index = 1;
+        }
+        VaultLifecycleCursor = index;
+        VaultLifecycleLastSlot = current_slot;
+        VaultLifecycleLastProcessed = processed;
+        VaultLifecycleNextSlot = current_slot + VaultLifecycleCadenceSlots;
+    }
+
+    view fn vault_state(Name vault_id) authorize(anyone) -> (int, int, int, quantity, quantity) {
+        var int registered = 0;
+        if VaultOwner.contains(key: vault_id) {
+            registered = 1;
+        }
+        return (
+            registered,
+            VaultStrategyCode.get(key: vault_id).unwrap_or(default: 0),
+            VaultAsyncRedeem.get(key: vault_id).unwrap_or(default: 0),
+            VaultTotalAssets.get(key: vault_id).unwrap_or(default: 0),
+            VaultTotalShares.get(key: vault_id).unwrap_or(default: 0)
+        );
+    }
+
+    // The underlying asset the vault holds, the share token it mints and the
+    // account that holds the underlying asset.
+    view fn vault_binding(Name vault_id) authorize(anyone)
+        -> (AssetDefinitionId, AssetDefinitionId, AccountId)
+    {
+        assert_vault_exists(vault_id: vault_id);
+        return (
+            VaultUnderlyingAsset.get(key: vault_id).expect(VaultError::IncompleteVaultConfiguration),
+            VaultShareAsset.get(key: vault_id).expect(VaultError::IncompleteVaultConfiguration),
+            VaultCustodyAccount.get(key: vault_id).expect(VaultError::IncompleteVaultConfiguration)
+        );
+    }
+
+    // Assets set aside for redemptions that were requested and not yet claimed.
+    view fn vault_pending_assets(Name vault_id) authorize(anyone) -> quantity {
+        return VaultPendingAssets.get(key: vault_id).unwrap_or(default: 0);
+    }
+
+    view fn redeem_delay_slots(Name vault_id) authorize(anyone) -> int {
+        return redeem_delay(vault_id: vault_id);
+    }
+
+    view fn request_claim_slot(Name request_id) authorize(anyone) -> int {
+        return RequestClaimSlot.get(key: request_id).unwrap_or(default: 0);
+    }
+
+    view fn request_state(Name request_id) authorize(anyone) -> (int, quantity, int) {
+        var int registered = 0;
+        if RequestOwner.contains(key: request_id) {
+            registered = 1;
+        }
+        return (
+            registered,
+            RequestShares.get(key: request_id).unwrap_or(default: 0),
+            RequestStatus.get(key: request_id).unwrap_or(default: 0)
+        );
+    }
+
+    view fn trigger_lifecycle_state() authorize(anyone) -> (int, int, int, int, int, int, int) {
+        return (
+            VaultLifecycleEnabled,
+            VaultLifecycleCadenceSlots,
+            VaultLifecycleMaxItems,
+            VaultLifecycleNextSlot,
+            VaultLifecycleCursor,
+            VaultLifecycleLastSlot,
+            VaultLifecycleLastProcessed
+        );
+    }
+}

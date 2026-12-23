@@ -12,6 +12,7 @@ seiyaku N3xHub {
         DepositOffTarget = 4,
         InvalidTargetTolerance = 5,
         BasketCapExceeded = 6,
+        UnbackedSupply = 7,
         EmptyHub = 1141175724,
         HubInitialized = 2935749696,
         HubNotInitialized = 621750500,
@@ -82,6 +83,14 @@ seiyaku N3xHub {
     fn asset_scale(AssetDefinitionId _ asset) -> int {
         let definition = ledger::query::asset_definition(asset).expect(N3xHubError::AssetDefinitionMissing);
         return definition.numeric_scale.unwrap_or(28);
+    }
+
+    // The hub redeems n3x from whoever holds it, so n3x issued anywhere else is
+    // a claim on this hub's depositors. A holder may burn n3x directly, so the
+    // ledger's supply can be below the hub's own count but never above it.
+    fn assert_supply_issued_by_hub(AssetDefinitionId _ n3x_asset, quantity _ issued) {
+        let definition = ledger::query::asset_definition(n3x_asset).expect(N3xHubError::AssetDefinitionMissing);
+        require(definition.total_quantity <= issued, N3xHubError::UnbackedSupply);
     }
 
     fn floor_at_scale(quantity _ amount, int _ scale) -> quantity {
@@ -243,6 +252,7 @@ seiyaku N3xHub {
         );
         validate_fee_bps(mint_fee_bps);
         validate_fee_bps(redeem_fee_bps);
+        assert_supply_issued_by_hub(n3x_asset, 0);
 
         HubOwner = init_owner();
         UsdtAsset = usdt_asset;
@@ -280,6 +290,11 @@ seiyaku N3xHub {
     view fn quote_redeem(quantity n3x_amount) authorize(anyone) -> quantity {
         let terms = redemption_terms(n3x_amount);
         return terms.0 + terms.1 + terms.2;
+    }
+
+    view fn quote_redemption_assets(quantity n3x_amount) authorize(anyone) -> (quantity, quantity, quantity) {
+        let terms = redemption_terms(n3x_amount);
+        return (terms.0, terms.1, terms.2);
     }
 
     view fn assert_initialized() authorize(anyone) -> quantity {
@@ -365,9 +380,103 @@ seiyaku N3xHub {
         quantity usdt_in,
         quantity usdc_in,
         quantity kusd_in,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(
+            RedeemFeesAccrued == old(RedeemFeesAccrued) &&
+            MintFeesAccrued + old(FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd) ==
+                old(MintFeesAccrued) + FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd
+        )
+        ensures(
+            VaultAccount == old(VaultAccount) && HubOwner == old(HubOwner) &&
+            UsdtAsset == old(UsdtAsset) && UsdcAsset == old(UsdcAsset) &&
+            KusdAsset == old(KusdAsset) && N3xAsset == old(N3xAsset)
+        )
+        ensures(
+            ledger::asset::total_supply(asset_definition: N3xAsset) ==
+                old(ledger::asset::total_supply(asset_definition: N3xAsset)) + result
+        )
+        ensures(TotalN3x == old(TotalN3x) + result)
+        ensures(context::authority() != VaultAccount)
+        ensures(usdt_in >= 0 && usdc_in >= 0 && kusd_in >= 0)
+        ensures(
+            FeeReserveUsdt >= old(FeeReserveUsdt) && FeeReserveUsdc >= old(FeeReserveUsdc) &&
+            FeeReserveKusd >= old(FeeReserveKusd)
+        )
+        ensures(result > 0)
+        ensures(BasketUsdt + FeeReserveUsdt == old(BasketUsdt + FeeReserveUsdt) + usdt_in)
+        ensures(BasketUsdc + FeeReserveUsdc == old(BasketUsdc + FeeReserveUsdc) + usdc_in)
+        ensures(BasketKusd + FeeReserveKusd == old(BasketKusd + FeeReserveKusd) + kusd_in)
+        ensures(
+            forall(AccountId who: implies(UsdtAsset != N3xAsset,
+                ledger::asset::balance(account: who, asset_definition: UsdtAsset) ==
+                        old(ledger::asset::balance(account: who, asset_definition: UsdtAsset))
+                - (who == context::authority() ? usdt_in : 0)
+                + (who == VaultAccount ? usdt_in : 0)
+                - (who == context::authority() && UsdtAsset == UsdcAsset ? usdc_in : 0)
+                + (who == VaultAccount && UsdtAsset == UsdcAsset ? usdc_in : 0)
+                - (who == context::authority() && UsdtAsset == KusdAsset ? kusd_in : 0)
+                + (who == VaultAccount && UsdtAsset == KusdAsset ? kusd_in : 0)))
+        )
+        ensures(
+            forall(AccountId who: implies(UsdcAsset != N3xAsset,
+                ledger::asset::balance(account: who, asset_definition: UsdcAsset) ==
+                        old(ledger::asset::balance(account: who, asset_definition: UsdcAsset))
+                - (who == context::authority() && UsdcAsset == UsdtAsset ? usdt_in : 0)
+                + (who == VaultAccount && UsdcAsset == UsdtAsset ? usdt_in : 0)
+                - (who == context::authority() ? usdc_in : 0)
+                + (who == VaultAccount ? usdc_in : 0)
+                - (who == context::authority() && UsdcAsset == KusdAsset ? kusd_in : 0)
+                + (who == VaultAccount && UsdcAsset == KusdAsset ? kusd_in : 0)))
+        )
+        ensures(
+            forall(AccountId who: implies(KusdAsset != N3xAsset,
+                ledger::asset::balance(account: who, asset_definition: KusdAsset) ==
+                        old(ledger::asset::balance(account: who, asset_definition: KusdAsset))
+                - (who == context::authority() && KusdAsset == UsdtAsset ? usdt_in : 0)
+                + (who == VaultAccount && KusdAsset == UsdtAsset ? usdt_in : 0)
+                - (who == context::authority() && KusdAsset == UsdcAsset ? usdc_in : 0)
+                + (who == VaultAccount && KusdAsset == UsdcAsset ? usdc_in : 0)
+                - (who == context::authority() ? kusd_in : 0)
+                + (who == VaultAccount ? kusd_in : 0)))
+        )
+        ensures(
+            ledger::asset::balance(account: context::authority(), asset_definition: N3xAsset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: N3xAsset))
+                - (N3xAsset == UsdtAsset ? usdt_in : 0)
+                - (N3xAsset == UsdcAsset ? usdc_in : 0)
+                - (N3xAsset == KusdAsset ? kusd_in : 0) ||
+            ledger::asset::balance(account: context::authority(), asset_definition: N3xAsset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: N3xAsset))
+                - (N3xAsset == UsdtAsset ? usdt_in : 0)
+                - (N3xAsset == UsdcAsset ? usdc_in : 0)
+                - (N3xAsset == KusdAsset ? kusd_in : 0) + result
+        )
+        ensures(
+            ledger::asset::balance(account: VaultAccount, asset_definition: N3xAsset) ==
+                old(ledger::asset::balance(account: VaultAccount, asset_definition: N3xAsset))
+                + (N3xAsset == UsdtAsset ? usdt_in : 0)
+                + (N3xAsset == UsdcAsset ? usdc_in : 0)
+                + (N3xAsset == KusdAsset ? kusd_in : 0)
+        )
+        ensures(
+            forall(AccountId who: implies(who != context::authority() && who != VaultAccount,
+                ledger::asset::balance(account: who, asset_definition: N3xAsset) ==
+                    old(ledger::asset::balance(account: who, asset_definition: N3xAsset))))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin: implies(coin != UsdtAsset && coin != UsdcAsset &&
+                        coin != KusdAsset && coin != N3xAsset, ledger::asset::balance(account: who,
+                        asset_definition: coin) == old(ledger::asset::balance(account: who, asset_definition:
+                        coin))))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + (coin == N3xAsset ? result : 0))
+        )
+    {
         let user = context::authority();
         assert_not_vault(user);
+        assert_supply_issued_by_hub(N3xAsset, TotalN3x);
         let terms = mint_terms(usdt_in, usdc_in, kusd_in);
         let minted = terms.0;
         let usdt_fee = terms.1;
@@ -403,7 +512,47 @@ seiyaku N3xHub {
                 amount: kusd_in,
             );
         }
+        prove(
+            ledger::asset::balance(account: VaultAccount, asset_definition: UsdtAsset) ==
+                old(ledger::asset::balance(account: VaultAccount, asset_definition: UsdtAsset)) + usdt_in
+                + (UsdcAsset == UsdtAsset ? usdc_in : 0)
+                + (KusdAsset == UsdtAsset ? kusd_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: user, asset_definition: UsdtAsset) ==
+                old(ledger::asset::balance(account: user, asset_definition: UsdtAsset)) - usdt_in
+                - (UsdcAsset == UsdtAsset ? usdc_in : 0)
+                - (KusdAsset == UsdtAsset ? kusd_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: VaultAccount, asset_definition: UsdcAsset) ==
+                old(ledger::asset::balance(account: VaultAccount, asset_definition: UsdcAsset)) + usdc_in
+                + (UsdtAsset == UsdcAsset ? usdt_in : 0)
+                + (KusdAsset == UsdcAsset ? kusd_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: user, asset_definition: UsdcAsset) ==
+                old(ledger::asset::balance(account: user, asset_definition: UsdcAsset)) - usdc_in
+                - (UsdtAsset == UsdcAsset ? usdt_in : 0)
+                - (KusdAsset == UsdcAsset ? kusd_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: VaultAccount, asset_definition: KusdAsset) ==
+                old(ledger::asset::balance(account: VaultAccount, asset_definition: KusdAsset)) + kusd_in
+                + (UsdtAsset == KusdAsset ? usdt_in : 0)
+                + (UsdcAsset == KusdAsset ? usdc_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: user, asset_definition: KusdAsset) ==
+                old(ledger::asset::balance(account: user, asset_definition: KusdAsset)) - kusd_in
+                - (UsdtAsset == KusdAsset ? usdt_in : 0)
+                - (UsdcAsset == KusdAsset ? usdc_in : 0)
+        );
         ledger::asset::mint(account: user, asset_definition: N3xAsset, amount: minted);
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) + (coin == N3xAsset ? minted : 0))
+        );
 
         BasketUsdt = BasketUsdt + net_usdt;
         BasketUsdc = BasketUsdc + net_usdc;
@@ -416,7 +565,76 @@ seiyaku N3xHub {
         return minted;
     }
 
-    kotoage fn burn_and_redeem(quantity n3x_amount) authorize(AssetOps) -> quantity {
+    kotoage fn burn_and_redeem(quantity n3x_amount) authorize(AssetOps) -> quantity
+        ensures(
+            MintFeesAccrued == old(MintFeesAccrued) &&
+            RedeemFeesAccrued + old(FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd) ==
+                old(RedeemFeesAccrued) + FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd
+        )
+        ensures(
+            VaultAccount == old(VaultAccount) && HubOwner == old(HubOwner) &&
+            UsdtAsset == old(UsdtAsset) && UsdcAsset == old(UsdcAsset) &&
+            KusdAsset == old(KusdAsset) && N3xAsset == old(N3xAsset)
+        )
+        ensures(
+            BasketUsdt + FeeReserveUsdt <= old(BasketUsdt + FeeReserveUsdt) &&
+            BasketUsdc + FeeReserveUsdc <= old(BasketUsdc + FeeReserveUsdc) &&
+            BasketKusd + FeeReserveKusd <= old(BasketKusd + FeeReserveKusd)
+        )
+        ensures(
+            ledger::asset::total_supply(asset_definition: N3xAsset) ==
+                old(ledger::asset::total_supply(asset_definition: N3xAsset)) - n3x_amount
+        )
+        ensures(TotalN3x == old(TotalN3x) - n3x_amount)
+        ensures(context::authority() != VaultAccount)
+        ensures(
+            FeeReserveUsdt >= old(FeeReserveUsdt) && FeeReserveUsdc >= old(FeeReserveUsdc) &&
+            FeeReserveKusd >= old(FeeReserveKusd)
+        )
+        ensures(n3x_amount > 0)
+        ensures(result > 0)
+        ensures(
+            BasketUsdt + BasketUsdc + BasketKusd + FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd ==
+                old(BasketUsdt + BasketUsdc + BasketKusd + FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd) -
+                result
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == VaultAccount && coin == UsdtAsset ? (old(BasketUsdt + FeeReserveUsdt) -
+                        (BasketUsdt + FeeReserveUsdt)) : 0)
+                    + (who == context::authority() && coin == UsdtAsset ? (old(BasketUsdt + FeeReserveUsdt) -
+                        (BasketUsdt + FeeReserveUsdt)) : 0)
+                    - (who == VaultAccount && coin == UsdcAsset ? (old(BasketUsdc + FeeReserveUsdc) -
+                        (BasketUsdc + FeeReserveUsdc)) : 0)
+                    + (who == context::authority() && coin == UsdcAsset ? (old(BasketUsdc + FeeReserveUsdc) -
+                        (BasketUsdc + FeeReserveUsdc)) : 0)
+                    - (who == VaultAccount && coin == KusdAsset ? (old(BasketKusd + FeeReserveKusd) -
+                        (BasketKusd + FeeReserveKusd)) : 0)
+                    + (who == context::authority() && coin == KusdAsset ? (old(BasketKusd + FeeReserveKusd) -
+                        (BasketKusd + FeeReserveKusd)) : 0) ||
+                (who == context::authority() && coin == N3xAsset &&
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == VaultAccount && coin == UsdtAsset ? (old(BasketUsdt + FeeReserveUsdt) -
+                        (BasketUsdt + FeeReserveUsdt)) : 0)
+                    + (who == context::authority() && coin == UsdtAsset ? (old(BasketUsdt + FeeReserveUsdt) -
+                        (BasketUsdt + FeeReserveUsdt)) : 0)
+                    - (who == VaultAccount && coin == UsdcAsset ? (old(BasketUsdc + FeeReserveUsdc) -
+                        (BasketUsdc + FeeReserveUsdc)) : 0)
+                    + (who == context::authority() && coin == UsdcAsset ? (old(BasketUsdc + FeeReserveUsdc) -
+                        (BasketUsdc + FeeReserveUsdc)) : 0)
+                    - (who == VaultAccount && coin == KusdAsset ? (old(BasketKusd + FeeReserveKusd) -
+                        (BasketKusd + FeeReserveKusd)) : 0)
+                    + (who == context::authority() && coin == KusdAsset ? (old(BasketKusd + FeeReserveKusd) -
+                        (BasketKusd + FeeReserveKusd)) : 0) - n3x_amount))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - (coin == N3xAsset ? n3x_amount : 0))
+        )
+    {
         let user = context::authority();
         assert_not_vault(user);
         let terms = redemption_terms(n3x_amount);
@@ -430,6 +648,16 @@ seiyaku N3xHub {
         require(redeemed > 0, N3xHubError::ZeroRedemption);
 
         ledger::asset::burn(account: user, asset_definition: N3xAsset, amount: n3x_amount);
+        prove(
+            ledger::asset::balance(account: user, asset_definition: N3xAsset) ==
+                old(ledger::asset::balance(account: user, asset_definition: N3xAsset)) - n3x_amount ||
+                ledger::asset::balance(account: user, asset_definition: N3xAsset) ==
+                old(ledger::asset::balance(account: user, asset_definition: N3xAsset))
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) - (coin == N3xAsset ? n3x_amount : 0))
+        );
         if usdt_out > 0 {
             ledger::asset::transfer(
                 source: VaultAccount,
@@ -455,6 +683,17 @@ seiyaku N3xHub {
             );
         }
 
+        prove(
+            forall(AccountId who, AssetDefinitionId coin: implies(coin != N3xAsset,
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == VaultAccount && coin == UsdtAsset ? usdt_out : 0)
+                + (who == user && coin == UsdtAsset ? usdt_out : 0)
+                - (who == VaultAccount && coin == UsdcAsset ? usdc_out : 0)
+                + (who == user && coin == UsdcAsset ? usdc_out : 0)
+                - (who == VaultAccount && coin == KusdAsset ? kusd_out : 0)
+                + (who == user && coin == KusdAsset ? kusd_out : 0)))
+        );
         BasketUsdt = BasketUsdt - (usdt_out + usdt_fee);
         BasketUsdc = BasketUsdc - (usdc_out + usdc_fee);
         BasketKusd = BasketKusd - (kusd_out + kusd_fee);
@@ -473,7 +712,41 @@ seiyaku N3xHub {
         TargetToleranceBps = tolerance_bps;
     }
 
-    kotoage fn claim_fees(AccountId recipient) authorize(AssetOps) -> quantity {
+    kotoage fn claim_fees(AccountId recipient) authorize(AssetOps) -> quantity
+        ensures(
+            MintFeesAccrued == old(MintFeesAccrued) && RedeemFeesAccrued == old(RedeemFeesAccrued)
+        )
+        ensures(
+            VaultAccount == old(VaultAccount) && HubOwner == old(HubOwner) &&
+            UsdtAsset == old(UsdtAsset) && UsdcAsset == old(UsdcAsset) &&
+            KusdAsset == old(KusdAsset) && N3xAsset == old(N3xAsset)
+        )
+        ensures(
+            BasketUsdt == old(BasketUsdt) && BasketUsdc == old(BasketUsdc) &&
+            BasketKusd == old(BasketKusd) && TotalN3x == old(TotalN3x)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(context::authority() == HubOwner)
+        ensures(recipient != VaultAccount)
+        ensures(old(FeeReserveUsdt) >= 0 && old(FeeReserveUsdc) >= 0 && old(FeeReserveKusd) >= 0)
+        ensures(result > 0)
+        ensures(result == old(FeeReserveUsdt + FeeReserveUsdc + FeeReserveKusd))
+        ensures(FeeReserveUsdt == 0 && FeeReserveUsdc == 0 && FeeReserveKusd == 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == VaultAccount && coin == UsdtAsset ? old(FeeReserveUsdt) : 0)
+                    + (who == recipient && coin == UsdtAsset ? old(FeeReserveUsdt) : 0)
+                    - (who == VaultAccount && coin == UsdcAsset ? old(FeeReserveUsdc) : 0)
+                    + (who == recipient && coin == UsdcAsset ? old(FeeReserveUsdc) : 0)
+                    - (who == VaultAccount && coin == KusdAsset ? old(FeeReserveKusd) : 0)
+                    + (who == recipient && coin == KusdAsset ? old(FeeReserveKusd) : 0))
+        )
+    {
         assert_initialized_impl();
         assert_owner();
         assert_not_vault(recipient);
@@ -510,6 +783,17 @@ seiyaku N3xHub {
                 amount: kusd_amount,
             );
         }
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == VaultAccount && coin == UsdtAsset ? usdt_amount : 0)
+                + (who == recipient && coin == UsdtAsset ? usdt_amount : 0)
+                - (who == VaultAccount && coin == UsdcAsset ? usdc_amount : 0)
+                + (who == recipient && coin == UsdcAsset ? usdc_amount : 0)
+                - (who == VaultAccount && coin == KusdAsset ? kusd_amount : 0)
+                + (who == recipient && coin == KusdAsset ? kusd_amount : 0))
+        );
         return total_claimed;
     }
 }

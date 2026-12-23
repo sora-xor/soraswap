@@ -2,12 +2,8 @@ module DlmmRouterV1Regressions {
     koto_test { target: "../../contracts/dlmm/dlmm_router.ko" }
 
     fixture router_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("guardian");
         register_asset_definition(AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
         register_asset_definition(AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
@@ -27,7 +23,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(RouterInitialized == 1);
@@ -47,7 +43,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
             expected: DlmmRouterError::IdenticalAssets,
         );
@@ -63,7 +59,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
@@ -87,7 +83,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -113,7 +109,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
@@ -146,7 +142,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(actor: "owner", kotoage: "quote_direct",
@@ -164,7 +160,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         let output = test::invoke_kotoage_as(
@@ -208,7 +204,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         let output = test::invoke_kotoage_as(
@@ -240,7 +236,7 @@ module DlmmRouterV1Regressions {
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
                 default_fee_pips: 3000,
                 pool_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(

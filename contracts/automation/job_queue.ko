@@ -93,7 +93,14 @@ seiyaku JobQueue {
         return 1;
     }
 
-    kotoage fn enqueue(Name job, int payload_hash) authorize(Entry) {
+    kotoage fn enqueue(Name job, int payload_hash) authorize(Entry)
+        ensures(JobStatus.get(key: job).unwrap_or(default: 0) == 1)
+        ensures(JobOwner.get(key: job).unwrap_or(default: context::authority()) == context::authority())
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(!JobOwner.contains(key: job), JobQueueError::JobAlreadyExists);
         JobOwner[job] = context::authority();
         JobPayloadHash[job] = payload_hash;
@@ -161,6 +168,8 @@ seiyaku JobQueue {
         let interval_slots = JobCronIntervalSlots.get(key: job).unwrap_or(default: 0);
         if interval_slots > 0 {
             JobStatus[job] = 1;
+            // The retry limit applies to one run, not to the job's lifetime.
+            RetryCount[job] = 0;
             JobNextSlot[job] = current_slot + interval_slots;
         } else {
             JobStatus[job] = 3;
@@ -182,7 +191,11 @@ seiyaku JobQueue {
         assert_job_owner(job: job);
         require(JobStatus.get(key: job).unwrap_or(default: 0) == 4, JobQueueError::JobNotPaused);
         JobStatus[job] = 1;
-        JobNextSlot[job] = context::block_height();
+        // A pause must not bring forward a configured run, retry or cron slot.
+        let current_slot = context::block_height();
+        if JobNextSlot.get(key: job).unwrap_or(default: 0) < current_slot {
+            JobNextSlot[job] = current_slot;
+        }
     }
 
     kotoage fn cancel_job(Name job) authorize(Entry) {

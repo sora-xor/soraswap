@@ -186,6 +186,18 @@ seiyaku DlmmHookManager {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn input_asset(int input_is_base) -> AssetDefinitionId {
@@ -204,10 +216,22 @@ seiyaku DlmmHookManager {
         return HookManagerBaseAsset;
     }
 
-    fn allocate_slot(Name order_id) -> int {
+    fn allocate_slot(Name order_id) -> int
+        ensures(result > 0 && result <= 64)
+        ensures(TwammSlotOccupied.get(result).unwrap_or(0) == 1)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin)))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(TwammActiveOrderCount < 64, DlmmHookManagerError::ActiveOrderLimit);
         var chosen = 0;
-        for offset in range(64) {
+        for offset in range(64) invariant(chosen == 0) {
             if TwammSlotOccupied.get(offset + 1).unwrap_or(0) == 0 {
                 chosen = offset + 1;
                 break;
@@ -237,10 +261,11 @@ seiyaku DlmmHookManager {
         let total_in = TwammOrderTotalIn.get(order_id).unwrap_or(zero_quantity());
         let min_total_out = TwammOrderMinTotalOut.get(order_id).unwrap_or(zero_quantity());
         require(total_in > zero_quantity(), DlmmHookManagerError::InvalidAmount);
-        let ratio = amount_in.ratio_round(divisor: total_in, scale: 28, mode: Rounding::floor);
+        // Rounding the slice fraction first can erase a small slice's
+        // entire minimum, even when its share of the output is a whole unit.
         let proportional = min_total_out.mul_div_round(
-            multiplier: ratio,
-            divisor: 1,
+            multiplier: decimal::from_quantity(value: amount_in),
+            divisor: decimal::from_quantity(value: total_in),
             scale: 28,
             mode: Rounding::floor,
         );
@@ -301,7 +326,20 @@ seiyaku DlmmHookManager {
         quantity amount_in,
         quantity amount_out,
         int current_slot,
-    ) {
+    )
+        ensures(
+            TwammOrderRemainingIn.get(order_id).unwrap_or(0) ==
+                old(TwammOrderRemainingIn.get(order_id).unwrap_or(0)) - amount_in
+        )
+        ensures(
+            TwammOrderExecutedIn.get(order_id).unwrap_or(0) ==
+                old(TwammOrderExecutedIn.get(order_id).unwrap_or(0)) + amount_in
+        )
+        ensures(
+            TwammOrderExecutedOut.get(order_id).unwrap_or(0) ==
+                old(TwammOrderExecutedOut.get(order_id).unwrap_or(0)) + amount_out
+        )
+    {
         let remaining = TwammOrderRemainingIn.get(order_id).unwrap_or(zero_quantity()) - amount_in;
         TwammOrderRemainingIn[order_id] = remaining;
         TwammOrderExecutedIn[order_id] = TwammOrderExecutedIn
@@ -338,7 +376,9 @@ seiyaku DlmmHookManager {
         quantity amount_in,
         int input_is_base,
         int current_slot,
-    ) -> int {
+    ) -> int
+        ensures(result == 0 || result == 1)
+    {
         let min_out = twamm_min_slice_out(
             order_id: order_id,
             amount_in: amount_in,
@@ -497,8 +537,10 @@ seiyaku DlmmHookManager {
     ) authorize(AssetOps) {
         assert_owner();
         require(cadence_slots > 0, DlmmHookManagerError::InvalidCadence);
+        // A tick's heap is 1 MiB and never reclaimed. The tick after a failed one
+        // marks a whole batch, so a batch that does not fit would stop TWAMM.
         require(
-            max_orders_per_tick > 0 && max_orders_per_tick <= 64,
+            max_orders_per_tick > 0 && max_orders_per_tick <= 16,
             DlmmHookManagerError::InvalidMaxOrders,
         );
         require(enabled == 0 || enabled == 1, DlmmHookManagerError::InvalidEnabled);
@@ -578,16 +620,26 @@ seiyaku DlmmHookManager {
     ) authorize(Admin) {
         assert_owner();
         require(LimitOrderOwner.contains(order_id), DlmmHookManagerError::OrderMissing);
-        let next_in = LimitOrderExecutedIn.get(order_id).unwrap_or(zero_quantity()) + amount_in;
+        let total_in = LimitOrderAmountIn.get(order_id).expect(DlmmHookManagerError::OrderMissing);
+        let executed_in = LimitOrderExecutedIn.get(order_id).unwrap_or(zero_quantity());
         require(
-            next_in <= LimitOrderAmountIn.get(order_id).unwrap_or(zero_quantity()),
+            amount_in > zero_quantity() && amount_in <= total_in - executed_in,
             DlmmHookManagerError::InvalidAmount,
         );
+        let next_in = executed_in + amount_in;
+        let next_out = LimitOrderExecutedOut.get(order_id).unwrap_or(zero_quantity()) + amount_out;
+        // A partial execution must preserve the order's cumulative limit
+        // price. Round up to the smallest representable qualifying output.
+        let minimum = LimitOrderMinOut.get(order_id).expect(DlmmHookManagerError::OrderMissing);
+        let required_out = minimum.mul_div_round(
+            multiplier: decimal::from_quantity(value: next_in),
+            divisor: decimal::from_quantity(value: total_in),
+            scale: 28,
+            mode: Rounding::ceil,
+        );
+        require(amount_out > zero_quantity() && next_out >= required_out, DlmmHookManagerError::InsufficientOutput);
         LimitOrderExecutedIn[order_id] = next_in;
-        LimitOrderExecutedOut[order_id] = LimitOrderExecutedOut
-                .get(order_id)
-                .unwrap_or(zero_quantity())
-            + amount_out;
+        LimitOrderExecutedOut[order_id] = next_out;
     }
 
     kotoage fn schedule_twamm(
@@ -598,7 +650,26 @@ seiyaku DlmmHookManager {
         quantity min_total_out,
         int start_slot,
         int interval_slots,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(TwammOrderStatus.get(order_id).unwrap_or(0) == 1)
+        ensures(TwammOrderRemainingIn.get(order_id).unwrap_or(0) == total_in)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == (input_is_base == 1 ? HookManagerBaseAsset :
+                        HookManagerQuoteAsset) ? total_in : 0)
+                    + (who == HookManagerCustodyAccount && coin == (input_is_base == 1 ? HookManagerBaseAsset
+                        : HookManagerQuoteAsset) ? total_in : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            TwammOrderOwner.get(order_id).unwrap_or(HookManagerCustodyAccount) == context::authority()
+        )
+    {
         require(HookManagerWithdrawalOnly == 0, DlmmHookManagerError::WithdrawalOnly);
         require(!TwammOrderOwner.contains(order_id), DlmmHookManagerError::OrderExists);
         require(total_in > zero_quantity(), DlmmHookManagerError::InvalidAmount);
@@ -641,14 +712,50 @@ seiyaku DlmmHookManager {
         TwammOrderSuspect[order_id] = 0;
     }
 
-    kotoage fn cancel_twamm(Name order_id) authorize(AssetOps) -> quantity {
+    kotoage fn cancel_twamm(Name order_id) authorize(AssetOps) -> quantity
+        ensures(old(TwammOrderStatus.get(order_id).unwrap_or(0)) == 1)
+        ensures(TwammOrderStatus.get(order_id).unwrap_or(0) == 4)
+        ensures(result == old(TwammOrderRemainingIn.get(order_id).unwrap_or(0)))
+        ensures(TwammOrderRemainingIn.get(order_id).unwrap_or(0) == 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(TwammOrderOwner.get(order_id).unwrap_or(HookManagerCustodyAccount) == context::authority())
+        ensures(TwammActiveOrderCount + 1 == old(TwammActiveOrderCount))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == HookManagerCustodyAccount && coin == (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerBaseAsset : HookManagerQuoteAsset) ? result : 0)
+                    + (who == TwammOrderOwner.get(order_id).unwrap_or(HookManagerCustodyAccount) && coin == (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerBaseAsset : HookManagerQuoteAsset) ? result : 0))
+        )
+    {
         assert_order_owner(order_id: order_id);
         return close_twamm_order(order_id: order_id, status: 4);
     }
 
     // Anyone may free the slot of an order that kept being skipped; its
     // unrouted escrow goes back to its owner, who can still claim proceeds.
-    kotoage fn remove_stale_twamm(Name order_id) authorize(anyone) -> quantity {
+    kotoage fn remove_stale_twamm(Name order_id) authorize(anyone) -> quantity
+        ensures(old(TwammOrderStatus.get(order_id).unwrap_or(0)) == 1)
+        ensures(TwammOrderStatus.get(order_id).unwrap_or(0) == 5)
+        ensures(result == old(TwammOrderRemainingIn.get(order_id).unwrap_or(0)))
+        ensures(TwammOrderRemainingIn.get(order_id).unwrap_or(0) == 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(old(TwammOrderSkipStreak.get(order_id).unwrap_or(0)) > old(TwammMaxConsecutiveSkips))
+        ensures(TwammActiveOrderCount + 1 == old(TwammActiveOrderCount))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == HookManagerCustodyAccount && coin == (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerBaseAsset : HookManagerQuoteAsset) ? result : 0)
+                    + (who == TwammOrderOwner.get(order_id).unwrap_or(HookManagerCustodyAccount) && coin == (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerBaseAsset : HookManagerQuoteAsset) ? result : 0))
+        )
+    {
         assert_order_exists(order_id: order_id);
         require(
             TwammOrderSkipStreak.get(order_id).unwrap_or(0) > TwammMaxConsecutiveSkips,
@@ -657,7 +764,32 @@ seiyaku DlmmHookManager {
         return close_twamm_order(order_id: order_id, status: 5);
     }
 
-    kotoage fn claim_twamm(Name order_id) authorize(AssetOps) -> quantity {
+    kotoage fn claim_twamm(Name order_id) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(
+            result == old(TwammOrderExecutedOut.get(order_id).unwrap_or(0) -
+                TwammOrderClaimedOut.get(order_id).unwrap_or(0))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == HookManagerCustodyAccount && coin ==
+                        (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerQuoteAsset :
+                        HookManagerBaseAsset) ? result : 0)
+                    + (who == context::authority() && coin ==
+                        (TwammOrderInputIsBase.get(order_id).unwrap_or(0) == 1 ? HookManagerQuoteAsset :
+                        HookManagerBaseAsset) ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            TwammOrderClaimedOut.get(order_id).unwrap_or(0) ==
+                        old(TwammOrderExecutedOut.get(order_id).unwrap_or(0))
+        )
+    {
         assert_order_owner(order_id: order_id);
         let status = TwammOrderStatus.get(order_id).unwrap_or(0);
         require(status >= 3 && status <= 5, DlmmHookManagerError::OrderNotClaimable);
@@ -675,7 +807,12 @@ seiyaku DlmmHookManager {
         return amount;
     }
 
-    kotoage fn native_twamm_tick() authorize(AssetOps) {
+    kotoage fn native_twamm_tick() authorize(AssetOps)
+        ensures(TwammLastTickSlot == old(TwammLastTickSlot) || TwammLastTickSlot == context::block_height())
+        ensures(
+            TwammLastTickSlot == old(TwammLastTickSlot) || (TwammLastTickProcessed >= 0 && TwammLastTickProcessed <= 64)
+        )
+    {
         if HookManagerInitialized == 0
             || HookManagerWithdrawalOnly == 1
             || TwammTriggerEnabled == 0
@@ -708,7 +845,7 @@ seiyaku DlmmHookManager {
         var executed = 0;
         var venue = 0;
         var cursor = first;
-        for offset in range(64) {
+        for offset in range(64) invariant(executed >= 0 && executed <= handled && handled <= offset && handled <= 64) {
             if handled >= most {
                 break;
             }
@@ -717,7 +854,9 @@ seiyaku DlmmHookManager {
                 let order_id = TwammOrderBySlot
                     .get(slot)
                     .expect(DlmmHookManagerError::SlotIndexCorrupt);
-                if current_slot >= TwammOrderNextSlot.get(order_id).unwrap_or(0) {
+                // A recovery tick must reconstruct the missed tick's batch.
+                // An order that only just became due was never attempted.
+                if due_slot >= TwammOrderNextSlot.get(order_id).unwrap_or(0) {
                     let amount_in = twamm_slice_amount(order_id: order_id);
                     let input_is_base = TwammOrderInputIsBase.get(order_id).unwrap_or(0);
                     // A slice below the current minimum is never sent to the router.

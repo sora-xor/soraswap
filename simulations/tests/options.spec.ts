@@ -58,6 +58,46 @@ describe("Options factory simulations", () => {
     expect(() => options.buyShout("carol", 1, 1_000, 20)).toThrow("series paused by guard");
   });
 
+  test("the premium bump stays active between the thresholds after an exercise", () => {
+    const options = riskOnFactory();
+    options.syncSeries(1, shoutTerms, 1);
+    options.fundSeriesCollateral("writer", 1, 10_000, 2);
+    const buy = (slot: number) => options.buyShout("alice", 1, 1_000, slot);
+    const close = (position: number, slot: number) => {
+      options.publishShoutMark(position, 10_000, slot, 400, slot);
+      options.exerciseShoutPosition("alice", position, slot);
+    };
+    options.buyShout("alice", 1, 6_000, 2);
+    const middle = buy(3);
+    const crossing = buy(4);
+    expect(options.positionState(crossing).premiumPaid).toBe(50);
+    close(crossing, 5);
+    const bumped = buy(6);
+    expect(options.positionState(bumped).premiumPaid).toBe(57);
+    close(middle, 7);
+    close(bumped, 8);
+    expect(options.positionState(buy(9)).premiumPaid).toBe(50);
+    expect(options.treasuryState()).toMatchObject({ premiumAccrued: 507, surplus: 0 });
+  });
+
+  test("reconfiguring a guard reevaluates utilisation, including equal and disabled thresholds", () => {
+    const options = riskOnFactory();
+    options.syncSeries(1, shoutTerms, 1);
+    options.fundSeriesCollateral("writer", 1, 10_000, 2);
+    options.buyShout("alice", 1, 7_000, 3);
+    const configure = (activate: number, deactivate: number) => {
+      options.configureUtilisationGuard(1, {
+        bumpActivateBps: activate, bumpDeactivateBps: deactivate,
+        pauseThresholdBps: 9_500, bumpPercentBps: 1_500
+      });
+      return options.seriesState(1).bumpActive;
+    };
+    expect(configure(7_000, 7_000)).toBe(true);
+    expect(configure(8_000, 6_000)).toBe(true);
+    expect(configure(0, 0)).toBe(false);
+    expect(configure(8_000, 6_000)).toBe(false);
+  });
+
   test("the buyer pays 50, not 1_050, and the 900 the payout leaves returns to the writer", () => {
     const options = riskOnFactory();
     options.syncSeries(1, shoutTerms, 1);

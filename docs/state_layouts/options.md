@@ -43,6 +43,7 @@ Factory series and guard maps:
 - `OptFactorySeriesUtilisationBps`
 - `OptFactorySeriesBumpActivateBps`
 - `OptFactorySeriesBumpDeactivateBps`
+- `OptFactorySeriesBumpActive` stores whether the next premium includes the series increase. It starts at `0` each round. Purchases, exercises, settlements and guard changes reevaluate it. Between the activation and deactivation thresholds it retains its previous value. `series_guard` exposes it as the fifth field.
 - `OptFactorySeriesPauseThresholdBps`
 - `OptFactorySeriesBumpPercentBps`
 - `OptFactorySeriesLastSettlementSlot`

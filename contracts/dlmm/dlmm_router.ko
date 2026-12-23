@@ -41,6 +41,14 @@ seiyaku DlmmRouter {
     state AccountId RouterContractAccount;
     state bytes PoolContract;
 
+    event swap_executed {
+        int record_id;
+        quantity amount_in;
+        quantity amount_out;
+        quantity min_out;
+        int input_is_base;
+    }
+
     state int SwapHistoryHead;
     state StateMap<int, AccountId> SwapHistoryTrader;
     state StateMap<int, int> SwapHistoryInputIsBase;
@@ -137,6 +145,7 @@ seiyaku DlmmRouter {
         SwapHistoryAmountOut[record_id] = amount_out;
         SwapHistoryMinOut[record_id] = min_out;
         SwapHistorySlot[record_id] = context::block_height();
+        emit swap_executed { record_id, amount_in, amount_out, min_out, input_is_base };
     }
 
     hajimari(
@@ -319,7 +328,18 @@ seiyaku DlmmRouter {
         return via_base_out;
     }
 
-    fn route_swap_impl(quantity amount_in, int input_is_base, quantity min_out) -> quantity {
+    fn route_swap_impl(quantity amount_in, int input_is_base, quantity min_out) -> quantity
+        ensures(input_is_base == 0 || input_is_base == 1)
+        ensures(amount_in > 0)
+        ensures(result > 0)
+        ensures(SwapHistoryHead == old(SwapHistoryHead) + 1)
+        ensures(SwapHistoryAmountIn.get(SwapHistoryHead).unwrap_or(0) == amount_in)
+        ensures(SwapHistoryAmountOut.get(SwapHistoryHead).unwrap_or(0) == result)
+        ensures(SwapHistoryMinOut.get(SwapHistoryHead).unwrap_or(0) == min_out)
+        ensures(SwapHistoryInputIsBase.get(SwapHistoryHead).unwrap_or(0) == input_is_base)
+        ensures(SwapHistoryTrader.contains(SwapHistoryHead))
+        ensures(SwapHistoryTrader.get(SwapHistoryHead).unwrap_or(context::authority()) == context::authority())
+    {
         validate_route_input(amount_in, input_is_base);
         let trader = context::authority();
 
@@ -329,6 +349,14 @@ seiyaku DlmmRouter {
                 destination: RouterContractAccount,
                 asset_definition: BaseAsset,
                 amount: amount_in,
+            );
+            prove(
+                ledger::asset::balance(account: trader, asset_definition: BaseAsset) ==
+                    old(ledger::asset::balance(account: trader, asset_definition: BaseAsset)) - (trader != RouterContractAccount ? amount_in : 0)
+            );
+            prove(
+                ledger::asset::balance(account: RouterContractAccount, asset_definition: BaseAsset) ==
+                    old(ledger::asset::balance(account: RouterContractAccount, asset_definition: BaseAsset)) + (trader != RouterContractAccount ? amount_in : 0)
             );
             let amount_out = DlmmPool::at(address: PoolContract).swap_exact_in_base(
                 amount_in: amount_in,
@@ -356,6 +384,14 @@ seiyaku DlmmRouter {
             asset_definition: QuoteAsset,
             amount: amount_in,
         );
+        prove(
+            ledger::asset::balance(account: trader, asset_definition: QuoteAsset) ==
+                old(ledger::asset::balance(account: trader, asset_definition: QuoteAsset)) - (trader != RouterContractAccount ? amount_in : 0)
+        );
+        prove(
+            ledger::asset::balance(account: RouterContractAccount, asset_definition: QuoteAsset) ==
+                old(ledger::asset::balance(account: RouterContractAccount, asset_definition: QuoteAsset)) + (trader != RouterContractAccount ? amount_in : 0)
+        );
         let amount_out = DlmmPool::at(address: PoolContract).swap_exact_in_quote(
             amount_in: amount_in,
             min_out: min_out,
@@ -382,7 +418,17 @@ seiyaku DlmmRouter {
         quantity amount_in,
         int input_is_base,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(amount_in > 0)
+        ensures(result > 0)
+        ensures(SwapHistoryHead == old(SwapHistoryHead) + 1)
+        ensures(SwapHistoryAmountIn.get(SwapHistoryHead).unwrap_or(0) == amount_in)
+        ensures(SwapHistoryAmountOut.get(SwapHistoryHead).unwrap_or(0) == result)
+        ensures(SwapHistoryMinOut.get(SwapHistoryHead).unwrap_or(0) == min_out)
+        ensures(SwapHistoryInputIsBase.get(SwapHistoryHead).unwrap_or(0) == input_is_base)
+        ensures(SwapHistoryTrader.contains(SwapHistoryHead))
+        ensures(SwapHistoryTrader.get(SwapHistoryHead).unwrap_or(context::authority()) == context::authority())
+    {
         return route_swap_impl(
             amount_in: amount_in,
             input_is_base: input_is_base,
@@ -393,14 +439,34 @@ seiyaku DlmmRouter {
     kotoage fn route_exact_in_base(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(amount_in > 0)
+        ensures(result > 0)
+        ensures(SwapHistoryHead == old(SwapHistoryHead) + 1)
+        ensures(SwapHistoryAmountIn.get(SwapHistoryHead).unwrap_or(0) == amount_in)
+        ensures(SwapHistoryAmountOut.get(SwapHistoryHead).unwrap_or(0) == result)
+        ensures(SwapHistoryMinOut.get(SwapHistoryHead).unwrap_or(0) == min_out)
+        ensures(SwapHistoryInputIsBase.get(SwapHistoryHead).unwrap_or(0) == 1)
+        ensures(SwapHistoryTrader.contains(SwapHistoryHead))
+        ensures(SwapHistoryTrader.get(SwapHistoryHead).unwrap_or(context::authority()) == context::authority())
+    {
         return route_swap_impl(amount_in: amount_in, input_is_base: 1, min_out: min_out);
     }
 
     kotoage fn route_exact_in_quote(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(amount_in > 0)
+        ensures(result > 0)
+        ensures(SwapHistoryHead == old(SwapHistoryHead) + 1)
+        ensures(SwapHistoryAmountIn.get(SwapHistoryHead).unwrap_or(0) == amount_in)
+        ensures(SwapHistoryAmountOut.get(SwapHistoryHead).unwrap_or(0) == result)
+        ensures(SwapHistoryMinOut.get(SwapHistoryHead).unwrap_or(0) == min_out)
+        ensures(SwapHistoryInputIsBase.get(SwapHistoryHead).unwrap_or(0) == 0)
+        ensures(SwapHistoryTrader.contains(SwapHistoryHead))
+        ensures(SwapHistoryTrader.get(SwapHistoryHead).unwrap_or(context::authority()) == context::authority())
+    {
         return route_swap_impl(amount_in: amount_in, input_is_base: 0, min_out: min_out);
     }
 }

@@ -112,6 +112,32 @@ module PortfolioMarginRegressions {
         return seized;
     }
 
+    #[test(fixture = "margin_actors")]
+    fn health_rounds_only_the_final_ratio_for_fine_exposure() {
+        open_market(5000, 10000);
+        alice_deposits(1);
+        alice_approves(2);
+        owner_locks(1.0000000000000000000000000001);
+        test::assert(AccountHealthBps.get(key: account()).unwrap_or(default: 0) == 19999.999999999999999999999998);
+        owner_locks(0.9999999999999999999999999999);
+        test::assert(AccountHealthBps.get(key: account()).unwrap_or(default: 0) == 10000);
+        test::expect_reject_as(
+            actor: "keeper",
+            kotoage: "liquidate_account",
+            arguments: { account_key: account() },
+            expected: MarginError::AccountHealthy,
+        );
+    }
+
+    #[test(fixture = "margin_actors")]
+    fn a_fractional_weight_keeps_the_smallest_positive_exposure_nonzero() {
+        open_market(0.5, 10000);
+        alice_deposits(1);
+        alice_approves(1);
+        owner_locks(0.0000000000000000000000000001);
+        test::assert(AccountHealthBps.get(key: account()).unwrap_or(default: 0) == 2000000000000000000000000000000000000);
+    }
+
     // Audit finding 8: a deposit, an exposure the account never agreed to, a
     // liquidation, and the whole deposit is the market owner's.
     #[test(fixture = "margin_actors")]

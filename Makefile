@@ -17,6 +17,23 @@ dev-schema:
 lint:
 	zsh ./scripts/lint_contracts.sh
 
+.PHONY: verify-lean verify-lean-c10 verify-lean-c10-compare verify-lean-bytecode verify-native-intent
+verify-lean:
+	zsh ./scripts/verify_lean.sh
+
+verify-lean-c10:
+	zsh ./scripts/verify_lean_c10.sh
+
+verify-lean-c10-compare:
+	zsh ./scripts/verify_lean_c10.sh --compare
+
+verify-lean-bytecode:
+	zsh ./scripts/verify_lean.sh --bytecode
+
+verify-native-intent:
+	source ./scripts/common.sh && python3 scripts/check_native_intent_frames.py "$$SORASWAP_IROHA_ROOT"
+	python3 -m unittest discover -s tests -p 'test_native_intent_frames.py'
+
 compile:
 	zsh ./scripts/compile_contracts.sh
 

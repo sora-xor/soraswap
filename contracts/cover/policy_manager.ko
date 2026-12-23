@@ -198,6 +198,27 @@ seiyaku PolicyManager {
             asset_definition: CoverSettlementAsset,
             amount: amount,
         );
+        prove(
+            ledger::asset::balance(account: source, asset_definition: CoverSettlementAsset) ==
+                old(ledger::asset::balance(account: source, asset_definition: CoverSettlementAsset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: CoverSettlementAsset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: CoverSettlementAsset)) +
+                amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
+        prove(source != destination);
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == destination && coin == CoverSettlementAsset ? amount : 0))
+        );
     }
 
     fn cover_balance() -> quantity {
@@ -343,7 +364,26 @@ seiyaku PolicyManager {
 
     // Pays a claimable policy's payout to its owner, whoever calls, and
     // closes it as claimed.
-    fn pay_claim(int policy_id) -> quantity {
+    fn pay_claim(int policy_id) -> quantity
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(
             CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
             PolicyManagerError::PolicyNotClaimable,
@@ -493,8 +533,10 @@ seiyaku PolicyManager {
             min_premium_rate_bps >= 1 && min_premium_rate_bps <= 10_000,
             PolicyManagerError::InvalidPolicyTerms,
         );
+        // The first post-registration observation can arm the policy.
+        // A breach can start only at a strictly later slot inside the term.
         require(
-            min_term_slots >= 1 && max_term_slots >= min_term_slots,
+            min_term_slots >= 2 && max_term_slots >= min_term_slots,
             PolicyManagerError::InvalidPolicyTerms,
         );
         require(
@@ -532,7 +574,6 @@ seiyaku PolicyManager {
         require(cadence_slots >= 0, PolicyManagerError::InvalidCadence);
         require(backlog_cap >= 0, PolicyManagerError::InvalidBacklogCap);
         require(safe_mode == 0 || safe_mode == 1, PolicyManagerError::InvalidSafeMode);
-        require(CoverAutomationBacklog <= backlog_cap, PolicyManagerError::InvalidBacklog);
         CoverAutomationExecutor = executor;
         CoverObservationJobId = job_id;
         CoverAutomationCadence = cadence_slots;
@@ -545,10 +586,8 @@ seiyaku PolicyManager {
             context::authority() == CoverOwner || context::authority() == CoverAutomationExecutor,
             PolicyManagerError::OwnerMismatch,
         );
-        require(
-            current_backlog >= 0 && current_backlog <= CoverAutomationBacklogCap,
-            PolicyManagerError::InvalidBacklog,
-        );
+        // A backlog above the cap is recorded: `assert_risk_on` refuses new policies on it.
+        require(current_backlog >= 0, PolicyManagerError::InvalidBacklog);
         require(safe_mode == 0 || safe_mode == 1, PolicyManagerError::InvalidSafeMode);
         CoverAutomationBacklog = current_backlog;
         CoverAutomationSafeMode = safe_mode;
@@ -561,8 +600,10 @@ seiyaku PolicyManager {
     ) authorize(AssetOps) {
         assert_owner();
         require(cadence_slots > 0, PolicyManagerError::InvalidCadence);
+        // A tick's heap is 1 MiB and never reclaimed. A batch that does not fit
+        // would fail at every slot and stop the lifecycle.
         require(
-            max_items_per_tick > 0 && max_items_per_tick <= 64,
+            max_items_per_tick > 0 && max_items_per_tick <= 16,
             PolicyManagerError::InvalidMaxItems,
         );
         require(enabled == 0 || enabled == 1, PolicyManagerError::InvalidEnabled);
@@ -576,12 +617,39 @@ seiyaku PolicyManager {
         );
     }
 
-    kotoage fn fund_reserve(quantity amount) authorize(AssetOps) {
+    kotoage fn fund_reserve(quantity amount) authorize(AssetOps)
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == CoverAccount && coin == CoverSettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
         move_asset(source: context::authority(), destination: CoverAccount, amount: amount);
     }
 
-    kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps) {
+    kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps)
+        ensures(context::authority() == old(CoverOwner))
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == recipient && coin == CoverSettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_owner();
         require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
         require(
@@ -600,7 +668,24 @@ seiyaku PolicyManager {
         int required_observations,
         quantity covered_notional,
         quantity premium_paid,
-    ) authorize(AssetOps) -> int {
+    ) authorize(AssetOps) -> int
+        ensures(CoverPolicyPayoutAmount.get(result).unwrap_or(0) == payout_amount)
+        ensures(CoverPolicyPremiumPaid.get(result).unwrap_or(0) == premium_paid)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == CoverSettlementAsset ? premium_paid : 0)
+                    + (who == CoverAccount && coin == CoverSettlementAsset ? premium_paid : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(CoverPremiumCollected == old(CoverPremiumCollected) + premium_paid)
+        ensures(CoverReservedPayout == old(CoverReservedPayout) + payout_amount)
+        ensures(CoverPolicyOwner.get(result).unwrap_or(CoverAccount) == context::authority())
+    {
         assert_risk_on();
         require(CoverTermsConfigured == 1, PolicyManagerError::TermsNotConfigured);
         // `hajimari` accepts a stale window of zero, under which no breach
@@ -619,6 +704,14 @@ seiyaku PolicyManager {
             PolicyManagerError::RangeTooNarrow,
         );
         require(payout_amount >= CoverMinPayout, PolicyManagerError::InvalidPayout);
+        // Claims pay exactly the reserved amount. Check it can be transferred
+        // before collecting a premium and occupying a live policy slot.
+        let definition = ledger::query::asset_definition(CoverSettlementAsset).expect(PolicyManagerError::InvalidPayout);
+        require(
+            payout_amount.div_round(divisor: 1, scale: definition.numeric_scale.unwrap_or(28), mode: Rounding::floor)
+                == payout_amount,
+            PolicyManagerError::InvalidPayout,
+        );
         require(covered_notional > zero_quantity(), PolicyManagerError::InvalidNotional);
         require(
             term_slots >= CoverMinTermSlots && term_slots <= CoverMaxTermSlots,
@@ -693,7 +786,27 @@ seiyaku PolicyManager {
         );
     }
 
-    kotoage fn route_claim(int policy_id) authorize(AssetOps) -> quantity {
+    kotoage fn route_claim(int policy_id) authorize(AssetOps) -> quantity
+        ensures(old(CoverPolicyStatus.get(policy_id).unwrap_or(0)) == 2)
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_policy_owner(policy_id: policy_id);
         require(
             CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
@@ -712,7 +825,27 @@ seiyaku PolicyManager {
     // caller is paid nothing. No balance read here: a caller needs a ledger
     // permission to read the cover account, and a short balance fails the
     // transfer.
-    kotoage fn push_claim(int policy_id) authorize(AssetOps) -> quantity {
+    kotoage fn push_claim(int policy_id) authorize(AssetOps) -> quantity
+        ensures(old(CoverPolicyStatus.get(policy_id).unwrap_or(0)) == 2)
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_policy_exists(policy_id: policy_id);
         require(
             CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
@@ -746,16 +879,25 @@ seiyaku PolicyManager {
         }
         var processed = 0;
         var cursor = CoverLifecycleCursor;
+        if cursor < 1 || cursor > CoverLivePolicyCount {
+            cursor = 1;
+        }
+        let first = cursor;
         for _step in range(64) {
             if processed < budget {
-                if cursor < 1 || cursor > CoverLivePolicyCount {
+                if cursor > CoverLivePolicyCount {
                     cursor = 1;
                 }
                 let policy_id = CoverLivePolicyAt.get(cursor).unwrap_or(0);
                 require(CoverPolicyOwner.contains(policy_id), PolicyManagerError::IndexCorrupt);
                 if policy_expirable(policy_id: policy_id, current_slot: current_slot) {
-                    // The last live policy moves into this place; look at it next.
+                    // After wrapping, a tail at or beyond the starting slot
+                    // has already been visited. Skip it when it moves here.
+                    let tail_seen = cursor < first && CoverLivePolicyCount >= first;
                     close_policy(policy_id: policy_id, status: 4);
+                    if tail_seen {
+                        cursor = cursor + 1;
+                    }
                 } else {
                     cursor = cursor + 1;
                 }

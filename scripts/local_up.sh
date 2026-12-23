@@ -3,6 +3,10 @@ set -euo pipefail
 
 source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
+if (( $# > 1 )) || [[ -n "${1:-}" && "${1:-}" != "--isolated" ]]; then
+  echo "usage: scripts/local_up.sh [--isolated]" >&2
+  exit 2
+fi
 localnet_dir="$DEFAULT_LOCALNET_DIR"
 if [[ "$localnet_dir" != /* ]]; then
   localnet_dir="$SORASWAP_ROOT/$localnet_dir"
@@ -27,6 +31,19 @@ if (( localnet_peers < 4 || (localnet_peers - 1) % 3 != 0 )); then
 fi
 [[ -z "$localnet_block_cadence_ms" ]] || soraswap_require_positive_integer_setting "SORASWAP_LOCALNET_BLOCK_CADENCE_MS" "$localnet_block_cadence_ms" || exit 1
 
+if [[ "${1:-}" == "--isolated" ]]; then
+  if [[ -e "$localnet_dir" || -L "$localnet_dir" ]]; then
+    echo "isolated localnet output must be new: $(soraswap_display_path "$localnet_dir")" >&2
+    exit 1
+  fi
+elif [[ -f "$peer_pid_file" ]]; then
+  pid="$(cat "$peer_pid_file")"
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "local Nexus already appears to be running under pid $pid" >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "$SORASWAP_ROOT/tmp"
 ensure_localnet_tool_bins
 mkdir -p "$localnet_toolchain_target_dir/debug"
@@ -36,14 +53,6 @@ command ln -sfn "$SORASWAP_ACTIVE_LOCALNET_IROHA_BIN" \
   "$localnet_toolchain_target_dir/debug/iroha"
 command ln -sfn "$SORASWAP_ACTIVE_LOCALNET_KAGAMI_BIN" \
   "$localnet_toolchain_target_dir/debug/kagami"
-
-if [[ -f "$peer_pid_file" ]]; then
-  pid="$(cat "$peer_pid_file")"
-  if kill -0 "$pid" 2>/dev/null; then
-    echo "local Nexus already appears to be running under pid $pid" >&2
-    exit 1
-  fi
-fi
 
 localnet_args=(
   --iroha-dir "$SORASWAP_IROHA_ROOT"
@@ -57,13 +66,16 @@ localnet_args=(
   --timeout "$ready_timeout_secs"
   --target-dir "$localnet_toolchain_target_dir"
   --no-build
-  --force
 )
 
+if [[ "${1:-}" != "--isolated" ]]; then
+  localnet_args+=(--force)
+fi
 if [[ -n "$localnet_block_cadence_ms" ]]; then
   localnet_args+=(--block-cadence-ms "$localnet_block_cadence_ms")
 fi
-NORITO_SKIP_BINDINGS_SYNC=1 SKIP_TOOL_BUILD=true \
+IROHAD_BIN="$localnet_toolchain_target_dir/debug/iroha3d" \
+  NORITO_SKIP_BINDINGS_SYNC=1 SKIP_TOOL_BUILD=true \
   bash "$SORASWAP_IROHA_ROOT/scripts/deploy_localnet.sh" "${localnet_args[@]}"
 
 torii_url="$(torii_url_from_config "$local_client")"

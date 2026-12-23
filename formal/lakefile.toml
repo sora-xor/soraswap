@@ -1,0 +1,10 @@
+name = "soraswap"
+version = "0.1.0"
+defaultTargets = ["SoraSwap"]
+
+[leanOptions]
+warningAsError = true
+autoImplicit = false
+
+[[lean_lib]]
+name = "SoraSwap"

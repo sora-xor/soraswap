@@ -190,12 +190,6 @@ if [[ "$config_exists" == "true" ]]; then
     config_env_mismatch=true
     add_blocker "refusing to use a $config_path_environment client config for $public_env preflight: $config_report_path"
   fi
-  if [[ "$public_env" == "testnet" && "$config_env_mismatch" == "false" ]]; then
-    testnet_chain_blocker="$(testnet_client_config_unexpected_chain_blocker_message "$config" 2>/dev/null || true)"
-    if [[ -n "$testnet_chain_blocker" ]]; then
-      add_blocker "$testnet_chain_blocker"
-    fi
-  fi
   if [[ "$public_env" == "production" && "$config_env_mismatch" == "false" ]]; then
     config_security_valid=false
     if config_security_error="$(soraswap_require_secure_production_client_config "$config" 2>&1)"; then
@@ -223,15 +217,23 @@ if [[ "$config_exists" == "true" ]]; then
   elif [[ "$config_security_valid" == "true" ]] && soraswap_client_config_has_placeholder_values "$config_abs"; then
     config_has_placeholders=true
     add_blocker "$public_display_label client config still contains example credentials or local endpoints"
+  elif [[ "$public_env" == "testnet" && "$config_env_mismatch" == "false" ]]; then
+    if ! testnet_chain_blocker="$(soraswap_require_taira_client_config "$config" 2>&1)"; then
+      config_security_valid=false
+      add_blocker "${testnet_chain_blocker:-Taira client config failed identity validation}"
+    fi
   fi
 fi
 
 if [[ "$config_exists" == "true" \
+  && "$config_tracked" == "false" \
   && "$config_has_placeholders" == "false" \
   && "$config_env_mismatch" == "false" \
   && "$config_security_valid" == "true" ]]; then
   config_usable=true
-  preflight_request_config="$config"
+  if [[ "$public_env" == "production" ]]; then
+    preflight_request_config="$config"
+  fi
   if ! account_chain_discriminant="$(chain_discriminant_for_env_config "$public_env" "$config" 2>/dev/null)"; then
     account_chain_discriminant=""
     add_blocker "$public_display_label account chain discriminant is unavailable; set it explicitly in [account].chain_discriminant"
@@ -254,7 +256,7 @@ if [[ -z "$torii_root" ]]; then
   case "$public_env" in
     testnet)
       torii_root="https://taira.sora.org/"
-      add_warning "using default Taira Torii root because no client config is available"
+      add_warning "using default Taira Torii root because no usable client config is available"
       ;;
     production)
       torii_root="http://127.0.0.1.invalid"
@@ -264,6 +266,60 @@ if [[ -z "$torii_root" ]]; then
 fi
 torii_root="${torii_root%/}"
 torii_root_report="$(soraswap_redact_sensitive_text "$torii_root")"
+
+if [[ "$config_usable" == "true" ]]; then
+  chain_id="$(chain_id_override_for_config "$config" 2>/dev/null || true)"
+  if [[ -z "$chain_id" ]]; then
+    chain_id="$(config_chain_id_from_config "$config" 2>/dev/null || true)"
+  fi
+fi
+if [[ -z "$chain_id" ]]; then
+  if [[ "$public_env" == "testnet" ]]; then
+    add_blocker "$public_display_label chain id is unavailable; provide the canonical Taira chain in the client config"
+  else
+    add_blocker "$public_display_label chain id is unavailable; set $chain_id_setup_hint or provide chain in the client config"
+  fi
+fi
+
+# Taira block 1 is public. Keep every request anonymous until it matches.
+block_1_json="$(json_get_for "$torii_root/v1/explorer/blocks/1")"
+observed_network=""
+selected_network=""
+live_fingerprint_blocker="could not verify live $public_display_label block 1 against the selected NetworkId"
+if [[ -n "$block_1_json" && -n "$chain_id" ]] && jq -e . >/dev/null 2>&1 <<<"$block_1_json"; then
+  if [[ "$public_env" == testnet ]]; then
+    selected_network="$SORASWAP_TESTNET_NETWORK_ID_DEFAULT"
+  else
+    selected_network="$(network_id_from_config "$config" 2>/dev/null || true)"
+  fi
+  block_1_hash="$(soraswap_genesis_hash_hex "$selected_network" <<<"$block_1_json" 2>/dev/null || true)"
+  if [[ -n "$block_1_hash" ]]; then
+    chain_fingerprint_json="$(jq -cn \
+      --arg torii_url "$torii_root_report" \
+      --arg chain "$chain_id" \
+      --arg block_1_hash "$block_1_hash" \
+      '{torii_url: $torii_url, chain: $chain, block_1_hash: $block_1_hash}')"
+    chain_fingerprint_available=true
+  elif [[ -n "$selected_network" ]]; then
+    live_fingerprint_blocker="live $public_display_label block 1 does not match the selected NetworkId"
+    observed_network="$(soraswap_genesis_network_id <<<"$block_1_json" 2>/dev/null || true)"
+    if [[ -n "$observed_network" ]]; then
+      live_fingerprint_blocker+=" (expected $selected_network, observed $observed_network)"
+    fi
+  fi
+fi
+
+if [[ "$chain_fingerprint_available" != "true" ]]; then
+  add_blocker "$live_fingerprint_blocker"
+  if [[ "$public_env" == "testnet" ]]; then
+    config_usable=false
+  fi
+else
+  observed_network="$selected_network"
+  if [[ "$config_usable" == "true" ]]; then
+    preflight_request_config="$config"
+  fi
+fi
 
 # Torii exposes a stateless JSON-RPC catalog. Count the tools actually
 # returned, pinning each subsequent page to the first page's toolset version.
@@ -334,7 +390,6 @@ probe_native_mcp() {
 }
 probe_native_mcp || true
 faucet_status="$(http_status_for "$torii_root/v1/accounts/faucet/puzzle")"
-block_1_json="$(json_get_for "$torii_root/v1/explorer/blocks/1")"
 current_block_height="$(json_get_for "$torii_root/status/blocks" | tr -d '\r\n[:space:]')"
 if [[ "$config_usable" == "true" ]]; then
   health_snapshot_json="$(soraswap_public_chain_health_snapshot_json "$config" 2>/dev/null || printf 'null')"
@@ -374,44 +429,6 @@ if [[ "$public_env" == "testnet" && "$config_usable" == "true" ]]; then
   elif [[ "$taira_xor_asset_id" != "$SORASWAP_TAIRA_XOR_ASSET_DEFINITION_ID" ]]; then
     add_blocker "live Taira XOR resolved to an unexpected definition id"
   fi
-fi
-
-if [[ "$config_usable" == "true" ]]; then
-  chain_id="$(chain_id_override_for_config "$config" 2>/dev/null || true)"
-  if [[ -z "$chain_id" ]]; then
-    chain_id="$(config_chain_id_from_config "$config" 2>/dev/null || true)"
-  fi
-fi
-if [[ -z "$chain_id" ]]; then
-  if [[ "$public_env" == "testnet" ]]; then
-    add_blocker "$public_display_label chain id is unavailable; provide the canonical Taira chain in the client config"
-  else
-    add_blocker "$public_display_label chain id is unavailable; set $chain_id_setup_hint or provide chain in the client config"
-  fi
-fi
-
-live_fingerprint_blocker="could not verify live $public_display_label block 1 against the selected NetworkId"
-if [[ -n "$block_1_json" && -n "$chain_id" ]] && jq -e . >/dev/null 2>&1 <<<"$block_1_json"; then
-  if [[ "$public_env" == testnet ]]; then
-    selected_network="$SORASWAP_TESTNET_NETWORK_ID_DEFAULT"
-  else
-    selected_network="$(network_id_from_config "$config" 2>/dev/null || true)"
-  fi
-  block_1_hash="$(soraswap_genesis_hash_hex "$selected_network" <<<"$block_1_json" 2>/dev/null || true)"
-  if [[ -n "$block_1_hash" ]]; then
-    chain_fingerprint_json="$(jq -cn \
-      --arg torii_url "$torii_root_report" \
-      --arg chain "$chain_id" \
-      --arg block_1_hash "$block_1_hash" \
-      '{torii_url: $torii_url, chain: $chain, block_1_hash: $block_1_hash}')"
-    chain_fingerprint_available=true
-  elif [[ -n "$selected_network" ]]; then
-    live_fingerprint_blocker="live $public_display_label block 1 does not match the selected NetworkId"
-  fi
-fi
-
-if [[ "$chain_fingerprint_available" != "true" ]]; then
-  add_blocker "$live_fingerprint_blocker"
 fi
 
 chain_snapshot_path="$(chain_snapshot_latest_path_for_env "$public_env")"
@@ -484,7 +501,10 @@ case "$public_env" in
     ;;
 esac
 
-if [[ "$mutation_gate" == "true" ]]; then
+if [[ "$mutation_gate" == "true" && "$public_env" == "testnet" && "$config_usable" != "true" ]]; then
+  health_issues_json='["Taira write health was not evaluated because the client or live chain could not be verified"]'
+  add_blocker "$(jq -r '.[0]' <<<"$health_issues_json")"
+elif [[ "$mutation_gate" == "true" ]]; then
   if health_issues_json="$(soraswap_public_write_health_issues_json "$health_snapshot_json" 2>/dev/null)"; then
     while IFS= read -r health_issue || [[ -n "$health_issue" ]]; do
       [[ -n "$health_issue" ]] || continue
@@ -671,6 +691,7 @@ report_json="$(jq -cn \
   --arg mcp_server_version "$mcp_server_version" \
   --arg mcp_toolset_version "$mcp_toolset_version" \
   --arg faucet_status "$faucet_status" \
+  --arg observed_network "$observed_network" \
   --arg current_block_height "$current_block_height" \
   --arg authority "$authority" \
   --arg authority_source "$authority_source" \
@@ -751,6 +772,7 @@ report_json="$(jq -cn \
         toolset_version: (if $mcp_toolset_version == "" then null else $mcp_toolset_version end)
       },
       faucet_puzzle_http_status: $faucet_status,
+      observed_network_id: (if $observed_network == "" then null else $observed_network end),
       current_block_height: ($current_block_height | tonumber? // null),
       health_summary: (if $health_summary == "" then null else $health_summary end),
       health_issues: $health_issues,

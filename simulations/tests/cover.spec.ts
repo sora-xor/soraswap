@@ -57,6 +57,10 @@ describe("Cover simulations", () => {
     expect(() => cover.registerPolicy("alice", policyInput, 0)).toThrow("cover automation unsafe");
 
     cover.heartbeat(0, false);
+    // A backlog above the cap is recorded and stops new policies until it falls again.
+    cover.heartbeat(6, false);
+    expect(() => cover.registerPolicy("alice", policyInput, 0)).toThrow("cover automation unsafe");
+    cover.heartbeat(0, false);
     const policyId = cover.registerPolicy("alice", policyInput, 0);
     expect(() => cover.recordObservation(policyId, 11_000, 1, 1, 100, 1)).toThrow("invalid status flags");
     cover.heartbeat(0, true);
@@ -94,6 +98,69 @@ describe("Cover simulations", () => {
     expect(() => cover.registerPolicy("alice", { ...policyInput, payoutAmount: 1_001, premiumPaid: 30 }, 0))
       .toThrow("invalid premium");
     expect(() => cover.registerPolicy("alice", { ...policyInput, payoutAmount: 1_001, premiumPaid: 31 }, 0)).not.toThrow();
+  });
+
+  test("a policy must have room for both the arming observation and the breach start", () => {
+    const cover = openCover();
+    expect(() => cover.configureProductTerms({ ...productTerms, minTermSlots: 1 })).toThrow("invalid policy terms");
+    cover.configureProductTerms({ ...productTerms, minTermSlots: 2, maxTermSlots: 2 });
+    const policyId = cover.registerPolicy("alice", { ...policyInput, termSlots: 2, breachDurationSlots: 2 }, 10);
+    observe(cover, policyId, 10_000, 11);
+    observe(cover, policyId, 11_000, 12);
+    expect(observe(cover, policyId, 11_000, 14).status).toBe("claimable");
+    expect(cover.routeClaim("alice", policyId)).toBe(1_000);
+  });
+
+  test("payouts must be transferable in the settlement asset before premiums are collected", () => {
+    const half = { ...policyInput, payoutAmount: 100.5, premiumPaid: 4 };
+    const whole = openCover();
+    const before = whole.reserveState();
+    expect(() => whole.registerPolicy("alice", half, 10)).toThrow("invalid payout");
+    expect(whole.reserveState()).toEqual(before);
+    expect(whole.livePolicyCount()).toBe(0);
+
+    const cents = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4, settlementScale: 2 });
+    cents.exitWithdrawalOnly();
+    cents.configureProductTerms(productTerms);
+    cents.fundReserve(1_000);
+    expect(() => cents.registerPolicy("alice", { ...half, payoutAmount: 100.501 }, 10)).toThrow("invalid payout");
+    const id = cents.registerPolicy("alice", half, 10);
+    observe(cents, id, 10_000, 11);
+    observe(cents, id, 11_000, 12);
+    observe(cents, id, 11_000, 16);
+    expect(cents.routeClaim("alice", id)).toBe(100.5);
+    cents.assertInvariant();
+  });
+
+  test("reserve arithmetic preserves a single unit at the maximum settlement scale", () => {
+    const cover = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4, settlementScale: 28 });
+    cover.fundReserve(1);
+    cover.fundReserve(1e-28);
+    expect(() => cover.fundReserve(1e-29)).toThrow("invalid payout");
+    expect(cover.withdrawSurplus(1).balance).toBe(1e-28);
+    expect(cover.withdrawSurplus(1e-28).balance).toBe(0);
+  });
+
+  test("fractional premiums can exactly back two policies and leave no residual reserve", () => {
+    const cover = new CoverManagerModel({ defaultRequiredObservations: 2, oracleStaleSlots: 4, settlementScale: 2 });
+    cover.exitWithdrawalOnly();
+    cover.configureProductTerms(productTerms);
+    cover.fundReserve(194.28);
+    const first = cover.registerPolicy("alice", { ...policyInput, payoutAmount: 100.1, premiumPaid: 3.01 }, 10);
+    const second = cover.registerPolicy("bob", { ...policyInput, payoutAmount: 100.2, premiumPaid: 3.01 }, 10);
+    expect(cover.reserveState().surplus).toBe(0);
+    expect(() => cover.withdrawSurplus(0.01)).toThrow("insufficient reserve");
+    observe(cover, first, 10_000, 11);
+    observe(cover, first, 11_000, 12);
+    observe(cover, first, 11_000, 16);
+    expect(cover.routeClaim("alice", first)).toBe(100.1);
+    cover.assertInvariant();
+    expect(cover.reserveState().reservedPayout).toBe(100.2);
+    cover.expirePolicy(second, 25);
+    expect(cover.withdrawSurplus(100.2)).toEqual({
+      balance: 0, reservedPayout: 0, surplus: 0, premiumCollected: 6.02, settledPayouts: 100.1
+    });
+    cover.assertInvariant();
   });
 
   test("a breach starts only after an in-range observation and only from observations after registration", () => {

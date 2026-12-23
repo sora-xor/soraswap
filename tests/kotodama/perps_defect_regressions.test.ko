@@ -9,11 +9,11 @@ module PerpsDefectRegressions {
     // the same rounding through `close_position`. The host does not advance slots or fire the
     // lifecycle trigger: the tests set the block height and call `native_lifecycle_tick`.
     fixture perps_trading {
-        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
-        actor("oracle", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
-        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
-        actor("alice", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
-        actor("bob", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("oracle");
+        actor("custody");
+        actor("alice");
+        actor("bob");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_permission("owner", "Admin");
@@ -28,26 +28,10 @@ module PerpsDefectRegressions {
         set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
         set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
         set_balance("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V\"}",
-            ),
-        );
+        grant_seiyaku_transfer_effect_permission("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("custody", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
     }
 
     fn collateral() -> AssetDefinitionId {
@@ -239,12 +223,16 @@ module PerpsDefectRegressions {
 
     // The keeper path, run by the owner: returns the number of positions liquidated.
     fn liquidation_pass() -> int {
+        return limited_liquidation_pass(4);
+    }
+
+    fn limited_liquidation_pass(int limit) -> int {
         return test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "run_liquidation_pass",
             arguments: {
                 market_id: 1,
-                max_positions: 4,
+                max_positions: limit,
             },
         );
     }
@@ -1773,7 +1761,7 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
         // The mark is 2% above the index. The rate is 10% of the premium of 200: 20 per
         // 10_000 of size for each interval of 10 slots.
-        publish_prices(20, 10200, 10000);
+        publish_prices(21, 10200, 10000);
         tick();
         // The long pays 20 out of its margin the next time the position is touched.
         alice_adds_margin(1, 10);
@@ -1786,13 +1774,13 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: position_margin(2), expected: 1030, message: "short received 20");
         test::assert_eq(actual: position_funding(2), expected: 20);
         assert_custody_conserved();
-        // A second tick inside the interval charges nothing.
-        publish_prices(25, 10200, 10000);
+        // A tick halfway through the next interval charges half of it.
+        publish_prices(26, 10200, 10000);
         tick();
         alice_adds_margin(1, 1);
-        test::assert_eq(actual: position_margin(1), expected: 991);
-        // The next interval charges 20 again, settled by the close.
-        publish_prices(30, 10200, 10000);
+        test::assert_eq(actual: position_margin(1), expected: 981);
+        // The rest of the interval charges the other 10, settled by the close.
+        publish_prices(31, 10200, 10000);
         tick();
         test::assert_eq(actual: alice_closes(1), expected: 1171);
         test::assert_eq(actual: bob_closes(2), expected: 850);
@@ -2024,8 +2012,8 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: PerpsMarketFundingIndex.get(key: 1).unwrap_or(default: 0), expected: 10);
         test::assert_eq(actual: position_status(1), expected: 3, message: "queued by the tick");
         test::assert_eq(actual: position_status(2), expected: 3, message: "queued by the tick");
-        // The executor liquidates the first and is paid 5% of the 990 of margin left after
-        // funding.
+        // The executor's pass charges the slot since the tick, liquidates the first and is
+        // paid 5% of the 980 of margin left after funding.
         test::set_block_height(height: 5001);
         test::assert_eq(
             actual: test::invoke_kotoage_as(
@@ -2047,14 +2035,15 @@ module PerpsDefectRegressions {
         // The next tick accrues again and liquidates the second.
         test::set_block_height(height: 5002);
         test::invoke_kotoage_as(actor: "bob", kotoage: "native_lifecycle_tick", arguments: {});
-        test::assert_eq(actual: PerpsMarketFundingIndex.get(key: 1).unwrap_or(default: 0), expected: 20);
+        test::assert_eq(actual: PerpsMarketFundingIndex.get(key: 1).unwrap_or(default: 0), expected: 30);
         test::assert_eq(actual: PerpsMarketFundingSlot.get(key: 1).unwrap_or(default: 0), expected: 5002);
         test::assert_eq(actual: position_status(2), expected: 4);
         test::assert_eq(
             actual: PerpsPositionLastKeeperReward.get(key: 2).unwrap_or(default: 0),
             expected: 0,
         );
-        test::assert_eq(actual: held_by_alice(), expected: 9998821);
+        // 980 - 550 - 49 for the first and 970 - 550 for the second.
+        test::assert_eq(actual: held_by_alice(), expected: 9998801);
         // The heartbeat and the automation settings stay the owner's.
         test::expect_any_reject_as(
             actor: "bob",
@@ -2095,7 +2084,8 @@ module PerpsDefectRegressions {
         tick();
         test::assert_eq(actual: position_status(1), expected: 3, message: "queued by the tick");
         test::assert_eq(actual: position_margin(1), expected: 1000, message: "not settled yet");
-        test::set_block_height(height: 13);
+        // Without a premium the next slot adds no funding.
+        publish_prices(13, 10000, 10000);
         test::assert_eq(actual: liquidation_pass(), expected: 1);
         test::assert_eq(actual: position_status(1), expected: 4);
         test::assert_eq(actual: position_funding(1), expected: 0 - 600);
@@ -2225,7 +2215,8 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: position_status(2), expected: 1);
         test::assert_eq(actual: position_status(3), expected: 3);
         assert_custody_conserved();
-        test::set_block_height(height: 15);
+        // Without a premium the next slot adds no funding.
+        publish_prices(15, 9300, 9300);
         test::assert_eq(actual: liquidation_pass(), expected: 1);
         test::assert_eq(actual: position_status(3), expected: 4);
         assert_custody_conserved();
@@ -2246,7 +2237,8 @@ module PerpsDefectRegressions {
         boot_engine_with_funding(1000, 0);
         fund_pool(1000);
         enable_tick();
-        // A premium of 1_000 at a funding rate of 10%: 100 a tick.
+        // A premium of 1_000 at a funding rate of 10%: 100 a slot. The market was registered
+        // one slot earlier, so the index stands at 100 when the position opens.
         publish_prices(11, 10000, 9000);
         test::assert_eq(actual: alice_opens(1000, 100), expected: 1);
         test::set_block_height(height: 12);
@@ -2256,7 +2248,7 @@ module PerpsDefectRegressions {
             kotoage: "market_funding_state",
             arguments: { market_id: 1 },
         );
-        test::assert_eq(actual: funding.0, expected: 100, message: "funding index");
+        test::assert_eq(actual: funding.0, expected: 200, message: "funding index");
         test::assert_eq(actual: funding.1, expected: 12, message: "slot of the last advance");
         test::assert_eq(actual: funding.2, expected: 100, message: "last rate");
         let owed = test::invoke_kotoage_as(
@@ -2264,7 +2256,7 @@ module PerpsDefectRegressions {
             kotoage: "position_funding_state",
             arguments: { position_id: 1 },
         );
-        test::assert_eq(actual: owed.0, expected: 0, message: "index at the last settlement");
+        test::assert_eq(actual: owed.0, expected: 100, message: "index at the last settlement");
         test::assert_eq(actual: owed.1, expected: 0, message: "nothing settled yet");
         test::assert_eq(actual: owed.2, expected: 0 - 10, message: "the long owes 10");
         // A higher maintenance margin is scheduled 7_200 slots after slot 12.
@@ -2294,7 +2286,7 @@ module PerpsDefectRegressions {
         publish_prices(11, 10000, 10000);
         test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
         test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
-        publish_prices(20, 10200, 10000);
+        publish_prices(21, 10200, 10000);
         tick();
         // The long pays 20. The surplus is the owner's 1_000 and the 20 owed to the short.
         alice_adds_margin(1, 10);
@@ -2323,7 +2315,7 @@ module PerpsDefectRegressions {
         publish_prices(11, 10000, 10000);
         test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
         test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
-        publish_prices(20, 10200, 10000);
+        publish_prices(21, 10200, 10000);
         tick();
         // The long pays 20. The pool has nothing else beyond the margins.
         alice_adds_margin(1, 10);
@@ -2348,7 +2340,7 @@ module PerpsDefectRegressions {
         publish_prices(11, 10000, 10000);
         test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
         test::assert_eq(actual: bob_opens(0 - 10000, 1000), expected: 2);
-        publish_prices(20, 10200, 10000);
+        publish_prices(21, 10200, 10000);
         tick();
         alice_adds_margin(1, 10);
         test::assert_eq(actual: market_funding_balance(), expected: 20, message: "long paid 20");
@@ -2368,7 +2360,7 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: balances.1, expected: 5, message: "general surplus");
         // A second interval: the short is owed 40. The balance pays 20 and the general
         // surplus its 5; the other 15 are not owed later.
-        publish_prices(30, 10200, 10000);
+        publish_prices(31, 10200, 10000);
         tick();
         bob_adds_margin(2, 1);
         test::assert_eq(actual: position_margin(2), expected: 1026);
@@ -2510,7 +2502,8 @@ module PerpsDefectRegressions {
         publish_prices(12, 10000, 1);
         tick();
         test::assert_eq(actual: position_status(1), expected: 3, message: "queued");
-        test::set_block_height(height: 13);
+        // Without a premium the next slot adds no funding.
+        publish_prices(13, 10000, 10000);
         // The liquidation settles the 999 the long owes and returns the last unit to it.
         test::assert_eq(actual: liquidation_pass(), expected: 1);
         test::assert_eq(actual: position_status(1), expected: 4, message: "liquidated");
@@ -2521,6 +2514,138 @@ module PerpsDefectRegressions {
         test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1499);
         owner_enters_withdrawal_only();
         test::assert_eq(actual: owner_withdraws(1499), expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn scan_batch_keeper_visits_each_queued_position_once() {
+        boot_engine();
+        publish_mark(11, 10000);
+        alice_opens(1000, 200);
+        bob_opens(1000, 200);
+        publish_mark(12, 8200);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 2);
+        test::set_block_height(height: 13);
+        test::assert_eq(actual: liquidation_pass(), expected: 2);
+        test::assert_eq(actual: PerpsMarketLastPassScanned.get(1).unwrap_or(0), expected: 2);
+        test::assert_eq(actual: PerpsMarketQueuedLiquidations.get(1).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: PerpsMarketActivePositionCount.get(1).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: held_by_alice(), expected: 9999810);
+        test::assert_eq(actual: held_by_bob(), expected: 9999810);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 10000020);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn scan_batch_native_recovers_tail_moved_by_liquidation() {
+        boot_engine();
+        enable_tick();
+        publish_mark(11, 10000);
+        alice_opens(1000, 200);
+        bob_opens(1000, 200);
+        publish_mark(12, 8200);
+        tick();
+        test::assert_eq(actual: last_pass_queued(), expected: 2);
+        bob_adds_margin(2, 21);
+        test::set_block_height(height: 13);
+        tick();
+        test::assert_eq(actual: position_status(1), expected: 4);
+        test::assert_eq(actual: position_status(2), expected: 1);
+        test::assert_eq(actual: PerpsPositionActiveSlot.get(2).unwrap_or(-1), expected: 0);
+        test::assert_eq(actual: PerpsMarketLastPassRecovered.get(1).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: PerpsMarketLastPassLiquidated.get(1).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: PerpsLifecycleLastProcessed, expected: 2);
+        test::assert_eq(actual: held_by_alice(), expected: 9999820);
+        test::assert_eq(actual: held(test::actor_account("owner")), expected: 10000000);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn scan_batch_cursor_wraps_after_closing_the_next_tail() {
+        boot_engine();
+        publish_mark(11, 10000);
+        alice_opens(1000, 200);
+        bob_opens(1000, 200);
+        limited_liquidation_pass(1);
+        test::assert_eq(actual: PerpsMarketScanCursor.get(1).unwrap_or(-1), expected: 1);
+        bob_closes(2);
+        test::assert_eq(actual: PerpsMarketScanCursor.get(1).unwrap_or(-1), expected: 0);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn scan_batch_wraps_and_follows_the_first_unscanned_position() {
+        boot_engine();
+        publish_mark(11, 10000);
+        for _index in range(5) {
+            alice_opens(1000, 200);
+        }
+        publish_mark(12, 8200);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 4);
+        test::assert_eq(actual: position_status(5), expected: 1);
+        // Wrap from 5 to 1 in the same block. Neither may liquidate yet.
+        test::assert_eq(actual: limited_liquidation_pass(2), expected: 0);
+        test::assert_eq(actual: last_pass_queued(), expected: 1);
+        test::assert_eq(actual: PerpsMarketScanCursor.get(1).unwrap_or(-1), expected: 1);
+        test::set_block_height(height: 13);
+        // Liquidating 2, 3 and 4 moves the next candidate (5) into slot 1.
+        test::assert_eq(actual: limited_liquidation_pass(3), expected: 3);
+        test::assert_eq(actual: PerpsMarketScanCursor.get(1).unwrap_or(-1), expected: 1);
+        test::assert_eq(actual: limited_liquidation_pass(1), expected: 1);
+        test::assert_eq(actual: position_status(5), expected: 4);
+        test::assert_eq(actual: position_status(1), expected: 3);
+        test::assert_eq(actual: liquidation_pass(), expected: 1);
+        test::assert_eq(actual: liquidation_pass(), expected: 0);
+        test::assert_eq(actual: PerpsMarketLastPassScanned.get(1).unwrap_or(-1), expected: 0);
+        assert_custody_conserved();
+    }
+
+    fn long_with_unpaid_receipt() {
+        boot_engine_with_funding(1000, 0);
+        enable_tick();
+        publish_mark(11, 10000);
+        alice_opens(1000, 220);
+        publish_prices(12, 8000, 12000);
+        tick();
+        // A 200 loss and 40 of funding leave 60 of equity. Maintenance is 40.
+        test::assert_eq(actual: pending_funding_of(1), expected: 40);
+        test::assert_eq(actual: position_status(1), expected: 1);
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn unpaid_receipt_counts_once_at_the_margin_withdrawal_boundary() {
+        long_with_unpaid_receipt();
+        fund_pool(10);
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "remove_margin",
+            arguments: { position_id: 1, amount: 21 },
+            expected: PerpsEngineError::MaintenanceMargin,
+        );
+        test::assert_eq(
+            actual: test::invoke_kotoage_as(
+                actor: "alice",
+                kotoage: "remove_margin",
+                arguments: { position_id: 1, amount: 20 },
+            ),
+            expected: 210,
+        );
+        test::assert_eq(actual: position_funding(1), expected: 10);
+        test::assert_eq(actual: funding_owed_to(1), expected: 30);
+        test::assert_eq(actual: alice_closes(1), expected: 40);
+        assert_custody_conserved();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn unpaid_receipt_counts_towards_maintenance_on_reduction() {
+        long_with_unpaid_receipt();
+        // Realise 20 of the loss. The remaining 900 require 36 of maintenance.
+        test::assert_eq(actual: alice_modifies(1, -100, -24), expected: 176);
+        test::assert_eq(actual: funding_owed_to(1), expected: 40);
+        test::assert_eq(actual: position_realized(1), expected: -20);
+        test::assert_eq(actual: alice_closes(1), expected: 36);
         assert_custody_conserved();
     }
 

@@ -20,6 +20,7 @@ deployments/production/**
 # Local config and credentials
 .env
 .env.local
+/taira.client.toml
 config/testnet/*.toml
 !config/testnet/*.example
 !config/testnet/*.toml.example

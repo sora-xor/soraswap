@@ -75,12 +75,27 @@ seiyaku LaunchpadLiquidityExecutor {
         );
     }
 
-    fn move_asset_if_needed(
+    fn move_seed(
         AccountId source,
         AccountId destination,
         AssetDefinitionId asset,
         quantity amount,
-    ) {
+    )
+        ensures(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - (source != destination
+                ? amount : 0)
+        )
+        ensures(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + (source !=
+                destination ? amount : 0)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         if amount > zero_quantity() && source != destination {
             ledger::asset::transfer(
                 source: source,
@@ -200,7 +215,10 @@ seiyaku LaunchpadLiquidityExecutor {
     kotoage fn seed_liquidity(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(context::authority() == old(SaleFactoryContractAccount))
+    {
         assert_not_paused();
         assert_sale_factory();
         require(
@@ -208,13 +226,13 @@ seiyaku LaunchpadLiquidityExecutor {
             LaunchpadLiquidityExecutorError::ZeroLiquidity,
         );
 
-        move_asset_if_needed(
+        move_seed(
             source: SaleFactoryContractAccount,
             destination: ExecutorContractAccount,
             asset: BaseAsset,
             amount: amount_in,
         );
-        move_asset_if_needed(
+        move_seed(
             source: SaleFactoryContractAccount,
             destination: ExecutorContractAccount,
             asset: QuoteAsset,

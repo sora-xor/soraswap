@@ -29,6 +29,7 @@ rwa_release_enabled_json="$(soraswap_rwa_release_enabled_json_for_env "$public_e
 require_positive_json_number_setting "SORASWAP_POOL_SMOKE_SWAP_IN" "$pool_smoke_swap_in"
 soraswap_require_binary_integer_setting "SORASWAP_ASSERT_BOOTSTRAP_STATE" "$assert_bootstrap_state" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_SMOKE_GAS_LIMIT" "$SORASWAP_SMOKE_GAS_LIMIT" || exit 1
+soraswap_prepare_n3x_smoke
 
 config="$(client_config_or_default "$public_env")"
 ensure_client "$config"
@@ -154,18 +155,10 @@ soraswap_launch_margin_account_key="${SORASWAP_LAUNCH_MARGIN_ACCOUNT_KEY:-bootst
 soraswap_launch_rwa_market_id="${SORASWAP_LAUNCH_RWA_MARKET_ID:-tbill_2026}"
 soraswap_launch_dlmm_hook_id="${SORASWAP_LAUNCH_DLMM_HOOK_ID:-dynamic_fee}"
 
-# quote_mint applies the deposit target check (DepositOffTarget): equal coins sit
-# inside the bootstrap tolerance of the 3334/3333/3333 targets.
+# quote_mint applies the same target check as a signed deposit. Quote the
+# configured basket, especially when a custom target has zero tolerance.
 n3x_quote_view_json="$(submit_contract_view "$config" "$n3x_hub_contract" quote_mint "$SORASWAP_SMOKE_GAS_LIMIT" "$(
-  jq -cn \
-    --arg usdt_in 300 \
-    --arg usdc_in 300 \
-    --arg kusd_in 300 \
-    '{
-      usdt_in: $usdt_in,
-      usdc_in: $usdc_in,
-      kusd_in: $kusd_in
-    }'
+  soraswap_n3x_deposit_payload
 )")"
 
 router_quote_view_json="$(submit_contract_view "$config" "$dlmm_router_contract" quote_bin "$SORASWAP_SMOKE_GAS_LIMIT" "$(
@@ -247,6 +240,10 @@ vault_lifecycle_view_json="$(required_contract_view "$vaults_manager_contract" t
 perps_lifecycle_view_json="$(required_contract_view "$perps_engine_contract" trigger_lifecycle_state)"
 conditional_escrow_state_view_json="$(required_contract_view "$escrow_conditional_escrow_contract" escrow_state "$(jq -cn --arg escrow_id "readonly_probe" '{escrow_id:$escrow_id}')")"
 
+n3x_quote_view_json="$(soraswap_exact_numeric_view "$n3x_quote_view_json")"
+n3x_assert_view_json="$(soraswap_exact_numeric_view "$n3x_assert_view_json")"
+n3x_mirror_view_json="$(soraswap_exact_numeric_view "$n3x_mirror_view_json")"
+pool_mirror_view_json="$(soraswap_exact_numeric_view "$pool_mirror_view_json")"
 decoded_state_ints='{}'
 decoded_state_ints="$(jq -c '. + $add' \
   --argjson add "$(contract_view_result_object "$n3x_mirror_view_json" \
@@ -285,7 +282,8 @@ decoded_state_ints="$(jq -c '. + $add' \
 
 if [[ "$assert_bootstrap_state" == "1" ]]; then
   expected_active_bin="${SORASWAP_POOL_ACTIVE_BIN:-0}"
-  seed_shares="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" seed \
+  expected_pool="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" seed \
+    --mirror "$pool_impact_cap_bps" "$pool_min_reserve_base" "$pool_min_reserve_quote" "$pool_max_bins_per_swap" \
     --fee "$pool_fee_pips" --base-scale "$(soraswap_asset_scale_for_definition "$config" "$xor_id")" \
     --quote-scale "$(soraswap_asset_scale_for_definition "$config" "$usdt_id")" \
     --cap "$pool_bin_liquidity_cap" --min-shares "${SORASWAP_POOL_POSITION_MIN_SHARES_OUT:-1}" \
@@ -294,44 +292,24 @@ if [[ "$assert_bootstrap_state" == "1" ]]; then
     --position "$pool_position_base" "$pool_position_quote" \
     --next "${SORASWAP_POOL_SEED_NEXT_BASE:-0}" "${SORASWAP_POOL_SEED_NEXT_QUOTE:-1000}" \
     --far "${SORASWAP_POOL_SEED_FAR_BASE:-1000}" "${SORASWAP_POOL_SEED_FAR_QUOTE:-0}")"
-  read -r expected_active_share_supply _ _ _ expected_seed_base expected_seed_quote _ <<<"$seed_shares"
-
-  if ! jq -e \
-    --argjson expected_fee_pips "$pool_fee_pips" \
-    --argjson expected_bin_step "$pool_bin_step" \
-    --argjson expected_active_bin "$expected_active_bin" \
-    --argjson expected_seed_base "$expected_seed_base" \
-    --argjson expected_seed_quote "$expected_seed_quote" \
-    --argjson expected_active_liquidity "$(( expected_seed_base + expected_seed_quote ))" \
-    --argjson expected_active_share_supply "$expected_active_share_supply" \
-    --argjson expected_impact_cap_bps "$pool_impact_cap_bps" \
-    --argjson expected_min_reserve_base "$pool_min_reserve_base" \
-    --argjson expected_min_reserve_quote "$pool_min_reserve_quote" \
-    --argjson expected_max_bins_per_swap "$pool_max_bins_per_swap" \
-    --argjson expected_bin_liquidity_cap "$pool_bin_liquidity_cap" \
-    '
-      .soraswap_n3x_hub_initialized == 1 and
-      .soraswap_n3x_basket_usdt == 0 and
-      .soraswap_n3x_basket_usdc == 0 and
-      .soraswap_n3x_basket_kusd == 0 and
-      .soraswap_n3x_total_n3x == 0 and
-      .soraswap_dlmm_pool_initialized == 1 and
-      .soraswap_dlmm_pool_active_bin == $expected_active_bin and
-      .soraswap_dlmm_pool_fee_pips == $expected_fee_pips and
-      .soraswap_dlmm_pool_bin_step == $expected_bin_step and
-      .soraswap_dlmm_pool_reserve_base == $expected_seed_base and
-      .soraswap_dlmm_pool_reserve_quote == $expected_seed_quote and
-      .soraswap_dlmm_pool_active_liquidity == $expected_active_liquidity and
-      .soraswap_dlmm_pool_active_share_supply == $expected_active_share_supply and
-      .soraswap_dlmm_pool_impact_cap_bps == $expected_impact_cap_bps and
-      .soraswap_dlmm_pool_min_reserve_base == $expected_min_reserve_base and
-      .soraswap_dlmm_pool_min_reserve_quote == $expected_min_reserve_quote and
-      .soraswap_dlmm_pool_max_bins_per_swap == $expected_max_bins_per_swap and
-      .soraswap_dlmm_pool_bin_liquidity_cap == $expected_bin_liquidity_cap and
-      .soraswap_dlmm_router_initialized == 1 and
-      .soraswap_dlmm_router_default_fee_pips == $expected_fee_pips and
-      .soraswap_dlmm_router_paused == 0
-    ' <<<"$decoded_state_ints" >/dev/null; then
+  # Bootstrap makes one deposit into the new hub to buy the operator's n3x.
+  n3x_bootstrap_scales=()
+  for n3x_bootstrap_coin in usdt usdc kusd n3x; do
+    n3x_bootstrap_asset_id="$(asset_definition_id_for_alias "$config" "$n3x_bootstrap_coin#soraswap.universal")"
+    n3x_bootstrap_scales+=("$(soraswap_asset_scale_for_definition "$config" "$n3x_bootstrap_asset_id")")
+  done
+  expected_hub="$(jq -ce --arg wanted "${SORASWAP_N3X_OPERATOR_BALANCE:-10000}" \
+    --arg tolerance "${SORASWAP_N3X_TARGET_TOLERANCE_BPS:-10}" \
+    --args 'select(.ok) | {scales:$ARGS.positional, tolerance_bps:$tolerance, wanted:$wanted, mirror:.result}' \
+    "${n3x_bootstrap_scales[@]}" <<<"$n3x_mirror_view_json" | python3 "$SORASWAP_ROOT/scripts/smoke_n3x.py" bootstrap)"
+  # Compare the original strings. Shell arithmetic can overflow on large
+  # reserves, and a normalized float can hide a one-unit change at scale 28.
+  if ! jq -e --argjson hub "$n3x_mirror_view_json" --argjson router "$router_mirror_view_json" \
+      --arg fee "$pool_fee_pips" --arg expected "$expected_pool" --argjson expected_hub "$expected_hub" '
+      $hub.ok and $hub.result == $expected_hub
+      and $router.ok and $router.result == ["1",$fee,"0"]
+      and .ok and .result == ($expected | split(" "))
+    ' <<<"$pool_mirror_view_json" >/dev/null; then
     echo "decoded contract state did not match expected bootstrap values" >&2
     jq '.' <<<"$decoded_state_ints" >&2
     exit 1
@@ -393,7 +371,7 @@ report_json="$(jq -n \
   --argjson launch_rwa_market_result "$(contract_view_result_json "$launch_rwa_market_view_json")" \
   --argjson launch_dlmm_hook_policy_result "$(contract_view_result_json "$launch_dlmm_hook_policy_view_json")" \
   --argjson trigger_registration_evidence "$trigger_registration_evidence_json" \
-  --argjson epoch_auction_state_result "$(contract_view_result_json "$epoch_auction_state_view_json")" \
+  --argjson epoch_auction_state_result "$(soraswap_numeric_tuple_json "$epoch_auction_state_view_json")" \
   --argjson dlmm_range_governor_result "$(contract_view_result_json "$dlmm_range_governor_view_json")" \
   --argjson twamm_trigger_state_result "$(contract_view_result_json "$twamm_trigger_state_view_json")" \
   --argjson options_factory_lifecycle_result "$(contract_view_result_json "$options_factory_lifecycle_view_json")" \

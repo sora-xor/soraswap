@@ -2,7 +2,10 @@ module PerpsAdminRegressions {
     koto_test { target: "../../contracts/perps/perps_engine.ko" }
 
     fixture perps_admin_actors {
-        actor("owner", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
+        actor("owner");
+        actor("custody");
+        actor("initial_oracle");
+        actor("oracle");
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
     }
@@ -11,12 +14,8 @@ module PerpsAdminRegressions {
         PerpsInitialized = 1;
         PerpsOwner = owner;
         PerpsCollateralAsset = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
-        PerpsCustodyAccount = AccountId::parse(
-            "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-        );
-        PerpsOracleAccount = AccountId::parse(
-            "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-        );
+        PerpsCustodyAccount = test::actor_account("custody");
+        PerpsOracleAccount = test::actor_account("oracle");
         PerpsCollateralPoolBalance = 0;
         PerpsReservedMargin = 0;
         PerpsWithdrawalOnly = 0;
@@ -46,12 +45,8 @@ module PerpsAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 collateral_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                oracle_account: AccountId::parse(
-                    "sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42",
-                ),
+                custody_account: test::actor_account("custody"),
+                oracle_account: test::actor_account("initial_oracle"),
             },
         );
         seed_perps_market(owner);
@@ -161,12 +156,8 @@ module PerpsAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 collateral_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                oracle_account: AccountId::parse(
-                    "sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42",
-                ),
+                custody_account: test::actor_account("custody"),
+                oracle_account: test::actor_account("initial_oracle"),
             },
         );
         seed_perps_market(owner);

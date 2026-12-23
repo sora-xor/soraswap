@@ -53,7 +53,9 @@ A transfer from an account to itself moves nothing, so every entrypoint that mov
 
 ## Product terms
 
-The owner sets the product terms with `configure_product_terms`; the guardian cannot. Until they are set, `register_policy` fails with `TermsNotConfigured`. A change applies to policies bought afterwards; each policy keeps the terms it was bought with. The setter rejects with `InvalidPolicyTerms` a premium rate outside 1 to 10,000 basis points, a minimum term below 1, a maximum term below the minimum term, a minimum breach duration below 1 or above the maximum term, a minimum observation count outside 1 to 64, a minimum payout that is not positive, and a minimum range width outside 1 to 10,000 basis points.
+Only the owner sets the product terms with `configure_product_terms`. Until they are set, `register_policy` fails with `TermsNotConfigured`. Each policy keeps the terms it was bought with. The setter rejects with `InvalidPolicyTerms` a premium rate outside 1 to 10,000 basis points, a minimum term below 2, a maximum term below the minimum term, a minimum breach duration below 1 or above the maximum term, a minimum observation count outside 1 to 64, a minimum payout that is not positive, and a minimum range width outside 1 to 10,000 basis points.
+
+The first oracle slot after registration can arm the policy with an in-range observation. A breach can start only in a later slot within the term, so even the shortest policy needs two slots.
 
 `register_policy` checks, in this order:
 
@@ -62,7 +64,7 @@ The owner sets the product terms with `configure_product_terms`; the guardian ca
 - `oracle_stale_slots >= 1` (`InvalidOracleStaleSlots`)
 - `0 <= lower_bound < upper_bound` (`InvalidBounds`)
 - `(upper_bound - lower_bound) * 10,000 >= upper_bound * min_range_width_bps`, so the range is at least that share of its upper bound wide (`RangeTooNarrow`)
-- `payout_amount >= min_payout` (`InvalidPayout`)
+- `payout_amount >= min_payout` and the payout is exactly transferable at the settlement asset's precision (`InvalidPayout`)
 - `covered_notional > 0` (`InvalidNotional`)
 - `min_term_slots <= term_slots <= max_term_slots` (`InvalidTermSlots`)
 - `min_breach_duration_slots <= breach_duration_slots <= term_slots` (`InvalidBreachDuration`)
@@ -113,8 +115,8 @@ A claimable policy keeps its live place and its reservation until it is paid. `r
 
 ## Live policies
 
-Policy IDs are contract-assigned and never reused. At most 64 policies are live (active or claimable) at once; a policy that is claimed or expired frees its place and keeps its record. Status values are `1` active, `2` claimable, `3` claimed, and `4` expired. The time trigger walks the live list, looks at no more than the configured number of policies and at each live policy at most once per tick, and releases the reserve of every policy it expires.
+Policy IDs are contract-assigned and never reused. At most 64 policies are live (active or claimable) at once; a policy that is claimed or expired frees its place and keeps its record. Status values are `1` active, `2` claimable, `3` claimed, and `4` expired. The time trigger walks the live list, looks at no more than the configured number of policies and at each live policy at most once per tick, and releases the reserve of every policy it expires. `configure_trigger_lifecycle` accepts 1 to 16 policies per tick (`InvalidMaxItems`), because a larger batch can exhaust the memory of one call and stop every later tick. Visiting 64 live policies takes four due ticks at that maximum. A due tick with a budget at least as large as the initial live count visits every policy in that set, including when expiry moves an entry across the starting position.
 
 ## Safe mode and withdrawal-only
 
-Safe mode is the automation executor's health flag. `heartbeat` writes it and accepts only the owner and the executor the owner named in `sync_automation` (`OwnerMismatch` for any other `Entry` holder); the owner can also write it in `sync_automation`. Safe mode, an automation backlog above its cap, and withdrawal-only each stop new policies and nothing else. Observations, claims, and expiry of existing policies run unchanged, so no emergency state stops a holder's breach from being counted while the term runs.
+Safe mode is the automation executor's health flag. `heartbeat` writes it and accepts only the owner and the executor the owner named in `sync_automation` (`OwnerMismatch` for any other `Entry` holder); the owner can also write it in `sync_automation`. `heartbeat` records any backlog that is not negative (`InvalidBacklog`), also one above the cap, and `sync_automation` accepts a cap below the recorded backlog. `register_policy` then fails with `AutomationUnsafe` until a backlog within the cap is recorded or the owner raises the cap. Safe mode, an automation backlog above its cap, and withdrawal-only each stop new policies and nothing else. Observations, claims, and expiry of existing policies run unchanged, so no emergency state stops a holder's breach from being counted while the term runs.

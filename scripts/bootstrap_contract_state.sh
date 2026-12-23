@@ -32,6 +32,8 @@ twamm_trigger_max_orders_per_tick="${SORASWAP_TWAMM_TRIGGER_MAX_ORDERS_PER_TICK:
 twamm_trigger_enabled="${SORASWAP_TWAMM_TRIGGER_ENABLED:-1}"
 epoch_auction_epoch_id="${SORASWAP_EPOCH_AUCTION_EPOCH_ID:-1}"
 epoch_auction_duration_slots="${SORASWAP_EPOCH_AUCTION_DURATION_SLOTS:-12}"
+epoch_auction_start_slot="${SORASWAP_EPOCH_AUCTION_START_SLOT:-}"
+epoch_auction_end_slot="${SORASWAP_EPOCH_AUCTION_END_SLOT:-}"
 epoch_auction_lower_tick="${SORASWAP_EPOCH_AUCTION_LOWER_TICK:-900000}"
 epoch_auction_upper_tick="${SORASWAP_EPOCH_AUCTION_UPPER_TICK:-1100000}"
 epoch_auction_tick_step="${SORASWAP_EPOCH_AUCTION_TICK_STEP:-10000}"
@@ -91,6 +93,8 @@ soraswap_require_positive_integer_at_most_setting "SORASWAP_TWAMM_TRIGGER_MAX_OR
 soraswap_require_binary_integer_setting "SORASWAP_TWAMM_TRIGGER_ENABLED" "$twamm_trigger_enabled" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_EPOCH_AUCTION_EPOCH_ID" "$epoch_auction_epoch_id" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_EPOCH_AUCTION_DURATION_SLOTS" "$epoch_auction_duration_slots" || exit 1
+soraswap_require_nonnegative_integer_setting "SORASWAP_EPOCH_AUCTION_START_SLOT" "${epoch_auction_start_slot:-0}" || exit 1
+soraswap_require_nonnegative_integer_setting "SORASWAP_EPOCH_AUCTION_END_SLOT" "${epoch_auction_end_slot:-0}" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_EPOCH_AUCTION_LOWER_TICK" "$epoch_auction_lower_tick" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_EPOCH_AUCTION_UPPER_TICK" "$epoch_auction_upper_tick" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_EPOCH_AUCTION_TICK_STEP" "$epoch_auction_tick_step" || exit 1
@@ -99,10 +103,59 @@ soraswap_validate_poll_window "SORASWAP_BOOTSTRAP_VIEW_RETRY" "$bootstrap_view_r
 soraswap_validate_poll_window "SORASWAP_BOOTSTRAP_APPLY_RETRY" "$bootstrap_apply_retry_attempts" "$bootstrap_apply_retry_sleep_secs" || exit 1
 soraswap_require_nonnegative_number_setting "SORASWAP_WARM_VIEW_TIMEOUT_SECS" "$warm_view_timeout_secs" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_SMOKE_GAS_LIMIT" "$SORASWAP_SMOKE_GAS_LIMIT" || exit 1
-if (( epoch_auction_upper_tick < epoch_auction_lower_tick )); then
-  echo "SORASWAP_EPOCH_AUCTION_UPPER_TICK must be greater than or equal to SORASWAP_EPOCH_AUCTION_LOWER_TICK; got lower='$epoch_auction_lower_tick' upper='$epoch_auction_upper_tick'" >&2
+# Match configure_epoch's inclusive grid before provisioning permissions.
+python3 - "$epoch_auction_lower_tick" "$epoch_auction_upper_tick" "$epoch_auction_tick_step" \
+  "${epoch_auction_start_slot:-0}" "$epoch_auction_end_slot" "$epoch_auction_duration_slots" <<'PY'
+import sys
+
+lower, upper, step, start = map(int, sys.argv[1:5])
+if upper < lower:
+    sys.exit("SORASWAP_EPOCH_AUCTION_UPPER_TICK must be greater than or equal to SORASWAP_EPOCH_AUCTION_LOWER_TICK")
+intervals, remainder = divmod(upper - lower, step)
+if remainder or intervals >= 64:
+    sys.exit("SORASWAP_EPOCH_AUCTION_TICK_STEP must divide the interval exactly into at most 64 inclusive ticks")
+end = int(sys.argv[5]) if sys.argv[5] else start + int(sys.argv[6])
+if not start < end < 2**64:
+    sys.exit("epoch auction end slot must be greater than its start slot and fit an unsigned 64-bit height")
+PY
+
+# Validate sync_series and configure_utilisation_guard before provisioning permissions.
+options_shout_tenor_slots="${SORASWAP_OPTIONS_SHOUT_TENOR_SLOTS:-40}"
+options_outperformance_tenor_slots="${SORASWAP_OPTIONS_OUTPERFORMANCE_TENOR_SLOTS:-40}"
+options_shout_strike_bps="${SORASWAP_OPTIONS_SHOUT_STRIKE_BPS:-10200}"
+options_outperformance_strike_bps="${SORASWAP_OPTIONS_OUTPERFORMANCE_STRIKE_BPS:-10000}"
+options_collateral_multiplier_bps="${SORASWAP_OPTIONS_COLLATERAL_MULTIPLIER_BPS:-10000}"
+options_shout_base_premium_bps="${SORASWAP_OPTIONS_SHOUT_BASE_PREMIUM_BPS:-450}"
+options_outperformance_base_premium_bps="${SORASWAP_OPTIONS_OUTPERFORMANCE_BASE_PREMIUM_BPS:-600}"
+options_shout_expiry_slot="${SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT:-40}"
+options_outperformance_expiry_slot="${SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT:-40}"
+options_shout_max_notional="${SORASWAP_OPTIONS_SHOUT_MAX_NOTIONAL:-30000}"
+options_outperformance_max_notional="${SORASWAP_OPTIONS_OUTPERFORMANCE_MAX_NOTIONAL:-20000}"
+options_oracle_stale_slots="${SORASWAP_OPTIONS_ORACLE_STALE_SLOTS:-120}"
+options_factory_bump_activate_bps="${SORASWAP_OPTIONS_GUARD_BUMP_ACTIVATE_BPS:-8000}"
+options_factory_bump_deactivate_bps="${SORASWAP_OPTIONS_GUARD_BUMP_DEACTIVATE_BPS:-6000}"
+options_factory_pause_threshold_bps="${SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BPS:-9500}"
+options_factory_bump_percent_bps="${SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS:-1500}"
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_TENOR_SLOTS" "$options_shout_tenor_slots" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_TENOR_SLOTS" "$options_outperformance_tenor_slots" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_STRIKE_BPS" "$options_shout_strike_bps" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_STRIKE_BPS" "$options_outperformance_strike_bps" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_COLLATERAL_MULTIPLIER_BPS" "$options_collateral_multiplier_bps" || exit 1
+if (( options_collateral_multiplier_bps < 10000 )); then
+  echo "SORASWAP_OPTIONS_COLLATERAL_MULTIPLIER_BPS must be at least 10000; got '$options_collateral_multiplier_bps'" >&2
   exit 1
 fi
+soraswap_require_positive_integer_at_most_setting "SORASWAP_OPTIONS_SHOUT_BASE_PREMIUM_BPS" "$options_shout_base_premium_bps" 10000 || exit 1
+soraswap_require_positive_integer_at_most_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_BASE_PREMIUM_BPS" "$options_outperformance_base_premium_bps" 10000 || exit 1
+soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT" "$options_shout_expiry_slot" || exit 1
+soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT" "$options_outperformance_expiry_slot" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_MAX_NOTIONAL" "$options_shout_max_notional" || exit 1
+soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_MAX_NOTIONAL" "$options_outperformance_max_notional" || exit 1
+soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_ORACLE_STALE_SLOTS" "$options_oracle_stale_slots" || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BPS" "$options_factory_pause_threshold_bps" 10000 || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUMP_ACTIVATE_BPS" "$options_factory_bump_activate_bps" "$options_factory_pause_threshold_bps" || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUMP_DEACTIVATE_BPS" "$options_factory_bump_deactivate_bps" "$options_factory_bump_activate_bps" || exit 1
+soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS" "$options_factory_bump_percent_bps" 10000 || exit 1
 
 config="$(client_config_or_default "$mode")"
 ensure_client "$config"
@@ -233,7 +286,9 @@ else
   done
 fi
 
-vault_account="$(treasury_account_for_mode "$mode")"
+soraswap_select_treasury "$mode"
+vault_account="$SORASWAP_ACTIVE_TREASURY_ACCOUNT"
+treasury_grant_config="${SORASWAP_ACTIVE_TREASURY_GRANT_CONFIG:-$config}"
 n3x_vault_account="${SORASWAP_N3X_VAULT_ACCOUNT:-$n3x_hub_contract_subject}"
 dlmm_pool_vault_account="${SORASWAP_DLMM_POOL_VAULT_ACCOUNT:-$dlmm_pool_contract_subject}"
 dlmm_router_guardian_account="${SORASWAP_DLMM_ROUTER_GUARDIAN_ACCOUNT:-$SORASWAP_AUTHORITY}"
@@ -256,6 +311,8 @@ n3x_mint_fee_bps="${SORASWAP_N3X_MINT_FEE_BPS:-100}"
 n3x_redeem_fee_bps="${SORASWAP_N3X_REDEEM_FEE_BPS:-100}"
 # Without a tolerance only exactly proportional deposits pass the hub's target check.
 n3x_target_tolerance_bps="${SORASWAP_N3X_TARGET_TOLERANCE_BPS:-10}"
+n3x_operator_balance="${SORASWAP_N3X_OPERATOR_BALANCE:-10000}"
+soraswap_require_positive_integer_setting "SORASWAP_N3X_OPERATOR_BALANCE" "$n3x_operator_balance" || exit 1
 if [[ "$mode" == "testnet" || "$mode" == "production" ]]; then
   sale_name="${SORASWAP_SALE_NAME:-genesis_sale_usdt}"
 else
@@ -274,22 +331,6 @@ perps_oracle_stale_slots="${SORASWAP_PERPS_MARKET_ORACLE_STALE_SLOTS:-120}"
 perps_backlog_limit="${SORASWAP_PERPS_MARKET_BACKLOG_LIMIT:-6}"
 perps_utilisation_clamp_bps="${SORASWAP_PERPS_MARKET_UTILISATION_CLAMP_BPS:-9000}"
 perps_liquidation_stress_limit="${SORASWAP_PERPS_MARKET_LIQUIDATION_STRESS_LIMIT:-4}"
-options_shout_tenor_slots="${SORASWAP_OPTIONS_SHOUT_TENOR_SLOTS:-40}"
-options_outperformance_tenor_slots="${SORASWAP_OPTIONS_OUTPERFORMANCE_TENOR_SLOTS:-40}"
-options_shout_strike_bps="${SORASWAP_OPTIONS_SHOUT_STRIKE_BPS:-10200}"
-options_outperformance_strike_bps="${SORASWAP_OPTIONS_OUTPERFORMANCE_STRIKE_BPS:-10000}"
-options_collateral_multiplier_bps="${SORASWAP_OPTIONS_COLLATERAL_MULTIPLIER_BPS:-10000}"
-options_shout_base_premium_bps="${SORASWAP_OPTIONS_SHOUT_BASE_PREMIUM_BPS:-450}"
-options_outperformance_base_premium_bps="${SORASWAP_OPTIONS_OUTPERFORMANCE_BASE_PREMIUM_BPS:-600}"
-options_shout_expiry_slot="${SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT:-40}"
-options_outperformance_expiry_slot="${SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT:-40}"
-options_shout_max_notional="${SORASWAP_OPTIONS_SHOUT_MAX_NOTIONAL:-30000}"
-options_outperformance_max_notional="${SORASWAP_OPTIONS_OUTPERFORMANCE_MAX_NOTIONAL:-20000}"
-options_oracle_stale_slots="${SORASWAP_OPTIONS_ORACLE_STALE_SLOTS:-120}"
-options_factory_bump_activate_bps="${SORASWAP_OPTIONS_GUARD_BUMP_ACTIVATE_BPS:-8000}"
-options_factory_bump_deactivate_bps="${SORASWAP_OPTIONS_GUARD_BUMP_DEACTIVATE_BPS:-6000}"
-options_factory_pause_threshold_bps="${SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BPS:-9500}"
-options_factory_bump_percent_bps="${SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS:-1500}"
 cover_required_observations="${SORASWAP_COVER_REQUIRED_OBSERVATIONS:-3}"
 cover_oracle_stale_slots="${SORASWAP_COVER_ORACLE_STALE_SLOTS:-120}"
 # Product terms: no cover policy sells until the owner sets them. The defaults
@@ -316,8 +357,6 @@ kusd_id="$(asset_definition_id_for_alias "$config" kusd#soraswap.universal)"
 n3x_id="$(asset_definition_id_for_alias "$config" n3x#soraswap.universal)"
 vn3x_id="$(asset_definition_id_for_alias "$config" vn3x#soraswap.universal)"
 bridge_local_asset="${SORASWAP_BRIDGE_LOCAL_ASSET:-$usdt_id}"
-epoch_auction_start_slot="${SORASWAP_EPOCH_AUCTION_START_SLOT:-0}"
-epoch_auction_end_slot="${SORASWAP_EPOCH_AUCTION_END_SLOT:-0}"
 if [[ "$mode" == "local" ]]; then
   default_launchpad_sale_asset_id="$usdt_id"
 else
@@ -404,28 +443,16 @@ soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_MARKET_ORACLE_STALE
 soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_MARKET_BACKLOG_LIMIT" "$perps_backlog_limit" || exit 1
 soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_PERPS_MARKET_UTILISATION_CLAMP_BPS" "$perps_utilisation_clamp_bps" 10000 || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_PERPS_MARKET_LIQUIDATION_STRESS_LIMIT" "$perps_liquidation_stress_limit" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_TENOR_SLOTS" "$options_shout_tenor_slots" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_TENOR_SLOTS" "$options_outperformance_tenor_slots" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_STRIKE_BPS" "$options_shout_strike_bps" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_STRIKE_BPS" "$options_outperformance_strike_bps" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_COLLATERAL_MULTIPLIER_BPS" "$options_collateral_multiplier_bps" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_BASE_PREMIUM_BPS" "$options_shout_base_premium_bps" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_BASE_PREMIUM_BPS" "$options_outperformance_base_premium_bps" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT" "$options_shout_expiry_slot" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT" "$options_outperformance_expiry_slot" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_SHOUT_MAX_NOTIONAL" "$options_shout_max_notional" || exit 1
-soraswap_require_positive_integer_setting "SORASWAP_OPTIONS_OUTPERFORMANCE_MAX_NOTIONAL" "$options_outperformance_max_notional" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_ORACLE_STALE_SLOTS" "$options_oracle_stale_slots" || exit 1
-soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUMP_ACTIVATE_BPS" "$options_factory_bump_activate_bps" 10000 || exit 1
-soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_BUMP_DEACTIVATE_BPS" "$options_factory_bump_deactivate_bps" 10000 || exit 1
-soraswap_require_nonnegative_integer_at_most_setting "SORASWAP_OPTIONS_GUARD_PAUSE_THRESHOLD_BPS" "$options_factory_pause_threshold_bps" 10000 || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_OPTIONS_GUARD_BUMP_PERCENT_BPS" "$options_factory_bump_percent_bps" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_COVER_REQUIRED_OBSERVATIONS" "$cover_required_observations" || exit 1
 # A stale window of zero lets no breach continue; the manager sells no policy under it.
 soraswap_require_positive_integer_setting "SORASWAP_COVER_ORACLE_STALE_SLOTS" "$cover_oracle_stale_slots" || exit 1
 # These mirror configure_product_terms, which refuses other values with InvalidPolicyTerms.
 soraswap_require_positive_integer_at_most_setting "SORASWAP_COVER_MIN_PREMIUM_RATE_BPS" "$cover_min_premium_rate_bps" 10000 || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_COVER_MIN_TERM_SLOTS" "$cover_min_term_slots" || exit 1
+if (( cover_min_term_slots < 2 )); then
+  echo "SORASWAP_COVER_MIN_TERM_SLOTS must allow at least 2 slots to arm a policy and start a breach" >&2
+  exit 1
+fi
 soraswap_require_positive_integer_setting "SORASWAP_COVER_MAX_TERM_SLOTS" "$cover_max_term_slots" || exit 1
 if (( cover_max_term_slots < cover_min_term_slots )); then
   echo "SORASWAP_COVER_MAX_TERM_SLOTS must be at least SORASWAP_COVER_MIN_TERM_SLOTS; got '$cover_max_term_slots' < '$cover_min_term_slots'" >&2
@@ -440,8 +467,6 @@ soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_LISTING_FEE_AMOUNT
 soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_REMOTE_DOMAIN" "$bridge_remote_domain" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_ASSET_HOME_DOMAIN" "$bridge_asset_home_domain" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_BRIDGE_ASSET_DECIMALS" "$bridge_asset_decimals" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_EPOCH_AUCTION_START_SLOT" "$epoch_auction_start_slot" || exit 1
-soraswap_require_nonnegative_integer_setting "SORASWAP_EPOCH_AUCTION_END_SLOT" "$epoch_auction_end_slot" || exit 1
 soraswap_require_nonnegative_integer_setting "SORASWAP_LAUNCH_VAULT_STRATEGY_CODE" "$soraswap_launch_vault_strategy_code" || exit 1
 soraswap_require_binary_integer_setting "SORASWAP_LAUNCH_VAULT_ASYNC_REDEEM" "$soraswap_launch_vault_async_redeem" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_LAUNCH_OPERATOR_MIN_BOND" "$soraswap_launch_operator_min_bond" || exit 1
@@ -469,6 +494,10 @@ soraswap_require_positive_integer_at_most_setting "SORASWAP_TWAMM_MAX_WAIT_SLOTS
 soraswap_require_positive_integer_at_most_setting "SORASWAP_TWAMM_MAX_CONSECUTIVE_SKIPS" "$twamm_max_consecutive_skips" 1000000 || exit 1
 # The liquidity executor seeds one fixed pair: the sale factory refuses a sale
 # whose asset is not the executor's quote asset (SeedPairMismatch).
+if [[ "$launchpad_pool_quote_asset_id" != "$usdt_id" ]]; then
+  echo "The launchpad executor quote asset must match the shared DLMM pool USDT definition" >&2
+  exit 1
+fi
 if [[ "$launchpad_sale_asset_id" != "$launchpad_pool_quote_asset_id" ]]; then
   echo "SORASWAP_LAUNCHPAD_SALE_ASSET_ID and SORASWAP_LAUNCHPAD_POOL_QUOTE_ASSET_ID must name the same asset; got '$launchpad_sale_asset_id' and '$launchpad_pool_quote_asset_id'" >&2
   exit 1
@@ -580,11 +609,14 @@ fi
 
 provision_transfer_effect() {
   local contract="$1" source_account="$2" asset_definition="$3"
-  local grantee permission_json
+  local grantee permission_json grant_config="$config"
   grantee="$(contract_subject_account_for_literal "$config" "$contract")"
   [[ "$grantee" != "$source_account" ]] || return 0
   permission_json="$(contract_transfer_permission_json "$config" "$source_account" "$asset_definition")" || return 1
-  ensure_exact_account_permission_json "$config" "$grantee" "$permission_json" || return 1
+  if [[ "$source_account" == "$vault_account" ]]; then
+    grant_config="$treasury_grant_config"
+  fi
+  ensure_exact_account_permission_json "$grant_config" "$grantee" "$permission_json" || return 1
   record_subject_permission "$grantee" "$permission_json"
 }
 
@@ -818,6 +850,33 @@ ensure_init_or_skip() {
   fi
 }
 
+# The hub is the only issuer of n3x, so the operator deposits collateral for the
+# balance its vault, farm, auction and RWA flows spend.
+ensure_operator_n3x_balance() {
+  local asset balance mirror terms deposit
+  local -a scales=()
+  for asset in "$usdt_id" "$usdc_id" "$kusd_id" "$n3x_id"; do
+    scales+=("$(soraswap_asset_scale_for_definition "$config" "$asset")") || return 1
+  done
+  balance="$(asset_value_for_account_id "$config" "$n3x_id" "$SORASWAP_AUTHORITY")" || return 1
+  mirror="$(submit_contract_view "$config" "$n3x_hub_contract" mirror_state "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  terms="$(jq -ce --arg balance "$balance" --arg wanted "$n3x_operator_balance" --arg tolerance "$n3x_target_tolerance_bps" \
+    --args 'select(.ok) | {scales:$ARGS.positional, tolerance_bps:$tolerance, mirror:.result, balance:$balance, wanted:$wanted}' \
+    "${scales[@]}" <<<"$mirror")" || return 1
+  deposit="$(python3 "$SORASWAP_ROOT/scripts/smoke_n3x.py" fund <<<"$terms")" || return 1
+  if [[ "$deposit" == null ]]; then
+    echo "bootstrap skip: operator n3x balance already sufficient: $balance"
+    return 0
+  fi
+  echo "bootstrap apply: operator n3x deposit"
+  call_contract_and_wait "$config" "$n3x_hub_contract" deposit_and_mint "$deposit" >/dev/null || return 1
+  balance="$(asset_value_for_account_id "$config" "$n3x_id" "$SORASWAP_AUTHORITY")" || return 1
+  if ! numeric_gte "$balance" "$n3x_operator_balance"; then
+    echo "operator holds $balance n3x after the hub deposit; expected at least $n3x_operator_balance" >&2
+    return 1
+  fi
+}
+
 ensure_init_or_skip_with_live_predicate() {
   local label="$1"
   local contract_id="$2"
@@ -963,6 +1022,50 @@ ensure_step_from_prior_or_skip_with_live_predicate() {
     fi
     fail_bootstrap_diff "$label" "$expected_json" "$actual_json" "$accepted_prior_json"
   done
+}
+
+options_guard_matches() {
+  # The fifth item tracks whether the utilisation bump is currently active.
+  jq -en --argjson actual "$1" --argjson expected "$2" \
+    '$actual == ($expected + [0]) or $actual == ($expected + [1])' >/dev/null
+}
+
+ensure_options_series_guard() {
+  local label="$1" series_id="$2" fresh_series_json="$3"
+  local prior_json='[8000,6000,9500,1500,0]'
+  local view_payload_json call_payload_json expected_json actual_json series_json
+
+  view_payload_json="$(jq -cn --arg series_id "$series_id" '{series_id: $series_id}')" || return 1
+  call_payload_json="$(jq -cn \
+    --arg series_id "$series_id" \
+    --arg bump_activate_bps "$options_factory_bump_activate_bps" \
+    --arg bump_deactivate_bps "$options_factory_bump_deactivate_bps" \
+    --arg pause_threshold_bps "$options_factory_pause_threshold_bps" \
+    --arg bump_percent_bps "$options_factory_bump_percent_bps" \
+    '{$series_id, $bump_activate_bps, $bump_deactivate_bps, $pause_threshold_bps, $bump_percent_bps}')" || return 1
+  expected_json="$(jq -c '[.bump_activate_bps, .bump_deactivate_bps, .pause_threshold_bps, .bump_percent_bps] | map(tonumber)' <<<"$call_payload_json")" || return 1
+  actual_json="$(view_result_json "$options_factory_contract" series_guard "$view_payload_json")" || return 1
+  if options_guard_matches "$actual_json" "$expected_json"; then
+    echo "bootstrap skip: $label already matches expected state"
+    return 0
+  fi
+  if ! json_equals "$actual_json" "$prior_json"; then
+    fail_bootstrap_diff "$label" "$expected_json" "$actual_json" "$prior_json"
+    return 1
+  fi
+
+  # Defaults alone do not prove that the series has never traded or settled.
+  series_json="$(view_result_json "$options_factory_contract" series_state "$view_payload_json")" || return 1
+  if ! json_equals "$series_json" "$fresh_series_json"; then
+    fail_bootstrap_diff "$label series state" "$fresh_series_json" "$series_json"
+    return 1
+  fi
+  echo "bootstrap apply: $label"
+  call_contract_and_wait "$config" "$options_factory_contract" configure_utilisation_guard "$call_payload_json" >/dev/null || return 1
+  actual_json="$(view_result_json_with_retry "$options_factory_contract" series_guard "$view_payload_json")" || return 1
+  if ! options_guard_matches "$actual_json" "$expected_json"; then
+    fail_bootstrap_diff "$label" "$expected_json" "$actual_json" "$prior_json"
+  fi
 }
 
 apply_step_and_expect() {
@@ -1367,6 +1470,7 @@ apply_step_and_expect \
   "$n3x_target_tolerance_bps" \
   "set_target_tolerance_bps" \
   "$(jq -cn --arg tolerance_bps "$n3x_target_tolerance_bps" '{ tolerance_bps: $tolerance_bps }')"
+ensure_operator_n3x_balance
 
 ensure_view_predicate_or_apply \
   "epoch auction init" \
@@ -1390,32 +1494,12 @@ apply_step_and_expect \
   '[1, 1, 0]' \
   "exit_paused" \
   null
-if [[ -z "${SORASWAP_EPOCH_AUCTION_START_SLOT:-}" ]]; then
-  current_slot="$(soraswap_current_block_height "$config")"
-  soraswap_require_positive_integer_setting "committed height for epoch scheduling" "$current_slot"
-  epoch_auction_start_slot=$(( current_slot + 4 ))
-fi
-epoch_auction_end_slot="${SORASWAP_EPOCH_AUCTION_END_SLOT:-$(( epoch_auction_start_slot + epoch_auction_duration_slots ))}"
-if (( epoch_auction_end_slot <= epoch_auction_start_slot )); then
-  echo "epoch auction end slot must be greater than its start slot" >&2
-  exit 1
-fi
-epoch_auction_expected_json="$(jq -cn \
-  --argjson epoch_id "$epoch_auction_epoch_id" \
-  --argjson start_slot "$epoch_auction_start_slot" \
-  --argjson end_slot "$epoch_auction_end_slot" \
-  --argjson lower_tick "$epoch_auction_lower_tick" \
-  --argjson upper_tick "$epoch_auction_upper_tick" \
-  --argjson tick_step "$epoch_auction_tick_step" \
-  '[ $epoch_id, 1, $start_slot, $end_slot, $lower_tick, $upper_tick, $tick_step, 0, 0, 0, 0 ]')"
-ensure_view_predicate_or_apply \
-  "epoch auction current epoch" \
-  "$batch_epoch_auction_contract" \
-  "epoch_state" \
-  null \
-  "$epoch_auction_expected_json" \
-  "configure_epoch" \
-  "$(jq -cn \
+# Only explicit slots constrain an existing epoch. For a new epoch, sample
+# immediately before each attempt and verify the resulting interval exactly.
+ensure_epoch_auction_schedule() {
+  local label="epoch auction current epoch" actual live_id payload current_slot start_slot end_slot
+  local attempt=0
+  payload="$(jq -cn \
     --arg epoch_id "$epoch_auction_epoch_id" \
     --arg start_slot "$epoch_auction_start_slot" \
     --arg end_slot "$epoch_auction_end_slot" \
@@ -1423,25 +1507,56 @@ ensure_view_predicate_or_apply \
     --arg upper_tick "$epoch_auction_upper_tick" \
     --arg tick_step "$epoch_auction_tick_step" \
     --arg max_orders "$epoch_auction_max_orders" \
-    '{
-      epoch_id: $epoch_id,
-      start_slot: $start_slot,
-      end_slot: $end_slot,
-      lower_tick: $lower_tick,
-      upper_tick: $upper_tick,
-      tick_step: $tick_step,
-      max_orders: $max_orders
-    }')" \
-  '(
-      (($actual[0] // 0) > ($expected[0] // 0))
-      or (
-        (($actual[0] // 0) == ($expected[0] // 0))
-        and (($actual[1] // 0) >= 1)
-        and (($actual[4] // 0) == ($expected[4] // 0))
-        and (($actual[5] // 0) == ($expected[5] // 0))
-        and (($actual[6] // 0) == ($expected[6] // 0))
-      )
-    )'
+    '{epoch_id:$epoch_id, start_slot:$start_slot, end_slot:$end_slot, lower_tick:$lower_tick,
+      upper_tick:$upper_tick, tick_step:$tick_step, max_orders:$max_orders}')" || return 1
+  while true; do
+    actual="$(view_result_json_with_retry "$batch_epoch_auction_contract" epoch_state null)" || return 1
+    live_id="$(jq -er 'select(type == "array" and length == 11) | .[0]' <<<"$actual")" || return 1
+    if soraswap_block_height_gte "$live_id" "$epoch_auction_epoch_id"; then
+      if [[ "$live_id" == "$epoch_auction_epoch_id" ]] && ! jq -e --argjson requested "$payload" '
+          (.[1] == 1 or .[1] == 2)
+          and ($requested.start_slot == "" or (.[2] | tostring) == $requested.start_slot)
+          and ($requested.end_slot == "" or (.[3] | tostring) == $requested.end_slot)
+          and (.[4:7] | map(tostring)) == [$requested.lower_tick, $requested.upper_tick, $requested.tick_step]
+        ' <<<"$actual" >/dev/null; then
+        fail_bootstrap_diff "$label" "$payload" "$actual"
+        return 1
+      fi
+      if (( attempt == 0 )); then echo "bootstrap skip: $label already configured"; fi
+      return 0
+    fi
+    if (( attempt >= bootstrap_apply_retry_attempts )); then
+      fail_bootstrap_diff "$label" "$payload" "$actual"
+      return 1
+    fi
+    if (( attempt > 0 )); then sleep "$bootstrap_apply_retry_sleep_secs"; fi
+    current_slot="$(soraswap_current_block_height "$config")" || return 1
+    soraswap_require_positive_integer_setting "committed height for epoch scheduling" "$current_slot" || return 1
+    start_slot="$epoch_auction_start_slot"
+    end_slot="$epoch_auction_end_slot"
+    if [[ -z "$start_slot" ]]; then
+      start_slot="$(soraswap_offset_block_height "$current_slot" 4)" || return 1
+    elif soraswap_block_height_gte "$current_slot" "$start_slot"; then
+      # The first possible execution block is after the committed tip.
+      echo "epoch auction start slot must follow committed height $current_slot" >&2
+      return 1
+    fi
+    if [[ -z "$end_slot" ]]; then
+      end_slot="$(soraswap_offset_block_height "$start_slot" "$epoch_auction_duration_slots")" || return 1
+    elif soraswap_block_height_gte "$start_slot" "$end_slot"; then
+      echo "epoch auction end slot must be greater than its start slot" >&2
+      return 1
+    fi
+    payload="$(jq -c --arg start "$start_slot" --arg end "$end_slot" \
+      '.start_slot = $start | .end_slot = $end' <<<"$payload")" || return 1
+    attempt=$(( attempt + 1 ))
+    echo "bootstrap apply: $label"
+    # An ambiguous submit can already have committed. Read back before retrying.
+    call_contract_and_wait "$config" "$batch_epoch_auction_contract" configure_epoch "$payload" >/dev/null \
+      || echo "bootstrap note: $label submit failed, checking live state" >&2
+  done
+}
+ensure_epoch_auction_schedule
 
 ensure_view_predicate_or_apply \
   "conditional escrow init" \
@@ -2269,15 +2384,16 @@ fi
 if [[ -z "${SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT:-}" ]]; then
   current_slot="$(soraswap_current_block_height "$config")"
   soraswap_require_positive_integer_setting "committed height for option expiry" "$current_slot"
-  options_shout_expiry_slot=$(( current_slot + options_shout_tenor_slots ))
+  options_shout_expiry_slot="$(soraswap_offset_block_height "$current_slot" "$options_shout_tenor_slots")"
 fi
+options_shout_fresh_series_json="$(jq -cn --argjson max_notional "$options_shout_max_notional" --argjson premium_bps "$options_shout_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 1, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')"
 ensure_step_from_prior_or_skip_with_live_predicate \
   "options factory shout series sync" \
   "$options_factory_contract" \
   "series_state" \
   '{"series_id":"1"}' \
   '[0,0,0,0,0,0,0,0,0,0]' \
-  "$(jq -cn --argjson max_notional "$options_shout_max_notional" --argjson premium_bps "$options_shout_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 1, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')" \
+  "$options_shout_fresh_series_json" \
   "sync_series" \
   "$(jq -cn --arg series_id 1 --arg option_kind 1 --arg max_notional "$options_shout_max_notional" --arg premium_bps "$options_shout_base_premium_bps" --arg strike_bps "$options_shout_strike_bps" --arg collateral_multiplier_bps "$options_collateral_multiplier_bps" --arg expiry_slot "$options_shout_expiry_slot" '{ series_id: $series_id, option_kind: $option_kind, max_notional: $max_notional, premium_bps: $premium_bps, strike_bps: $strike_bps, collateral_multiplier_bps: $collateral_multiplier_bps, expiry_slot: $expiry_slot }')" \
   '$actual[0] == $expected[0]
@@ -2290,40 +2406,20 @@ ensure_step_from_prior_or_skip_with_live_predicate \
    and ($actual[7] >= 0 and $actual[7] <= 10000)
    and ($actual[8] >= 0 and $actual[8] <= 10000)
    and (($actual[9] // 0) >= ($expected[9] // 0))'
-options_factory_guard_live_predicate='
-  $actual[0] == $expected[0]
-  and $actual[1] == $expected[1]
-  and $actual[2] == $expected[2]
-  and $actual[3] == $expected[3]
-  and $actual[4] == $expected[4]
-  and (($actual[5] // 0) >= ($expected[5] // 0))
-  and (($actual[6] // 0) >= ($expected[6] // 0))
-  and (($actual[7] // 0) == ($expected[7] // 0))
-  and (($actual[8] // 0) == ($expected[8] // 0))
-  and (($actual[9] // 0) >= ($expected[9] // 0))
-'
-ensure_step_from_prior_or_skip_with_live_predicate \
-  "options factory shout guard" \
-  "$options_factory_contract" \
-  "series_state" \
-  '{"series_id":"1"}' \
-  "$(jq -cn --argjson max_notional "$options_shout_max_notional" --argjson premium_bps "$options_shout_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 1, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')" \
-  "$(jq -cn --argjson max_notional "$options_shout_max_notional" --argjson premium_bps "$options_shout_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" --argjson pause_threshold_bps "$options_factory_pause_threshold_bps" --argjson bump_percent_bps "$options_factory_bump_percent_bps" '[ 1, 1, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, $pause_threshold_bps, $bump_percent_bps, 0 ]')" \
-  "configure_utilisation_guard" \
-  "$(jq -cn --arg series_id 1 --arg bump_activate_bps "$options_factory_bump_activate_bps" --arg bump_deactivate_bps "$options_factory_bump_deactivate_bps" --arg pause_threshold_bps "$options_factory_pause_threshold_bps" --arg bump_percent_bps "$options_factory_bump_percent_bps" '{ series_id: $series_id, bump_activate_bps: $bump_activate_bps, bump_deactivate_bps: $bump_deactivate_bps, pause_threshold_bps: $pause_threshold_bps, bump_percent_bps: $bump_percent_bps }')" \
-  "$options_factory_guard_live_predicate"
+ensure_options_series_guard "options factory shout guard" 1 "$options_shout_fresh_series_json"
 if [[ -z "${SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT:-}" ]]; then
   current_slot="$(soraswap_current_block_height "$config")"
   soraswap_require_positive_integer_setting "committed height for option expiry" "$current_slot"
-  options_outperformance_expiry_slot=$(( current_slot + options_outperformance_tenor_slots ))
+  options_outperformance_expiry_slot="$(soraswap_offset_block_height "$current_slot" "$options_outperformance_tenor_slots")"
 fi
+options_outperformance_fresh_series_json="$(jq -cn --argjson max_notional "$options_outperformance_max_notional" --argjson premium_bps "$options_outperformance_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 2, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')"
 ensure_step_from_prior_or_skip_with_live_predicate \
   "options factory outperformance series sync" \
   "$options_factory_contract" \
   "series_state" \
   '{"series_id":"2"}' \
   '[0,0,0,0,0,0,0,0,0,0]' \
-  "$(jq -cn --argjson max_notional "$options_outperformance_max_notional" --argjson premium_bps "$options_outperformance_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 2, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')" \
+  "$options_outperformance_fresh_series_json" \
   "sync_series" \
   "$(jq -cn --arg series_id 2 --arg option_kind 2 --arg max_notional "$options_outperformance_max_notional" --arg premium_bps "$options_outperformance_base_premium_bps" --arg strike_bps "$options_outperformance_strike_bps" --arg collateral_multiplier_bps "$options_collateral_multiplier_bps" --arg expiry_slot "$options_outperformance_expiry_slot" '{ series_id: $series_id, option_kind: $option_kind, max_notional: $max_notional, premium_bps: $premium_bps, strike_bps: $strike_bps, collateral_multiplier_bps: $collateral_multiplier_bps, expiry_slot: $expiry_slot }')" \
   '$actual[0] == $expected[0]
@@ -2336,16 +2432,7 @@ ensure_step_from_prior_or_skip_with_live_predicate \
    and ($actual[7] >= 0 and $actual[7] <= 10000)
    and ($actual[8] >= 0 and $actual[8] <= 10000)
    and (($actual[9] // 0) >= ($expected[9] // 0))'
-ensure_step_from_prior_or_skip_with_live_predicate \
-  "options factory outperformance guard" \
-  "$options_factory_contract" \
-  "series_state" \
-  '{"series_id":"2"}' \
-  "$(jq -cn --argjson max_notional "$options_outperformance_max_notional" --argjson premium_bps "$options_outperformance_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" '[ 1, 2, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, 9500, 1500, 0 ]')" \
-  "$(jq -cn --argjson max_notional "$options_outperformance_max_notional" --argjson premium_bps "$options_outperformance_base_premium_bps" --argjson collateral_multiplier_bps "$options_collateral_multiplier_bps" --argjson pause_threshold_bps "$options_factory_pause_threshold_bps" --argjson bump_percent_bps "$options_factory_bump_percent_bps" '[ 1, 2, $max_notional, $premium_bps, $collateral_multiplier_bps, 0, 0, $pause_threshold_bps, $bump_percent_bps, 0 ]')" \
-  "configure_utilisation_guard" \
-  "$(jq -cn --arg series_id 2 --arg bump_activate_bps "$options_factory_bump_activate_bps" --arg bump_deactivate_bps "$options_factory_bump_deactivate_bps" --arg pause_threshold_bps "$options_factory_pause_threshold_bps" --arg bump_percent_bps "$options_factory_bump_percent_bps" '{ series_id: $series_id, bump_activate_bps: $bump_activate_bps, bump_deactivate_bps: $bump_deactivate_bps, pause_threshold_bps: $pause_threshold_bps, bump_percent_bps: $bump_percent_bps }')" \
-  "$options_factory_guard_live_predicate"
+ensure_options_series_guard "options factory outperformance guard" 2 "$options_outperformance_fresh_series_json"
 
 product_trigger_lifecycle_expected_json="$(jq -cn \
   --argjson enabled "$trigger_lifecycle_enabled" \

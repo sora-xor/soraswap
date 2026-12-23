@@ -30,3 +30,5 @@ Notes:
 - `JobOwner` is bound to `authority()` at enqueue time.
 - `JobExecutor` is optional; when absent, the job owner is also the permitted runner.
 - `JobCronIntervalSlots` drives recurring reschedule behavior through `complete_run()`.
+- On resume, `JobNextSlot` is the later of its stored value and the current block height. Pausing and resuming leave the run and retry counts unchanged.
+- `RetryCount` counts the retries of the current run. `complete_run()` resets it to `0` for a recurring job and leaves it unchanged for a job that ends.

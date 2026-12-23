@@ -5,7 +5,7 @@ Manifest: `./iroha.contracts.toml`
 ## n3x.n3x_hub
 
 - Manifest: `./artifacts/compiled/n3x/n3x_hub.manifest.json`
-- Public entries: `13`
+- Public entries: `14`
 - State keys: `22`
 
 ### main
@@ -57,6 +57,18 @@ Manifest: `./iroha.contracts.toml`
 
 - Kind: `view`
 - Return: `quantity`
+- Sample payload:
+
+```json
+{
+  "n3x_amount": "0"
+}
+```
+
+### quote_redemption_assets
+
+- Kind: `view`
+- Return: `(quantity, quantity, quantity)`
 - Sample payload:
 
 ```json
@@ -765,7 +777,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/batch_amm/epoch_auction.manifest.json`
 - Public entries: `13`
-- State keys: `43`
+- State keys: `50`
 
 ### hajimari
 
@@ -1723,8 +1735,8 @@ Manifest: `./iroha.contracts.toml`
 ## farms.farm
 
 - Manifest: `./artifacts/compiled/farms/farm.manifest.json`
-- Public entries: `10`
-- State keys: `16`
+- Public entries: `11`
+- State keys: `18`
 
 ### hajimari
 
@@ -1831,6 +1843,18 @@ Manifest: `./iroha.contracts.toml`
 {}
 ```
 
+### position_reward_debt
+
+- Kind: `view`
+- Return: `(int, decimal)`
+- Sample payload:
+
+```json
+{
+  "position": "sample"
+}
+```
+
 ### mirror_position
 
 - Kind: `view`
@@ -1847,7 +1871,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/perps/perps_engine.manifest.json`
 - Public entries: `39`
-- State keys: `82`
+- State keys: `83`
 
 ### main
 
@@ -2351,8 +2375,8 @@ Manifest: `./iroha.contracts.toml`
 ## options.factory
 
 - Manifest: `./artifacts/compiled/options/factory.manifest.json`
-- Public entries: `36`
-- State keys: `66`
+- Public entries: `37`
+- State keys: `67`
 
 ### hajimari
 
@@ -2706,6 +2730,18 @@ Manifest: `./iroha.contracts.toml`
 
 - Kind: `view`
 - Return: `(int, int, quantity, int, int, quantity, int, int, int, int)`
+- Sample payload:
+
+```json
+{
+  "series_id": "0"
+}
+```
+
+### series_guard
+
+- Kind: `view`
+- Return: `(int, int, int, int, int)`
 - Sample payload:
 
 ```json
@@ -4130,7 +4166,7 @@ Manifest: `./iroha.contracts.toml`
 
 - Manifest: `./artifacts/compiled/rwa/market.manifest.json`
 - Public entries: `12`
-- State keys: `15`
+- State keys: `16`
 
 ### main
 
@@ -4205,6 +4241,7 @@ Manifest: `./iroha.contracts.toml`
 ```json
 {
   "market_id": "sample",
+  "min_payout": "0",
   "redemption_id": "sample",
   "shares": "0"
 }

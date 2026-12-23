@@ -176,6 +176,61 @@ if rg -F -q -e "$login" -e "$password" -e "$basic_token" -e 'Authorization: Basi
   fail "file-backed response suppression retained credential material"
 fi
 
+# Interrupt each staged read, including the first of two output files.
+# A clean partial capture must never permit a response to escape.
+scan_dir="$work_dir/scan"
+mkdir -p "$scan_dir/tmp"
+cat >"$scan_dir/interrupt.py" <<'EOF'
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, os.environ["FIXTURE_SCRIPTS"])
+import secure_client_config as client
+
+original = client.read_curl_file
+counter = Path(os.environ["SCAN_COUNT"])
+
+
+def interrupt(path, family, remaining):
+    seen = int(counter.read_text()) + 1
+    counter.write_text(str(seen))
+    if seen == int(os.environ["FAIL_AT"]):
+        def partial(fd, *, maximum):
+            os.read(fd, 1)
+            raise OSError("fixture read failure")
+        client._read_complete = partial
+    return original(path, family, remaining)
+
+
+client.read_curl_file = interrupt
+raise SystemExit(client.main())
+EOF
+for fail_at in 1 2 3 4 5; do
+  print -r -- 0 >"$scan_dir/count"
+  print -r -- original-a >"$scan_dir/a"
+  print -r -- original-b >"$scan_dir/b"
+  (
+    export SORASWAP_SECURE_CLIENT_CONFIG_TOOL="$scan_dir/interrupt.py" FIXTURE_SCRIPTS="$repo_root/scripts"
+    export TMPDIR="$scan_dir/tmp" SCAN_COUNT="$scan_dir/count" FAIL_AT="$fail_at"
+    export SORASWAP_CURL_BIN="$fake_curl"
+    export EXPECTED_LOGIN="$login" EXPECTED_PASSWORD="$password" EXPECTED_BASIC_TOKEN="$basic_token"
+    unsetopt pipefail
+    scan_status=0
+    soraswap_curl_for_config "$config" -sS -o "$scan_dir/a" -o "$scan_dir/b" -w '%{http_code}' \
+      https://torii.invalid/status || scan_status=$?
+    [[ "$scan_status" == 1 && ! -o pipefail ]]
+  ) >"$echo_stdout" 2>"$echo_stderr" || fail "scan read $fail_at did not fail closed or leaked options"
+  [[ "$(<"$scan_dir/count")" == "$fail_at" ]] || fail "scan did not stop at read $fail_at"
+  [[ ! -s "$echo_stdout" && "$(<"$echo_stderr")" == "authenticated Torii response credential echo was suppressed" ]] \
+    || fail "incomplete scan $fail_at published curl output"
+  [[ "$(<"$scan_dir/a")" == original-a && "$(<"$scan_dir/b")" == original-b ]] \
+    || fail "incomplete scan $fail_at replaced a response file"
+  leftovers=("$scan_dir/tmp"/soraswap-curl-*(N))
+  (( ${#leftovers[@]} == 0 )) || fail "incomplete scan $fail_at left protected files behind"
+  (( adversarial_rejection_count += 1 ))
+done
+
 (
   export SORASWAP_CURL_BIN="$fake_curl"
   export EXPECTED_LOGIN="$login" EXPECTED_PASSWORD="$password" EXPECTED_BASIC_TOKEN="$basic_token"
@@ -555,12 +610,12 @@ if rg -n -- 'json_file_or_null|extract_last_json_object|status: 200,[[:space:]]*
   "$repo_root/scripts/publish_trader_api_bundle.sh" >/dev/null; then
   fail "publisher retains a legacy CLI response-shape fallback"
 fi
-rg -Fq -- 'api_token_args=(--api-token "$api_token_value")' "$repo_root/scripts/publish_trader_api_bundle.sh" \
-  || fail "publisher does not use the current SoraCloud inline API-token option"
+rg -Fq -- 'api_token_args=(--api-token-file "$api_token_file")' "$repo_root/scripts/publish_trader_api_bundle.sh" \
+  || fail "publisher does not pass the SoraCloud API token by private file"
 rg -Fq -- 'soraswap_assert_client_output_clean "$config" "$api_token_file"' "$repo_root/scripts/publish_trader_api_bundle.sh" \
-  || fail "publisher does not suppress inline API-token echoes"
-if rg -Fq -- '--api-token-file' "$repo_root/scripts/publish_trader_api_bundle.sh"; then
-  fail "publisher retains the unsupported SoraCloud API-token-file option"
+  || fail "publisher does not suppress staged API-token echoes"
+if rg -q -- '--api-token[[:space:]]' "$repo_root/scripts/publish_trader_api_bundle.sh"; then
+  fail "publisher passes a SoraCloud token on the command line"
 fi
 rg -Fq -- 'soracloud service config-set' "$repo_root/scripts/publish_trader_api_bundle.sh" \
   || fail "publisher does not use the top-level SoraCloud service config-set command"

@@ -1113,44 +1113,7 @@ require_public_smoke_mutation_evidence() {
     exit 1
   fi
 
-  if ! jq -e '
-    def has_tx($key):
-      (.tx_hashes[$key] // "") as $tx
-      | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-    def positive_number:
-      type == "number" and . > 0;
-    def collateral_pool_state:
-      (.view_results.perps_collateral_pool // null) as $value
-      | (($value | type) == "array")
-        and (($value | length) >= 4)
-        and (($value[0] | type) == "string" and length > 0)
-        and all($value[1:][]; type == "number");
-    def has_liquidated_pass:
-      any([
-        .view_results.perps_liquidation_state,
-        .view_results.perps_liquidation_queue_state,
-        .view_results.perps_liquidation_recovery_state,
-        .view_results.perps_liquidation_requeue_state,
-        .view_results.perps_liquidation_execute_state
-      ][]; ((.[3] // null) | positive_number) and ((.[6] // null) | positive_number))
-      or (
-        ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-        and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-        and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)
-      );
-
-    has_tx("perps_liquidation_queue_pass")
-    and has_tx("perps_liquidation_recovery_pass")
-    and has_tx("perps_liquidation_requeue_pass")
-    and has_tx("perps_liquidation_execute_pass")
-    and has_tx("perps_pause_trigger_lifecycle")
-    and has_tx("perps_restore_trigger_lifecycle")
-    and collateral_pool_state
-    and has_liquidated_pass
-    and ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-    and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-    and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)
-  ' <<<"$smoke_json" >/dev/null; then
+  if ! perps_smoke_evidence_valid public <<<"$smoke_json"; then
     echo "release checklist failed: smoke.latest.json is missing automatic perps liquidation evidence" >&2
     exit 1
   fi
@@ -1164,73 +1127,7 @@ require_public_smoke_mutation_evidence() {
     exit 1
   fi
 
-  if ! jq -e --argjson rwa_release_enabled "$rwa_release_enabled_json" '
-    def has_tx($key):
-      (.tx_hashes[$key] // "") as $tx
-      | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-    def has_no_tx($key):
-      (has_tx($key) | not);
-    def positive_number:
-      type == "number" and . > 0;
-    def rwa_completed:
-      has_tx("rwa_issue_lot")
-      and has_tx("rwa_report_nav")
-      and has_tx("rwa_request_redemption")
-      and has_tx("rwa_settle_redemption")
-      and ((.rejection_evidence.duplicate_rwa_issue // "") | length > 0)
-      and (.view_results.rwa_market_state == [1,105,800,1]);
-    def rwa_not_launched:
-      has_no_tx("rwa_issue_lot")
-      and has_no_tx("rwa_report_nav")
-      and has_no_tx("rwa_request_redemption")
-      and has_no_tx("rwa_settle_redemption")
-      and ((.rejection_evidence.duplicate_rwa_issue // "") | length == 0)
-      and (.view_results.rwa_market_state == [0,0,0,0]);
-
-    has_tx("intent_open")
-    and has_tx("intent_fill")
-    and ((.rejection_evidence.vault_share_asset_already_bound // "") | length > 0)
-    and ((.rejection_evidence.vault_share_asset_is_underlying // "") | length > 0)
-    and has_tx("vault_deposit")
-    and has_tx("vault_request_redeem")
-    and has_tx("vault_claim_redeem")
-    and has_tx("operator_register")
-    and has_tx("operator_bond")
-    and has_tx("operator_heartbeat")
-    and has_tx("operator_accrue_fees")
-    and has_tx("operator_claim_fees")
-    and has_tx("margin_register_market")
-    and has_tx("margin_deposit_collateral")
-    and has_tx("margin_lock_exposure")
-    and has_tx("margin_liquidate_account")
-    and has_tx("dlmm_configure_hook")
-    and has_tx("dlmm_place_limit_order")
-    and has_tx("dlmm_schedule_twamm")
-    and has_tx("dlmm_record_hook_execution")
-    and ((.rejection_evidence.intent_replay // "") | length > 0)
-    and ((.rejection_evidence.unregistered_operator // "") | length > 0)
-    and ((.rejection_evidence.unhealthy_margin_withdraw // "") | length > 0)
-    and ((.rejection_evidence.disabled_dlmm_hook // "") | length > 0)
-    and (.view_results.intent_state[0:5] == [1,2,10,9,30])
-    and ((.view_results.intent_state[5] // null) | positive_number)
-    and (.view_results.intent_state[6:] == [1,1,10,0.03])
-    and (.view_results.vault_state_before as $before | .view_results.vault_state as $after
-      | ($before | type == "array" and length == 5 and .[0] == 1)
-      and ($after | type == "array" and length == 5)
-      and $after[0:3] == $before[0:3]
-      and $after[3] == $before[3] + 15
-      and $after[4] == $before[4] + 15)
-    and (.view_results.operator_state == [1,100,125,8000,11,0,0])
-    and (.view_results.margin_account_health == [1,0,0,10000,1])
-    and (if $rwa_release_enabled then rwa_completed else rwa_not_launched end)
-    and (.view_results.dlmm_hook_quote == [20,18,20,19,1])
-    and (.expectations.twamm_start_slot as $start
-      | ($start | type == "number" and . > 0 and . == floor)
-      and (.view_results.twamm_order_state | type == "array" and length == 9 and .[7] == 4
-        and ((. == [1,20,20,0,0,0,$start,4,1])
-          or (.[0:4] == [1,20,0,20] and (.[4] | type == "number" and . >= 18)
-            and .[5] == 0 and (.[6] | type == "number" and . == floor and . >= $start + 4) and .[8] == 3))))
-  ' <<<"$smoke_json" >/dev/null; then
+  if ! release_smoke_primitive_evidence_valid "$rwa_release_enabled_json" <<<"$smoke_json"; then
     echo "release checklist failed: smoke.latest.json is missing 2026 primitive mutation/rejection evidence" >&2
     exit 1
   fi
@@ -2505,105 +2402,13 @@ require_current_snapshots "trader.latest.json" "$trader_json"
 require_snapshot_check_completed "trader_readonly.latest.json" "$trader_readonly_json"
 require_snapshot_check_completed "trader.latest.json" "$trader_json"
 
-if ! jq -e '
-  def required_route_keys:
-    [
-      "view_batch",
-      "swaps_fills",
-      "swaps_candles",
-      "trader_activity",
-      "trader_account"
-    ];
-
-  def required_route_specs:
-    {
-      view_batch: {method: "POST", path: "/v1/contracts/view/batch"},
-      swaps_fills: {method: "GET", path: "/v1/contracts/rollups/swaps/fills", required_query_params: ["authority", "limit"]},
-      swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles", required_query_params: ["authority", "limit", "bucket_secs"]},
-      trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity", required_query_params: ["authority", "limit"]},
-      trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account", required_query_params: ["authority"]}
-    };
-
-  def path_matches($actual; $expected):
-    ($actual == $expected) or ($actual | startswith($expected + "?"));
-
-  def has_query_param($actual; $param):
-    $actual | test("[?&]" + $param + "=[^&#]+");
-
-  def route_matches($actual; $spec):
-    path_matches($actual; $spec.path)
-    and all(($spec.required_query_params // [])[]; has_query_param($actual; .));
-
-  def all_required_routes_ok($routes):
-    ($routes | type) == "object"
-    and ($routes | keys_unsorted) as $keys
-    | (($keys - required_route_keys) | length) == 0
-      and ((required_route_keys - $keys) | length) == 0
-      and all(required_route_keys[];
-        . as $key
-        | (required_route_specs[$key]) as $spec
-        | (($routes[$key] // {}).ok // false) == true
-          and (($routes[$key] // {}).http_code // 0) == 200
-          and (($routes[$key] // {}).method // "") == $spec.method
-          and route_matches((($routes[$key] // {}).path // ""); $spec)
-      );
-
-  ((.route_probes.required_missing // []) | length) == 0
-  and all_required_routes_ok(.route_probes.required_before // {})
-' <<<"$trader_readonly_json" >/dev/null; then
-  echo "release checklist failed: trader_readonly.latest.json does not prove all required trader routes returned HTTP 200 with required query parameters" >&2
+if ! release_trader_routes_ok readonly <<<"$trader_readonly_json"; then
+  echo "release checklist failed: trader_readonly.latest.json does not prove all required trader routes returned HTTP 200 with required query parameters and no transport errors" >&2
   exit 1
 fi
 
-if ! jq -e '
-  def required_route_keys:
-    [
-      "view_batch",
-      "swaps_fills",
-      "swaps_candles",
-      "trader_activity",
-      "trader_account"
-    ];
-
-  def required_route_specs:
-    {
-      view_batch: {method: "POST", path: "/v1/contracts/view/batch"},
-      swaps_fills: {method: "GET", path: "/v1/contracts/rollups/swaps/fills", required_query_params: ["authority", "limit"]},
-      swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles", required_query_params: ["authority", "limit", "bucket_secs"]},
-      trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity", required_query_params: ["authority", "limit"]},
-      trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account", required_query_params: ["authority"]}
-    };
-
-  def path_matches($actual; $expected):
-    ($actual == $expected) or ($actual | startswith($expected + "?"));
-
-  def has_query_param($actual; $param):
-    $actual | test("[?&]" + $param + "=[^&#]+");
-
-  def route_matches($actual; $spec):
-    path_matches($actual; $spec.path)
-    and all(($spec.required_query_params // [])[]; has_query_param($actual; .));
-
-  def all_required_routes_ok($routes):
-    ($routes | type) == "object"
-    and ($routes | keys_unsorted) as $keys
-    | (($keys - required_route_keys) | length) == 0
-      and ((required_route_keys - $keys) | length) == 0
-      and all(required_route_keys[];
-        . as $key
-        | (required_route_specs[$key]) as $spec
-        | (($routes[$key] // {}).ok // false) == true
-          and (($routes[$key] // {}).http_code // 0) == 200
-          and (($routes[$key] // {}).method // "") == $spec.method
-          and route_matches((($routes[$key] // {}).path // ""); $spec)
-      );
-
-  ((.route_probes.required_missing // []) | length) == 0
-  and ((.route_probes.required_after_missing // []) | length) == 0
-  and all_required_routes_ok(.route_probes.required_before // {})
-  and all_required_routes_ok(.route_probes.required_after // {})
-' <<<"$trader_json" >/dev/null; then
-  echo "release checklist failed: trader.latest.json does not prove all required trader routes returned HTTP 200 with required query parameters before and after mutation" >&2
+if ! release_trader_routes_ok mutating <<<"$trader_json"; then
+  echo "release checklist failed: trader.latest.json does not prove all required trader routes returned HTTP 200 with required query parameters before and after mutation without transport errors" >&2
   exit 1
 fi
 
@@ -2899,97 +2704,13 @@ if ! jq -e --argjson expected_keys "$expected_local_contract_keys_json" '
   echo "release checklist failed: deployments/local/contracts.latest.json must record every local contract exactly once from the full isolated deploy; rerun make test-local-isolated" >&2
   exit 1
 fi
-if ! first_release_smoke_evidence_valid < "$ROOT/deployments/local/smoke.latest.json" || ! jq -e '
-  def has_tx($key):
-    (.tx_hashes[$key] // "") as $tx
-    | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-  def has_iroha_tx($key):
-    (.tx_hashes[$key] // "") as $tx
-    | (($tx | type) == "string" and (($tx | test("^[0-9a-fA-F]{64}$")) or ($tx | test("^hash:[0-9a-fA-F]{64}#[0-9a-fA-F]+$"))));
-  def positive_number:
-    type == "number" and . > 0;
-  def collateral_pool_state:
-    (.view_results.perps_collateral_pool // null) as $value
-    | (($value | type) == "array")
-      and (($value | length) >= 4)
-      and (($value[0] | type) == "string" and length > 0)
-      and all($value[1:][]; type == "number");
-  def has_liquidated_pass:
-    any([
-      .view_results.perps_liquidation_state,
-      .view_results.perps_liquidation_queue_state,
-      .view_results.perps_liquidation_recovery_state,
-      .view_results.perps_liquidation_requeue_state,
-      .view_results.perps_liquidation_execute_state
-    ][]; ((.[3] // null) | positive_number) and ((.[6] // null) | positive_number))
-    or (
-      ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-      and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-      and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)
-    );
-
+if ! first_release_smoke_evidence_valid < "$ROOT/deployments/local/smoke.latest.json" ||
+  ! perps_smoke_evidence_valid local < "$ROOT/deployments/local/smoke.latest.json" ||
+  ! jq -e '
   ((.generated_at // "") | type == "string" and length > 0)
   and .environment == "local"
   and .status == "completed"
   and .smoke_scope == "full"
-  and has_tx("perps_liquidation_queue_pass")
-  and has_tx("perps_liquidation_recovery_pass")
-  and has_tx("perps_liquidation_requeue_pass")
-  and has_tx("perps_liquidation_execute_pass")
-  and collateral_pool_state
-  and has_tx("intent_open")
-  and has_tx("intent_fill")
-  and ((.rejection_evidence.vault_share_asset_already_bound // "") | length > 0)
-  and ((.rejection_evidence.vault_share_asset_is_underlying // "") | length > 0)
-  and has_tx("vault_deposit")
-  and has_tx("vault_request_redeem")
-  and has_tx("vault_claim_redeem")
-  and has_tx("operator_register")
-  and has_tx("operator_bond")
-  and has_tx("operator_heartbeat")
-  and has_tx("operator_accrue_fees")
-  and has_tx("operator_claim_fees")
-  and has_tx("margin_register_market")
-  and has_tx("margin_deposit_collateral")
-  and has_tx("margin_lock_exposure")
-  and has_tx("margin_liquidate_account")
-  and has_tx("rwa_issue_lot")
-  and has_tx("rwa_report_nav")
-  and has_tx("rwa_request_redemption")
-  and has_tx("rwa_settle_redemption")
-  and has_tx("dlmm_configure_hook")
-  and has_tx("dlmm_place_limit_order")
-  and has_tx("dlmm_schedule_twamm")
-  and has_tx("dlmm_record_hook_execution")
-  and has_iroha_tx("conditional_escrow_execute_trigger")
-  and ((.rejection_evidence.intent_replay // "") | length > 0)
-  and ((.rejection_evidence.unregistered_operator // "") | length > 0)
-  and ((.rejection_evidence.unhealthy_margin_withdraw // "") | length > 0)
-  and ((.rejection_evidence.duplicate_rwa_issue // "") | length > 0)
-  and ((.rejection_evidence.disabled_dlmm_hook // "") | length > 0)
-  and has_liquidated_pass
-  and ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-  and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-  and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)
-  and (.view_results.intent_state[0:5] == [1,2,10,9,30])
-  and ((.view_results.intent_state[5] // null) | positive_number)
-  and (.view_results.intent_state[6:] == [1,1,10,0.03])
-  and (.view_results.vault_state_before as $before | .view_results.vault_state as $after
-    | ($before | type == "array" and length == 5 and .[0] == 1)
-    and ($after | type == "array" and length == 5)
-    and $after[0:3] == $before[0:3]
-    and $after[3] == $before[3] + 15
-    and $after[4] == $before[4] + 15)
-  and (.view_results.operator_state == [1,100,125,8000,11,0,0])
-  and (.view_results.margin_account_health == [1,0,0,10000,1])
-  and (.view_results.rwa_market_state == [1,105,800,1])
-  and (.view_results.dlmm_hook_quote == [20,18,20,19,1])
-  and (.expectations.twamm_start_slot as $start
-    | ($start | type == "number" and . > 0 and . == floor)
-    and (.view_results.twamm_order_state | type == "array" and length == 9 and .[7] == 4
-      and ((. == [1,20,20,0,0,0,$start,4,1])
-        or (.[0:4] == [1,20,0,20] and (.[4] | type == "number" and . >= 18)
-          and .[5] == 0 and (.[6] | type == "number" and . == floor and . >= $start + 4) and .[8] == 3))))
   and ((.trigger_evidence.missing_expected_trigger_ids // []) | type == "array" and length == 0)
   and (([
     "soraswap_epoch_auction_close",
@@ -3010,7 +2731,8 @@ if ! first_release_smoke_evidence_valid < "$ROOT/deployments/local/smoke.latest.
   and ((.trigger_evidence.epoch_auction_native_close.ok // false) == true)
   and (.trigger_evidence.epoch_auction_native_close.active_trigger_ids_after_close | type == "array" and index("soraswap_epoch_auction_close") == null)
   and ((.decoded_state_ints // {}) | type == "object" and length > 0)
-' "$ROOT/deployments/local/smoke.latest.json" >/dev/null; then
+' "$ROOT/deployments/local/smoke.latest.json" >/dev/null ||
+  ! release_smoke_primitive_evidence_valid true <"$ROOT/deployments/local/smoke.latest.json"; then
   echo "release checklist failed: deployments/local/smoke.latest.json must record completed full local smoke evidence; rerun make test-local-isolated" >&2
   exit 1
 fi

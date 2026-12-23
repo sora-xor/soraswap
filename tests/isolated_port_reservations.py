@@ -4,12 +4,15 @@ import re
 import sqlite3
 import sys
 import tomllib
+from itertools import chain
 from pathlib import Path
 
 
 def configured_ports(root):
     """Generated stop.sh removes these PID files only after stopping its peers."""
-    for pid in root.glob("*/peer[0-9]*.pid"):
+    # Ordinary localnets live directly under tmp. Isolated runs own a
+    # private parent directory with the generated peer files in network/.
+    for pid in chain(root.glob("*/peer[0-9]*.pid"), root.glob("*/network/peer[0-9]*.pid")):
         if not re.fullmatch(r"peer[0-9]+", pid.stem):
             continue
         try:
@@ -24,7 +27,7 @@ def configured_ports(root):
 
 def main(action, run, *bounds):
     run = Path(run).resolve()
-    # The localnet generator replaces the empty run directory during startup.
+    # The reserved parent owns its port ranges throughout peer generation.
     database = run.parent / ".isolated-port-reservations.sqlite3"
     if action == "release" and not database.exists():
         return 0

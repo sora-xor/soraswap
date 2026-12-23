@@ -74,7 +74,27 @@ seiyaku ReferralRegistry {
         AccountId destination,
         AssetDefinitionId asset,
         quantity amount,
-    ) {
+    )
+        ensures(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        )
+        ensures(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == asset ? amount : 0)
+                    + (who == destination && coin == asset ? amount : 0))
+        )
+    {
         if amount > 0 {
             require(source != destination, ReferralError::SelfTransfer);
             ledger::asset::transfer(
@@ -121,7 +141,20 @@ seiyaku ReferralRegistry {
         init_member_accounting(member: member);
     }
 
-    kotoage fn accrue(Name member, quantity amount) authorize(AssetOps) {
+    kotoage fn accrue(Name member, quantity amount) authorize(AssetOps)
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == old(RewardAsset) ? amount : 0)
+                    + (who == old(Treasury) && coin == old(RewardAsset) ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_member_bound(member: member);
         require(amount > 0, ReferralError::InvalidAccrualAmount);
         let definition = ledger::query::asset_definition(RewardAsset).expect(ReferralError::RewardAssetMissing);
@@ -136,6 +169,7 @@ seiyaku ReferralRegistry {
         if let Option::some(parent_member) = ParentMember.get(key: member) {
             let direct_share = direct_reward(amount, DirectShareBps, scale);
             let parent_share = amount - direct_share;
+            prove(direct_share + parent_share == amount);
             accrue_member(member: member, amount: direct_share);
             accrue_member(member: parent_member, amount: parent_share);
         } else {
@@ -143,7 +177,30 @@ seiyaku ReferralRegistry {
         }
     }
 
-    kotoage fn claim(Name member) authorize(AssetOps) {
+    kotoage fn claim(Name member) authorize(AssetOps)
+        ensures(Accrued.get(key: member).unwrap_or(default: 0) == 0)
+        ensures(
+            context::authority() == old(MemberOwner.get(key: member).unwrap_or(default: context::authority()))
+        )
+        ensures(
+            TotalClaimed.get(key: member).unwrap_or(default: 0) >= old(Accrued.get(key:
+                member).unwrap_or(default: 0))
+        )
+        ensures(
+            old(Accrued.get(member).unwrap_or(0)) > 0 && old(Accrued.get(member).unwrap_or(0)) >= old(ClaimThreshold)
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == old(Treasury) && coin == old(RewardAsset) ? old(Accrued.get(member).unwrap_or(0)) : 0)
+                    + (who == context::authority() && coin == old(RewardAsset) ? old(Accrued.get(member).unwrap_or(0)) : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_member_bound(member: member);
         let claimant = context::authority();
         let owner = MemberOwner.get(key: member).unwrap_or(default: claimant);

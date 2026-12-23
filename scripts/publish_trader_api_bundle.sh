@@ -1,5 +1,11 @@
 #!/bin/zsh
 set -euo pipefail
+# Keep the binding credential out of traces and child environments, including
+# helpers run before the optional config-set. Clear inherited export attributes.
+unsetopt xtrace allexport
+unset api_token_value config_set_output_raw config_set_stderr_raw
+api_token_value="${SORASWAP_TORII_API_TOKEN:-}"
+unset SORASWAP_TORII_API_TOKEN
 
 source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 source "$SORASWAP_ROOT/scripts/sorafs_publish_summary_validation.sh"
@@ -24,6 +30,7 @@ registry_visibility_retry_delay_secs="${SORASWAP_TRADER_API_REGISTRY_VISIBILITY_
 gateway_propagation_attempt_count="${SORASWAP_TRADER_API_GATEWAY_PROPAGATION_ATTEMPTS:-8}"
 gateway_propagation_retry_delay_secs="${SORASWAP_TRADER_API_GATEWAY_PROPAGATION_RETRY_DELAY_SECS:-2}"
 binding_publish="${SORASWAP_PUBLISH_TRADER_API_BINDING:-0}"
+[[ "$binding_publish" == "1" ]] || api_token_value=""
 soraswap_require_positive_integer_setting "SORASWAP_TRADER_API_PROBE_ATTEMPTS" "$cid_probe_attempt_count" || exit 1
 soraswap_require_nonnegative_number_setting "SORASWAP_TRADER_API_PROBE_INTERVAL_SECS" "$cid_probe_interval_secs" || exit 1
 soraswap_require_positive_integer_setting "SORASWAP_TRADER_API_PROBE_BODY_MAX_CHARS" "$cid_probe_body_max_chars" || exit 1
@@ -142,25 +149,29 @@ mkdir -p "$report_dir" "$artifact_dir"
 trader_api_report_tmp_dir=""
 publisher_private_key_file=""
 api_token_file=""
-api_token_value=""
 config_set_stderr_file=""
 
 cleanup_trader_api_report_tmp_dir() {
   local cleanup_status=0
-  [[ -z "${trader_api_report_tmp_dir:-}" ]] || rm -rf "$trader_api_report_tmp_dir"
   if [[ -n "${publisher_private_key_file:-}" ]] \
-    && ! soraswap_secure_unlink_owned_file "$publisher_private_key_file"; then
+    && ! soraswap_cleanup_owned_file "$publisher_private_key_file"; then
     cleanup_status=1
   fi
+  publisher_private_key_file=""
   if [[ -n "${api_token_file:-}" ]] \
-    && ! soraswap_secure_unlink_owned_file "$api_token_file"; then
+    && ! soraswap_cleanup_owned_file "$api_token_file"; then
     cleanup_status=1
   fi
+  api_token_file=""
   if [[ -n "${config_set_stderr_file:-}" ]] \
-    && ! soraswap_secure_unlink_owned_file "$config_set_stderr_file"; then
+    && ! soraswap_cleanup_owned_file "$config_set_stderr_file"; then
     cleanup_status=1
   fi
+  config_set_stderr_file=""
   api_token_value=""
+  if [[ -n "${trader_api_report_tmp_dir:-}" ]] && ! rm -rf "$trader_api_report_tmp_dir"; then
+    cleanup_status=1
+  fi
   return "$cleanup_status"
 }
 
@@ -261,10 +272,12 @@ run_sorafs_cli_checked() {
   {
     output="$(sorafs_cli "$@" 2>"$stderr_file")"
     exit_code=$?
-    stderr_output="$(cat "$stderr_file" 2>/dev/null || true)"
+    if ! stderr_output="$(command cat "$stderr_file" 2>/dev/null)"; then
+      cleanup_status=1
+    fi
   } always {
     set -e
-    if ! soraswap_secure_unlink_owned_file "$stderr_file"; then
+    if ! soraswap_cleanup_owned_file "$stderr_file"; then
       cleanup_status=1
     fi
     stderr_file=""
@@ -645,7 +658,7 @@ if ! run_sorafs_cli_redacted manifest submit \
   --response-out="$registry_submit_response_path" >/dev/null; then
   publisher_submit_status=1
 fi
-if ! soraswap_secure_unlink_owned_file "$publisher_private_key_file"; then
+if ! soraswap_cleanup_owned_file "$publisher_private_key_file"; then
   publisher_submit_status=1
 fi
 publisher_private_key_file=""
@@ -783,18 +796,14 @@ if [[ "$binding_publish" == "1" ]]; then
     echo "SORASWAP_PUBLISH_TRADER_API_BINDING=1 requires SORASWAP_TRADER_API_SERVICE_NAME" >&2
     exit 1
   fi
-  config_set_xtrace_enabled=0
-  if [[ -o xtrace ]]; then
-    config_set_xtrace_enabled=1
-    set +x
-  fi
   api_token_args=()
   api_token_file=""
-  api_token_value="${SORASWAP_TORII_API_TOKEN:-}"
   if [[ -n "$api_token_value" ]]; then
-    api_token_file="$(printf '%s\n' "$api_token_value" \
+    api_token_file="$(builtin printf '%s\n' "$api_token_value" \
       | soraswap_secret_temp_from_stdin trader-api-token)" || exit 1
-    api_token_args=(--api-token "$api_token_value")
+    api_token_value=""
+    [[ -n "$api_token_file" ]] || exit 1
+    api_token_args=(--api-token-file "$api_token_file")
   fi
   config_set_stderr_file="$(soraswap_secure_temp_file soracloud-config-set-stderr)" || exit 1
   config_set_stderr_raw=""
@@ -802,7 +811,7 @@ if [[ "$binding_publish" == "1" ]]; then
   config_set_command_status=0
   set +e
   {
-    config_set_output_raw="$(SORASWAP_TORII_API_TOKEN= iroha_cli_json \
+    config_set_output_raw="$(iroha_cli_json \
       --config "$config" \
       soracloud service config-set \
       --service-name "$service_name" \
@@ -811,25 +820,33 @@ if [[ "$binding_publish" == "1" ]]; then
       --torii-url "$torii_base" \
       "${api_token_args[@]}" 2>"$config_set_stderr_file")"
     config_set_command_status=$?
-    config_set_stderr_raw="$(cat "$config_set_stderr_file" 2>/dev/null || true)"
+    if ! config_set_stderr_raw="$(command cat "$config_set_stderr_file" 2>/dev/null)"; then
+      config_set_stderr_raw=""
+      config_set_output_raw=""
+      config_set_command_status=1
+    fi
   } always {
     set -e
-    if ! soraswap_secure_unlink_owned_file "$config_set_stderr_file"; then
+    if ! soraswap_cleanup_owned_file "$config_set_stderr_file"; then
       config_set_cleanup_status=1
     fi
     config_set_stderr_file=""
   }
   if (( config_set_cleanup_status != 0 )); then
+    config_set_output_raw=""
+    config_set_stderr_raw=""
     config_set_command_status=1
   fi
-  if ! printf '%s\n%s' "$config_set_output_raw" "$config_set_stderr_raw" \
+  if ! builtin printf '%s\n%s' "$config_set_output_raw" "$config_set_stderr_raw" \
     | soraswap_assert_client_output_clean "$config" "$api_token_file"; then
     config_set_output_raw=""
     config_set_stderr_raw=""
     config_set_command_status=1
     echo "SoraCloud config-set credential echo was suppressed" >&2
   fi
-  if [[ -n "$api_token_file" ]] && ! soraswap_secure_unlink_owned_file "$api_token_file"; then
+  if [[ -n "$api_token_file" ]] && ! soraswap_cleanup_owned_file "$api_token_file"; then
+    config_set_output_raw=""
+    config_set_stderr_raw=""
     config_set_command_status=1
   fi
   api_token_file=""
@@ -866,9 +883,6 @@ if [[ "$binding_publish" == "1" ]]; then
       config_set_status="failed"
       echo "current SoraCloud config-set response is missing or invalid" >&2
     fi
-  fi
-  if (( config_set_xtrace_enabled )); then
-    set -x
   fi
 fi
 

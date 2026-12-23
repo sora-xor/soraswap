@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+module CoverBacklogRegressions {
+    koto_test { target: "../../contracts/cover/policy_manager.ko" }
+
+    // Every test drives the manager through its entry points with real
+    // balances: the cover account is a separate account and the seiyaku holds
+    // the transfer permission for the settlement asset. State is read
+    // directly only to assert on it.
+    fixture cover_market {
+        actor("owner");
+        actor("guardian");
+        actor("oracle");
+        actor("cover");
+        actor("buyer");
+        actor("holder");
+        actor("keeper");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("oracle", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("holder", "AssetOps");
+        grant_seiyaku_permission("cover", "AssetOps");
+        grant_seiyaku_permission("keeper", "Entry");
+        grant_seiyaku_permission("keeper", "AssetOps");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000);
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        register_account("cover");
+        grant_permission("owner", "read_assets:cover");
+        grant_permission("owner", "read_assets:buyer");
+        grant_permission("owner", "read_assets:holder");
+        grant_permission("buyer", "read_assets:cover");
+        grant_permission("holder", "read_assets:cover");
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn settlement() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn held(AccountId account) -> quantity {
+        return ledger::asset::balance(account: account, asset_definition: settlement());
+    }
+
+    // Oracle observations may be 120 slots old and 120 slots apart.
+    fn open_cover(int slot, quantity reserve) {
+        open_cover_with_stale(slot, reserve, 120);
+    }
+
+    fn open_cover_with_stale(int slot, quantity reserve, int stale_slots) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                settlement_asset: settlement(),
+                cover_account: test::actor_account("cover"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
+                default_required_observations: 1,
+                oracle_stale_slots: stale_slots,
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "fund_reserve",
+            arguments: { amount: reserve },
+        );
+    }
+
+    // 5% of the payout, terms of 100 to 100_000 slots, a breach of at least
+    // 10 slots seen in at least 2 observations, payouts of at least 100,
+    // ranges at least 1% of their upper bound wide.
+    fn set_terms() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 100,
+                max_term_slots: 100000,
+                min_breach_duration_slots: 10,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+        );
+    }
+
+    // A policy on the range [90, 110].
+    fn buy(quantity payout, int term, int duration, quantity premium) -> int {
+        return test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: payout,
+                term_slots: term,
+                breach_duration_slots: duration,
+                required_observations: 2,
+                covered_notional: payout,
+                premium_paid: premium,
+            },
+        );
+    }
+
+    fn observe(int policy_id, decimal price, int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "record_observation",
+            arguments: {
+                policy_id: policy_id,
+                observed_price: price,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn units(int value) -> quantity {
+        return match quantity::try_from_int(value: value) {
+            Result::ok(amount) => amount,
+            Result::err(_) => {
+                test::assert(false);
+                0
+            },
+        };
+    }
+
+    fn status_of(int policy_id) -> int {
+        return CoverPolicyStatus.get(policy_id).unwrap_or(0);
+    }
+
+    // The live list is dense, each entry points back at its place, and the
+    // reservation is the sum of the live policies' payouts.
+    fn assert_live_list_consistent() {
+        var live = 0;
+        var reserved = zero_quantity();
+        for offset in range(80) {
+            let policy_id = offset + 1;
+            if policy_id < CoverNextPolicyId {
+                let status = status_of(policy_id);
+                let index = CoverPolicyLiveIndex.get(policy_id).unwrap_or(0);
+                if status == 1 || status == 2 {
+                    live = live + 1;
+                    reserved = reserved
+                        + CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity());
+                    test::assert(index >= 1 && index <= CoverLivePolicyCount);
+                    test::assert(CoverLivePolicyAt.get(index).unwrap_or(0) == policy_id);
+                } else {
+                    test::assert(index == 0);
+                }
+            }
+        }
+        // Every policy this suite creates is inside the 80 looked at above.
+        test::assert(CoverNextPolicyId <= 81);
+        test::assert(live == CoverLivePolicyCount);
+        test::assert(live <= 64);
+        test::assert(reserved == CoverReservedPayout);
+    }
+
+    // Custody: what the cover account holds is what was paid in less what was
+    // paid out, and it covers every live policy's payout.
+    fn assert_custody(quantity funded) {
+        let balance = held(test::actor_account("cover"));
+        test::assert(balance + CoverSettledPayouts == funded + CoverPremiumCollected);
+        test::assert(balance >= CoverReservedPayout);
+        assert_live_list_consistent();
+    }
+
+    // The interface says an automation backlog above its cap stops new policies.
+    #[test(fixture = "cover_market")]
+    fn backlog_above_the_cap_stops_new_policies() {
+        open_cover(10, 100000);
+        set_terms();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_automation",
+            arguments: {
+                executor: test::actor_account("keeper"),
+                job_id: 301,
+                cadence_slots: 3,
+                backlog_cap: 10,
+                safe_mode: 0,
+            },
+        );
+        // The executor is 500 observations behind and says so.
+        test::invoke_kotoage_as(
+            actor: "keeper",
+            kotoage: "heartbeat",
+            arguments: { current_backlog: 500, safe_mode: 0 },
+        );
+        test::assert(CoverAutomationBacklog == 500);
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 1000,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 1000,
+                premium_paid: 50,
+            },
+            expected: PolicyManagerError::AutomationUnsafe,
+        );
+    }
+}

@@ -18,6 +18,7 @@
 - Public mutations require environment-specific consent at console startup: `SORASWAP_ALLOW_TESTNET_MUTATIONS=1` for `testnet`, or `SORASWAP_ALLOW_PRODUCTION_MUTATIONS=1` for `production`.
 - Browser POST APIs reject caller-supplied private-key, secret, mnemonic, token/API-key, authorization, password, and passphrase fields at any nesting level, including read-only view and bridge-inspection requests. Confirmation previews and backend proxy response echoes recursively redact the same fields before rendering operator-visible JSON.
 - SCCP recent-message pages accept up to 50 rows with the native `before` cursor. Explorer transaction pages accept up to 100 rows with `cursor`. Raw GET query strings are capped at 4096 characters and 32 fields.
+- Both local servers refuse a request before dispatch unless `Host` names the listener's own socket address, or `localhost` on loopback, and any `Origin` is that same host. This stops DNS-rebound and cross-origin pages from reading signer-bound data or having the local key sign a call. `/api/call` is refused on connections that are not loopback, including when `--host` selects another interface.
 - The shared local JSON proxy parser requires non-empty POST bodies to use `application/json` or `application/*+json`; it rejects malformed `Content-Length` values, invalid UTF-8 bodies, and bodies larger than `1 MiB` before reading request content. Browser/API gas limits must be integers from `1` through `50000000`, and local Torii proxy responses are capped at `10 MiB` before decoding.
 - Static UI, JSON API, and trader SSE responses carry `no-store`, `nosniff`, `DENY` frame, `no-referrer`, same-origin cross-origin, restrictive permissions, and self-hosted CSP headers.
 - Authenticated upstream responses are rejected with a generic local error if they echo the bound Basic password/header token or any signer material inserted by the backend; echoed credentials are never returned to browser JSON.
@@ -54,6 +55,6 @@
 
 ### Browser Session Risk
 - Risk: stale tabs, autofill, session restore, or shared workstations replay operator context.
-- Current posture: the console is a local server with no external auth boundary of its own.
-- Residual risk: anyone with local browser access can inspect cached operator state.
+- Current posture: the console is a local server without user authentication. It accepts browser requests only from its own page and signs only over loopback.
+- Residual risk: anyone with local browser access can inspect cached operator state, and any local process can call the server while it is running.
 - Required practice: run the console on trusted operator machines only, close the server after use, and avoid leaving mutation-enabled Taira sessions open.

@@ -11,6 +11,7 @@ or later is required; `SORASWAP_PYTHON` can select it. `build.sh ... test` runs 
 offline command-boundary tests. Generated Cargo files remain under `tmp/`.
 
 ```
+soraswap-contract-deploy contract-rejection --config client.toml < rejection.json
 soraswap-contract-deploy asset-id --config client.toml \
   --domain issuer.universal --name sale_token
 soraswap-contract-deploy domain-intent --config client.toml \
@@ -32,7 +33,28 @@ performs no network requests. The private client file is the only source of
 identity and signing configuration; process environment never overrides it.
 Fee JSON is a canonical `FeePaymentIntent` with an explicit gas bound.
 
-`verify-call --config client.toml --artifact pool.to` reads the requested call and prepared signing digest as JSON on stdin. It uses the local artifact and client identity to reconstruct the native transaction, compares its argument and signing digests, and prints its canonical transaction hash. The console, trader, and shell compare both admission hashes to this value before tracking finality.
+`verify-call --config client.toml --artifact pool.to` reads one binary frame from stdin. Rebuild the helper and update the caller together. A plain JSON document is no longer accepted.
+
+| Bytes | Contents |
+| --- | --- |
+| 0–3 | Little-endian unsigned 32-bit length of the following JSON in bytes |
+| Next 0–2,097,152 | UTF-8 JSON call object with the selected fee, timing, artifact hash, argument digest and signing message. An empty prefix fails JSON decoding. |
+| Remaining 1–16,777,216 | Raw prepared transaction payload through EOF, including any zero bytes. No newline or base64 wrapper. |
+
+The caller decodes the canonical base64 payload before writing the frame. The helper uses the local artifact and client identity to reconstruct the native transaction. It requires the entire suffix to equal `builder.encode_payload()` and also checks both digests. Treat stdin as sensitive. Avoid logging it or passing it in command arguments.
+
+Success prints one JSON object with exactly two fields. `network_id` is the canonical network used to build the transaction, including when loaded from `network_id_file`. `tx_hash_hex` is its lowercase transaction hash. The console, trader and shell require the network to match the signer selected at startup before transaction signing. They reject a bare hash from an older helper. They compare both admission hashes to `tx_hash_hex` before tracking finality.
+
+`contract-rejection` decodes a rejection offline. The caller must first validate
+the committed transaction and its output from the current CLI. Pass a JSON object
+of at most 2 MiB on stdin with exactly two fields. Set `kind` to the output kind
+and `reason` to the unchanged base64 string from the result's `Err` field.
+`network` and `network_with_lifecycle` use the native `TransactionRejectionReason`
+schema. `c10` uses `TransactionRejectionReasonC10V1`. Only a
+`Validation(ContractRejected(...))` result prints the native `ContractRejection`
+JSON with its contract identity, error type, schema hash, name, code and optional
+message. A mismatched schema or any other failure exits nonzero. The caller
+must compare the returned error with the expected contract and variant.
 
 `domain-intent` runs offline and emits the native `AliasSetupPlanRequestV1`.
 It uses Iroha's `quote_lease_price` against the selected current domain policy,

@@ -73,6 +73,8 @@ type MarketState = MarketConfig & {
   lastNativeFundingDelta: number;
   lastNativePassSlot: number;
   fundingIndex: number;
+  // The part of the index below one bps, in units of 1 / interval.
+  fundingRemainder: number;
   fundingSlot: number;
   fundingBalance: number;
   // The receipts still owed to the market's positions.
@@ -106,6 +108,8 @@ type PositionState = {
 type PassResult = { scanned: number; queued: number; recovered: number; liquidated: number };
 
 type OraclePrices = Pick<MarketOraclePublication, "markPriceBps" | "indexPriceBps">;
+
+type FundingAccrual = Pick<MarketState, "fundingIndex" | "fundingRemainder">;
 
 // The delay a tightening change of terms waits until the owner sets another one, and the
 // floor below which the owner cannot set it.
@@ -269,7 +273,8 @@ export class PerpsEngineModel {
       lastNativeFundingDelta: 0,
       lastNativePassSlot: 0,
       fundingIndex: 0,
-      // The first funding interval starts at registration.
+      fundingRemainder: 0,
+      // Funding accrues from registration.
       fundingSlot: currentSlot,
       fundingBalance: 0,
       fundingOwed: 0,
@@ -381,14 +386,14 @@ export class PerpsEngineModel {
     this.assertPositive(margin, "margin");
     const market = this.mustMarket(marketId);
     const oracle = this.freshMarketOracle(market, currentSlot);
-    this.activateDueMarketTerms(market, currentSlot);
-    const effectiveLeverage = this.effectiveLeverage(market, requestedLeverageBps);
+    const effectiveLeverage = this.effectiveLeverage(this.termsAt(market, currentSlot), requestedLeverageBps);
     if (margin < requiredInitialMargin(size, oracle.markPriceBps, effectiveLeverage)) {
       throw new Error("insufficient initial margin");
     }
     const projectedOpenInterest = market.openInterest + abs(size);
     this.assertMarketAcceptsRisk(market, projectedOpenInterest);
 
+    this.accrueMarketFunding(market, currentSlot, oracle);
     const positionId = this.nextPositionId++;
     this.collectCollateral(margin);
     this.reserveMargin(margin);
@@ -436,22 +441,23 @@ export class PerpsEngineModel {
     this.assertPositive(amount, "margin");
     const market = this.mustMarket(position.marketId);
     const oracle = this.freshMarketOracle(market, currentSlot);
-    this.activateDueMarketTerms(market, currentSlot);
-    if (!this.settlePositionFunding(position)) {
-      throw new Error("insufficient margin");
-    }
-    const nextMargin = position.margin - amount;
+    const terms = this.termsAt(market, currentSlot);
+    const accrual = this.accruedFunding(market, currentSlot, oracle);
+    const funding = this.previewFunding(position, accrual.fundingIndex);
+    const nextMargin = position.margin + funding.settled - amount;
     if (nextMargin < 0) {
       throw new Error("insufficient margin");
     }
     // The same requirement as a withdrawal through `modifyPosition`, at the leverage cap.
-    if (nextMargin < requiredInitialMargin(position.size, oracle.markPriceBps, market.maxLeverageBps)) {
+    if (nextMargin < requiredInitialMargin(position.size, oracle.markPriceBps, terms.maxLeverageBps)) {
       throw new Error("initial margin");
     }
-    const nextEquity = nextMargin + unrealizedPnl(position.size, position.entryPriceBps, oracle.markPriceBps);
-    if (nextEquity < requiredMaintenanceMargin(position.size, oracle.markPriceBps, market.maintenanceMarginBps)) {
+    const nextEquity = nextMargin + funding.owed + unrealizedPnl(position.size, position.entryPriceBps, oracle.markPriceBps);
+    if (nextEquity < requiredMaintenanceMargin(position.size, oracle.markPriceBps, terms.maintenanceMarginBps)) {
       throw new Error("maintenance margin");
     }
+    this.accrueMarketFunding(market, currentSlot, oracle, accrual);
+    this.settlePositionFunding(position, funding);
     if (this.settleCollateral(amount) !== amount) {
       throw new Error("collateral pool settle");
     }
@@ -479,8 +485,11 @@ export class PerpsEngineModel {
     const market = this.mustMarket(position.marketId);
     const oracle = this.freshMarketOracle(market, currentSlot);
     const markPriceBps = oracle.markPriceBps;
-    this.activateDueMarketTerms(market, currentSlot);
-    if (!this.settlePositionFunding(position)) {
+    const terms = this.termsAt(market, currentSlot);
+    const accrual = this.accruedFunding(market, currentSlot, oracle);
+    const funding = this.previewFunding(position, accrual.fundingIndex);
+    let margin = position.margin + funding.settled;
+    if (margin < 0) {
       throw new Error("insufficient margin");
     }
     const currentSize = position.size;
@@ -489,10 +498,9 @@ export class PerpsEngineModel {
       throw new Error("use close position");
     }
     const sizeChange = abs(nextSize) - abs(currentSize);
-    const effectiveLeverage = this.effectiveLeverage(market, requestedLeverageBps);
+    const effectiveLeverage = this.effectiveLeverage(terms, requestedLeverageBps);
     const projectedOpenInterest = market.openInterest + sizeChange;
     let entryPriceBps = position.entryPriceBps;
-    let margin = position.margin;
     let realizedPnl = 0;
     if (sizeChange < 0) {
       realizedPnl = unrealizedPnl(currentSize - nextSize, entryPriceBps, markPriceBps);
@@ -521,10 +529,12 @@ export class PerpsEngineModel {
         throw new Error("initial margin");
       }
     }
-    const nextEquity = nextMargin + unrealizedPnl(nextSize, entryPriceBps, markPriceBps);
-    if (nextEquity < requiredMaintenanceMargin(nextSize, markPriceBps, market.maintenanceMarginBps)) {
+    const nextEquity = nextMargin + funding.owed + unrealizedPnl(nextSize, entryPriceBps, markPriceBps);
+    if (nextEquity < requiredMaintenanceMargin(nextSize, markPriceBps, terms.maintenanceMarginBps)) {
       throw new Error("maintenance margin");
     }
+    this.accrueMarketFunding(market, currentSlot, oracle, accrual);
+    this.settlePositionFunding(position, funding);
     if (realizedPnl > 0) {
       realizedPnl = this.settleCollateral(Math.min(realizedPnl, this.generalSurplus()));
     }
@@ -561,7 +571,7 @@ export class PerpsEngineModel {
   }
 
   runLiquidationPass(marketId: number, maxPositions: number, currentSlot: number, keeper = "keeper"): PassResult {
-    if (maxPositions <= 0) {
+    if (!Number.isSafeInteger(maxPositions) || maxPositions <= 0) {
       throw new Error("invalid scan size");
     }
     if (maxPositions > 4) {
@@ -569,17 +579,16 @@ export class PerpsEngineModel {
     }
     const market = this.mustMarket(marketId);
     const oracle = this.freshMarketOracle(market, currentSlot);
-    this.activateDueMarketTerms(market, currentSlot);
+    this.accrueMarketFunding(market, currentSlot, oracle);
     return this.scanLiquidations(market, maxPositions, currentSlot, oracle, keeper);
   }
 
-  // One market's share of `native_lifecycle_tick`: due terms go into force; then, for an
-  // active market with a fresh publication, the funding index advances by the current rate
-  // at most once per funding interval (never twice in a slot, once for a late tick) and the
-  // bounded scan runs without a keeper reward.
+  // One market's share of `native_lifecycle_tick`: due terms go into force; then, with a fresh
+  // publication, funding accrues to the current slot and the bounded scan runs without a
+  // keeper reward. A paused market accrues nothing, but its positions stay liquidatable.
   runNativeLifecyclePass(marketId: number, maxPositions: number, currentSlot: number): PassResult {
     const market = this.mustMarket(marketId);
-    if (maxPositions <= 0 || maxPositions > 4) {
+    if (!Number.isSafeInteger(maxPositions) || maxPositions <= 0 || maxPositions > 4) {
       throw new Error("native scan size exceeds cap");
     }
     const idle = { scanned: 0, queued: 0, recovered: 0, liquidated: 0 };
@@ -587,21 +596,14 @@ export class PerpsEngineModel {
       return idle;
     }
     this.activateDueMarketTerms(market, currentSlot);
-    if (!market.active) {
-      return idle;
-    }
     let oracle: OraclePrices;
     try {
       oracle = this.freshMarketOracle(market, currentSlot);
     } catch {
       return idle;
     }
-    const rate = this.marketFundingRateBps(market, oracle.markPriceBps, oracle.indexPriceBps);
-    market.lastNativeFundingDelta = rate;
-    if (currentSlot >= market.fundingSlot + Math.max(market.fundingIntervalSlots, 1)) {
-      market.fundingIndex += rate;
-      market.fundingSlot = currentSlot;
-    }
+    market.lastNativeFundingDelta = this.marketFundingRateBps(market, oracle.markPriceBps, oracle.indexPriceBps);
+    this.accrueMarketFunding(market, currentSlot, oracle);
     const result = this.scanLiquidations(market, maxPositions, currentSlot, oracle, undefined);
     market.lastNativePassSlot = currentSlot;
     return result;
@@ -614,17 +616,20 @@ export class PerpsEngineModel {
     this.assertOwner(position, owner);
     const market = this.mustMarket(position.marketId);
     const oracle = this.freshMarketOracle(market, currentSlot);
-    this.activateDueMarketTerms(market, currentSlot);
-    this.settlePositionFunding(position);
-    const equity = this.positionEquity(position, oracle.markPriceBps);
+    // Equity includes pending funding, so validate before committing the settlement.
+    const accrual = this.accruedFunding(market, currentSlot, oracle);
+    const equity = this.positionEquity(position, oracle.markPriceBps, accrual.fundingIndex);
     if (position.status === "queued") {
-      const maintenance = requiredMaintenanceMargin(position.size, oracle.markPriceBps, market.maintenanceMarginBps);
+      const terms = this.termsAt(market, currentSlot);
+      const maintenance = requiredMaintenanceMargin(position.size, oracle.markPriceBps, terms.maintenanceMarginBps);
       if (equity < maintenance) {
         throw new Error("position queued");
       }
       market.queuedLiquidations = Math.max(0, market.queuedLiquidations - 1);
       position.queuedSlot = 0;
     }
+    this.accrueMarketFunding(market, currentSlot, oracle, accrual);
+    this.settlePositionFunding(position);
     const margin = position.margin;
     const payoutRequest = Math.max(equity, 0);
     const payout = this.settleCollateral(Math.min(payoutRequest, this.positionPayoutBudget(margin)));
@@ -847,27 +852,22 @@ export class PerpsEngineModel {
     const activeCount = slots.length;
     const cursor = market.scanCursor < 0 || market.scanCursor >= activeCount ? 0 : market.scanCursor;
     const scanLimit = Math.min(maxPositions, activeCount);
+    // A liquidation can move another candidate. Snapshot the IDs and let swap removal
+    // carry the cursor along with the first position outside this batch.
+    const candidates = Array.from({ length: scanLimit }, (_, offset) => slots[(cursor + offset) % activeCount]);
+    market.scanCursor = scanLimit < activeCount ? (cursor + scanLimit) % activeCount : 0;
 
     let queued = 0;
     let recovered = 0;
     let liquidated = 0;
-    for (let offset = 0; offset < scanLimit; offset += 1) {
-      // Each offset reads the slot table as the earlier offsets left it, as the contract
-      // does: a liquidation moves the last position into the freed slot.
-      const wrapped = cursor + offset >= activeCount ? cursor + offset - activeCount : cursor + offset;
-      const position = this.positions.get(slots[wrapped] ?? 0);
-      if (!position || position.marketId !== market.marketId) {
-        continue;
-      }
+    for (const id of candidates) {
+      const position = this.mustPosition(id);
       const action = this.processLiquidationCandidate(position, market, oracle, currentSlot, keeper);
       queued += action === "queued" ? 1 : 0;
       recovered += action === "recovered" ? 1 : 0;
       liquidated += action === "liquidated" ? 1 : 0;
     }
 
-    const nextActiveCount = slots.length;
-    const nextCursor = cursor + scanLimit;
-    market.scanCursor = nextActiveCount <= 0 || nextCursor >= nextActiveCount ? 0 : nextCursor;
     market.lastPassScanned = scanLimit;
     market.lastPassQueued = queued;
     market.lastPassRecovered = recovered;
@@ -945,49 +945,90 @@ export class PerpsEngineModel {
   }
 
   // `market_funding_rate_bps`: funding_bps * (mark - index) / 10_000, truncated toward zero.
-  private marketFundingRateBps(market: MarketState, markPriceBps: number, indexPriceBps: number): number {
-    return truncDiv(market.fundingBps * (markPriceBps - indexPriceBps), BPS);
+  private marketFundingRateBps(terms: MarketTerms, markPriceBps: number, indexPriceBps: number): number {
+    return truncDiv(terms.fundingBps * (markPriceBps - indexPriceBps), BPS);
+  }
+
+  // The arithmetic of `accrue_market_funding`: the rate times the slots since the last advance,
+  // at most one interval, on top of the part of the index below one bps. Nothing is added in
+  // safe mode or in a paused market. It changes nothing, so that a call can be checked against
+  // the accrued index before it commits. Terms that fall due drop the remainder.
+  private accruedFunding(market: MarketState, currentSlot: number, oracle: OraclePrices): FundingAccrual {
+    const terms = this.termsAt(market, currentSlot);
+    const interval = Math.max(terms.fundingIntervalSlots, 1);
+    const funded = this.automationSafeMode || !market.active
+      ? 0
+      : Math.min(currentSlot - market.fundingSlot, interval);
+    const remainder = this.termsDue(market, currentSlot) ? 0 : market.fundingRemainder;
+    // The product can exceed 2^53, and BigInt division truncates as the contract's does.
+    const accrued = BigInt(remainder)
+      + BigInt(this.marketFundingRateBps(terms, oracle.markPriceBps, oracle.indexPriceBps)) * BigInt(funded);
+    const advance = accrued / BigInt(interval);
+    return {
+      fundingIndex: market.fundingIndex + Number(advance),
+      fundingRemainder: Number(accrued - advance * BigInt(interval))
+    };
+  }
+
+  // `accrue_market_funding`: due terms go into force, then the index moves to the current slot.
+  // The tick and every call that changes a size run it first: a position earns and pays only
+  // for the slots it was open.
+  private accrueMarketFunding(
+    market: MarketState,
+    currentSlot: number,
+    oracle: OraclePrices,
+    accrual = this.accruedFunding(market, currentSlot, oracle)
+  ): void {
+    this.activateDueMarketTerms(market, currentSlot);
+    market.fundingIndex = accrual.fundingIndex;
+    market.fundingRemainder = accrual.fundingRemainder;
+    market.fundingSlot = currentSlot;
   }
 
   // `pending_funding`: size times the fall of the funding index since the last settlement,
   // rounded against the trader (a payment up, a receipt down), plus the receipt still owed.
-  private positionPendingFunding(position: PositionState): number {
-    const market = this.mustMarket(position.marketId);
-    return traderGain(position.size * (position.fundingIndex - market.fundingIndex)) + position.fundingOwed;
+  private positionPendingFunding(
+    position: PositionState,
+    fundingIndex = this.mustMarket(position.marketId).fundingIndex
+  ): number {
+    return traderGain(position.size * (position.fundingIndex - fundingIndex)) + position.fundingOwed;
   }
 
   // `position_equity`: margin plus PnL at the mark plus the funding not yet settled.
-  private positionEquity(position: PositionState, markPriceBps: number): number {
+  private positionEquity(position: PositionState, markPriceBps: number, fundingIndex?: number): number {
     return position.margin
       + unrealizedPnl(position.size, position.entryPriceBps, markPriceBps)
-      + this.positionPendingFunding(position);
+      + this.positionPendingFunding(position, fundingIndex);
   }
 
-  // `settle_position_funding`: a payment leaves the margin for the market's funding balance;
-  // a receipt comes out of that balance first and then out of the general surplus, and the
-  // part the two cannot cover stays owed to the position, paid by a later settlement or, once
-  // the position is closed, by `claimFundingOwed`. A payment larger than the margin is left
-  // pending and false is returned.
-  private settlePositionFunding(position: PositionState): boolean {
-    const funding = this.positionPendingFunding(position);
-    if (position.margin + funding < 0) {
-      return false;
+  // Validate trades against the post-settlement margin without changing any balances
+  // on rejection. The uncovered portion of a receipt still counts towards equity.
+  private previewFunding(position: PositionState, fundingIndex?: number): { settled: number; owed: number } {
+    const funding = this.positionPendingFunding(position, fundingIndex);
+    const market = this.mustMarket(position.marketId);
+    const settled = funding > 0 ? Math.min(funding, market.fundingBalance + this.generalSurplus()) : funding;
+    return { settled, owed: funding - settled };
+  }
+
+  // A payment larger than the margin stays pending until a top-up or exit.
+  private settlePositionFunding(position: PositionState, funding = this.previewFunding(position)): void {
+    const { settled, owed } = funding;
+    if (position.margin + settled < 0) {
+      return;
     }
     const market = this.mustMarket(position.marketId);
-    let settled = funding;
-    if (funding > 0) {
-      settled = this.drawFundingReceipt(market, funding);
+    if (settled > 0) {
+      this.drawFundingReceipt(market, settled);
       this.reserveMargin(settled);
     }
-    if (funding < 0) {
-      this.releaseMarginReserve(-funding);
-      this.creditFundingBalance(market, -funding);
+    if (settled < 0) {
+      this.releaseMarginReserve(-settled);
+      this.creditFundingBalance(market, -settled);
     }
-    this.setFundingOwed(position, market, funding - settled);
+    this.setFundingOwed(position, market, owed);
     position.margin += settled;
     position.fundingAccrued += settled;
     position.fundingIndex = market.fundingIndex;
-    return true;
   }
 
   // `credit_unsettled_funding`: at a close or a liquidation, what the pool keeps of the margin
@@ -1042,8 +1083,16 @@ export class PerpsEngineModel {
     );
   }
 
+  private termsDue(market: MarketState, currentSlot: number): boolean {
+    return market.pending.activationSlot > 0 && currentSlot >= market.pending.activationSlot;
+  }
+
+  private termsAt(market: MarketState, currentSlot: number): MarketTerms {
+    return this.termsDue(market, currentSlot) ? market.pending : market;
+  }
+
   private activateDueMarketTerms(market: MarketState, currentSlot: number): void {
-    if (market.pending.activationSlot > 0 && currentSlot >= market.pending.activationSlot) {
+    if (this.termsDue(market, currentSlot)) {
       this.applyTerms(market, market.pending);
       market.pending.activationSlot = 0;
     }
@@ -1055,9 +1104,10 @@ export class PerpsEngineModel {
     market.liquidationFeeBps = terms.liquidationFeeBps;
     market.fundingBps = terms.fundingBps;
     market.fundingIntervalSlots = terms.fundingIntervalSlots;
+    market.fundingRemainder = 0;
   }
 
-  private effectiveLeverage(market: MarketState, requestedLeverageBps: number): number {
+  private effectiveLeverage(market: MarketTerms, requestedLeverageBps: number): number {
     if (requestedLeverageBps < 0) {
       throw new Error("invalid leverage");
     }
@@ -1245,7 +1295,7 @@ export class PerpsEngineModel {
     const market = this.mustMarket(marketId);
     if (lastSlot <= 0) {
       market.scanCursor = 0;
-    } else if (market.scanCursor === lastSlot) {
+    } else if (market.scanCursor === lastSlot && slot !== lastSlot) {
       market.scanCursor = slot;
     } else if (market.scanCursor >= lastSlot) {
       market.scanCursor = 0;

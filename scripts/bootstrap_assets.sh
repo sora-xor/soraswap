@@ -65,7 +65,9 @@ ensure_asset_definition_alias "$config" \
   n3x \
   n3x#soraswap.universal \
   0 "$domain_id"
-# The launch vault's share token. Only the vault mints it, so it has no seed balance.
+# Only the hub mints n3x and only the launch vault mints its share token vn3x.
+# Units issued here would redeem what depositors paid in, so neither has a seed
+# balance. Contract bootstrap buys the operator's n3x from the hub.
 ensure_asset_definition_alias "$config" \
   "$SORASWAP_VN3X_ASSET_DEFINITION_ID" \
   vn3x \
@@ -76,9 +78,8 @@ ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$SORASWAP_AUTHO
 ensure_asset_balance_min "$config" usdt#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" usdc#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 ensure_asset_balance_min "$config" kusd#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
-ensure_asset_balance_min "$config" n3x#soraswap.universal "$SORASWAP_AUTHORITY" 1000000
 # The treasury is never the signer (treasury_account_for_mode refuses that).
-ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$treasury_account" "$treasury_seed_balance"
+ensure_asset_balance_min "$config" "$SORASWAP_BASE_ASSET_ALIAS" "$treasury_account" "$treasury_seed_balance" "$mode"
 ensure_asset_balance_min "$config" usdt#soraswap.universal "$treasury_account" "$treasury_seed_balance"
 ensure_asset_balance_min "$config" usdc#soraswap.universal "$treasury_account" "$treasury_seed_balance"
 ensure_asset_balance_min "$config" kusd#soraswap.universal "$treasury_account" "$treasury_seed_balance"

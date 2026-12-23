@@ -18,13 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_ROOT))
 
-CONSOLE_MODULE_PATH = SCRIPTS_ROOT / "serve_contract_console.py"
-CONSOLE_MODULE_NAME = "serve_contract_console"
-console_spec = importlib.util.spec_from_file_location(CONSOLE_MODULE_NAME, CONSOLE_MODULE_PATH)
-contract_console = importlib.util.module_from_spec(console_spec)
-sys.modules[CONSOLE_MODULE_NAME] = contract_console
-assert console_spec.loader is not None
-console_spec.loader.exec_module(contract_console)
+# Keep the same console module as any already imported trader handler. Replacing
+# sys.modules here detached that handler from the signing and transport mocks.
+import serve_contract_console as contract_console
 
 TRADER_MODULE_PATH = SCRIPTS_ROOT / "serve_trader_ui.py"
 TRADER_MODULE_NAME = "soraswap_trader_ui"
@@ -328,13 +324,13 @@ def make_signer(
         network_id=TAIRA_NETWORK_ID,
         private_key=private_key,
         public_key=public_key,
-        basic_auth=("user", "pass"),
+        basic_auth=("user", "fixture-pass-42"),
         warnings=[],
         source="explicit",
     )
 
 
-def contract_call_response(*, submitted: bool, gas_limit: int) -> dict[str, object]:
+def contract_call_response(*, submitted: bool, gas_limit: int, creation_time_ms: int) -> dict[str, object]:
     fee_payment = contract_console.authority_fee_payment_intent(gas_limit)
     fee_payment["value"]["charge_limits"] = [{"kind": {"kind": "nexus", "value": None},
         "asset_definition_id": "6TEAJqbb8oEPmLncoNiMRbLEK6tw", "max_amount": "75"}]
@@ -365,9 +361,9 @@ def contract_call_response(*, submitted: bool, gas_limit: int) -> dict[str, obje
         "contract_address": "irohac1routerfixture",
         "code_hash_hex": "45" * 32,
         "abi_hash_hex": "67" * 32,
-        "transaction_ttl_ms": None,
+        "transaction_ttl_ms": 900_000,
         "pipeline_status": None,
-        "creation_time_ms": 1_750_000_000_003,
+        "creation_time_ms": creation_time_ms,
         "tx_hash_hex": "ab" * 32 if submitted else None,
         "entrypoint_hash_hex": "ab" * 32 if submitted else None,
         "transaction_payload_b64": None if submitted else DETACHED_TEST_TRANSACTION_B64,
@@ -437,6 +433,202 @@ def assert_browser_security_headers(testcase: unittest.TestCase, headers: object
         headers.get("Content-Security-Policy"),
         contract_console.BROWSER_SECURITY_HEADERS["Content-Security-Policy"],
     )
+
+
+class TraderRollupFixtureTests(unittest.TestCase):
+    def test_fractional_fills_keep_exact_amounts_with_approximate_prices(self) -> None:
+        state = trader_fixture_server.MockToriiState()
+        authority = "fractional-buyer"
+        state.append_swap_fill(authority, 1, "0.5", "0.25", "0.1999999999999999999999999999")
+        query = {"authority": [authority]}
+        item, = state.swaps_fills_rollup(query)["items"]
+        self.assertEqual(item["amountIn"], "0.5")
+        self.assertEqual(item["amountOut"], "0.25")
+        self.assertEqual(item["minOut"], "0.1999999999999999999999999999")
+        self.assertEqual(item["price"], 2)
+        self.assertAlmostEqual(item["protectionRatio"], 0.25)
+        candle, = state.swaps_candles_rollup(query)["items"]
+        self.assertEqual(candle["close"], 2)
+        self.assertEqual(candle["baseVolume"], 0.5)
+        self.assertEqual(candle["quoteVolume"], 0.25)
+        activity, = state.trader_activity_rollup(query)["items"]
+        self.assertEqual(activity["event_kind"], "swap_executed")
+        self.assertEqual(activity["contract_address"], trader_fixture_server.FIXTURE_ROUTER_ADDRESS)
+        self.assertEqual(activity["execution_hash_hex"], item["executionHash"])
+        self.assertEqual(activity["payload"], {
+            "record_id": str(item["recordId"]), "input_is_base": "1", "amount_in": "0.5",
+            "amount_out": "0.25", "min_out": item["minOut"],
+        })
+        self.assertEqual(state.mirror_swap_history(item["recordId"]), [
+            authority, "1", "0.5", "0.25", item["minOut"], str(activity["block_height"]),
+        ])
+
+    def test_fractional_inventory_is_exact_and_incomplete_basis_stays_unknown(self) -> None:
+        state = trader_fixture_server.MockToriiState()
+        authority = "fractional-seller"
+        state.append_swap_fill(authority, 1, "0.3", "0.3", "0")
+        state.append_swap_fill(authority, 0, "0.1", "0.2", "0")
+        state.append_swap_fill(authority, 0, "0.2", "0.4", "0")
+        metrics = state.compute_swap_metrics(authority)
+        self.assertEqual(metrics["openQuoteAmount"], 0)
+        self.assertAlmostEqual(metrics["realizedPnlBase"], 0.3)
+        self.assertEqual(metrics["winRate"], 1)
+        state.append_swap_fill(authority, 1, "0.1", "0.1", "0")
+        state.append_swap_fill(authority, 0, "0.1000000000000000000000000001", "0.2", "0")
+        metrics = state.compute_swap_metrics(authority)
+        self.assertAlmostEqual(metrics["totalBaseRealized"], 0.8)
+        for field in ("realizedPnlBase", "unrealizedPnlBase", "totalPnlBase", "winRate"):
+            self.assertIsNone(metrics[field])
+        self.assertEqual(state.build_module_cards(authority)[0]["hero"], "Unknown")
+
+
+class TraderLaunchpadAllocationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.torii = "https://127.0.0.1:9090"
+        trader_fixture_server.build_fixture_repo(root, self.torii)
+        self.signer = make_signer(
+            environment="fixture", authority=trader_fixture_server.FIXTURE_AUTHORITY, torii_url=self.torii,
+        )
+        self.state = trader_ui.TraderUiState(root, {"fixture": self.signer})
+        self.proxy = self.enterContext(mock.patch.object(contract_console, "proxy_torii_request"))
+        server = self.enterContext(RunningTraderServer(self.state))
+        self.url = server.base_url + "/api/launchpad/allocation"
+        self.body = {
+            "environment": "fixture", "authority": self.signer.authority,
+            "contract_address": trader_fixture_server.FIXTURE_LAUNCHPAD_ADDRESS,
+            "allocation": r'東/割当,"1"\a',
+        }
+        self.values = {
+            "AllocationSale": r'銘柄/round,"1"\b', "AllocationBuyer": self.signer.authority,
+            "AllocationPaymentAmount": "9007199254740994.0000000000000000000000000001",
+            "AllocationSaleAmount": "300", "AllocationClaimed": "0.125", "AllocationRefunded": "0",
+            "SaleAsset": trader_fixture_server.QUOTE_ASSET_ID, "PaymentAsset": trader_fixture_server.BASE_ASSET_ID,
+            "Closed": "1", "Successful": "1", "Seeded": "1", "SeedDeadlineSlot": "170",
+            "ClaimInventory": "1000", "ClaimStartSlot": "100", "ClaimEndSlot": "200",
+        }
+        allocation = json.dumps(self.body["allocation"], ensure_ascii=False)
+        sale = json.dumps(self.values["AllocationSale"], ensure_ascii=False)
+        self.paths = [
+            f"{field}/json-{allocation if field.startswith('Allocation') else sale}" for field in self.values
+        ]
+
+    def record(self, *, discovery=False, missing=()) -> dict:
+        paths = self.paths[:2] if discovery else self.paths[:]
+        entries = []
+        for path in paths:
+            field = path.split("/", 1)[0]
+            entry = {"path": path, "found": field not in missing}
+            if entry["found"]:
+                entry["value_json"] = self.values[field]
+            entries.append(entry)
+        return {
+            "contract_address": self.body["contract_address"], "paths": paths, "entries": entries,
+            "offset": 0, "limit": len(paths),
+        }
+
+    def lookup(self, *records) -> tuple[int, dict]:
+        self.proxy.reset_mock()
+        self.proxy.side_effect = [(200, json.dumps(record), "application/json") for record in records]
+        return request_json(self.url, self.body)
+
+    def test_reads_only_exact_quoted_selectors_as_the_bound_signer(self) -> None:
+        status, result = self.lookup(self.record(discovery=True), self.record())
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result, {
+            "ok": True, "environment": "fixture", "contract_address": self.body["contract_address"],
+            "allocation": self.body["allocation"], "state": self.values,
+        })
+        self.assertEqual(self.proxy.call_args_list, [
+            mock.call(
+                torii_url=self.torii, path="/v1/contracts/state", method="GET", payload=None,
+                query={
+                    "contract_address": self.body["contract_address"], "paths": ",".join(paths),
+                    "include_value": "false", "decode": "json",
+                },
+                basic_auth=self.signer.basic_auth, timeout=10, canonical_signer=self.signer, environment="fixture",
+            )
+            for paths in (self.paths[:2], self.paths)
+        ])
+
+    def test_unsuccessful_sale_can_have_no_seed_deadline(self) -> None:
+        self.values.update(Successful="0", Seeded="0", AllocationClaimed="0")
+        del self.values["SeedDeadlineSlot"]
+        status, result = self.lookup(self.record(discovery=True), self.record(missing={"SeedDeadlineSlot"}))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["state"], self.values)
+
+    def test_rejects_unbound_signers_wrong_deployments_and_selector_overrides_before_reading(self) -> None:
+        for changes, expected in (
+            ({"authority": "other"}, 400), ({"environment": "missing"}, 404),
+            ({"contract_address": trader_fixture_server.FIXTURE_ROUTER_ADDRESS}, 400),
+            ({"paths": "Other/json-1"}, 400), ({"allocation": 1}, 400),
+            ({"environment": ["fixture"]}, 400), ({"authority": {}}, 400),
+            ({"allocation": ""}, 400), ({"allocation": " padded"}, 400), ({"allocation": "東" * 86}, 400),
+            ({"allocation": "x\u202ey"}, 400), ({"allocation": "e\u0301"}, 400),
+            ({"allocation": "wrong#id"}, 400), ({"allocation": "two words"}, 400),
+        ):
+            with self.subTest(changes=changes):
+                status, result = request_json(self.url, self.body | changes)
+                self.assertEqual(status, expected, result)
+                self.assertFalse(result["ok"])
+        signers = self.state.contract_console_state.signers
+        signers["fixture"] = make_signer(environment="other", authority=self.signer.authority, torii_url=self.torii)
+        self.assertEqual(request_json(self.url, self.body)[0], 400)
+        signers.clear()
+        self.assertEqual(request_json(self.url, self.body)[0], 400)
+        self.proxy.assert_not_called()
+
+    def test_stops_discovery_for_unknown_or_foreign_allocations(self) -> None:
+        for missing, error in (({"AllocationSale", "AllocationBuyer"}, "does not exist"), (set(), "does not belong")):
+            with self.subTest(missing=missing):
+                self.values["AllocationBuyer"] = "other"
+                status, result = self.lookup(self.record(discovery=True, missing=missing))
+                self.assertEqual(status, 400, result)
+                self.assertIn(error, result["error"])
+                self.assertNotIn("state", result)
+                self.proxy.assert_called_once()
+
+    def test_discovery_and_full_record_must_agree_on_sale_and_buyer(self) -> None:
+        for index, error in ((0, "sale changed"), (1, "does not belong")):
+            with self.subTest(index=index):
+                full = self.record()
+                full["entries"][index]["value_json"] = "other"
+                status, result = self.lookup(self.record(discovery=True), full)
+                self.assertEqual(status, 400, result)
+                self.assertIn(error, result["error"])
+                self.assertNotIn("state", result)
+                self.assertEqual(self.proxy.call_count, 2)
+
+    def test_rejects_partial_reordered_or_malformed_torii_records(self) -> None:
+        full = self.record()
+        entries = full["entries"]
+        for name, invalid in (
+            ("contract", full | {"contract_address": trader_fixture_server.FIXTURE_ROUTER_ADDRESS}),
+            ("selectors", full | {"paths": self.paths[::-1]}),
+            ("order", full | {"entries": entries[::-1]}),
+            ("truncated", full | {"entries": entries[:-1]}),
+            ("offset", full | {"offset": False}),
+            ("limit", full | {"limit": len(entries) - 1}),
+            ("required", self.record(missing={"ClaimInventory"})),
+            ("deadline", self.record(missing={"SeedDeadlineSlot"})),
+            ("flag", full | {"entries": [entries[0] | {"found": 1}, *entries[1:]]}),
+            ("numeric", full | {"entries": [*entries[:2], entries[2] | {"value_json": 5}, *entries[3:]]}),
+            ("extra", full | {"entries": [entries[0] | {"value": "raw"}, *entries[1:]]}),
+        ):
+            with self.subTest(name=name):
+                status, result = self.lookup(self.record(discovery=True), invalid)
+                self.assertEqual(status, 400, result)
+                self.assertFalse(result["ok"])
+                self.assertNotIn("state", result)
+                self.assertEqual(self.proxy.call_count, 2)
+
+    def test_does_not_forward_upstream_connection_details(self) -> None:
+        self.proxy.side_effect = OSError("private connection details")
+        status, result = request_json(self.url, self.body)
+        self.assertEqual(status, 502, result)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("private connection details", result["error"])
 
 
 class TraderUiBackendTests(unittest.TestCase):
@@ -646,7 +838,7 @@ class TraderUiBackendTests(unittest.TestCase):
         state = trader_ui.TraderUiState(self.fixture.root, {"testnet": signer})
         upstream_bodies = iter(["4321", "0", '"4321"'])
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/status/blocks")
             self.assertEqual(method, "GET")
             self.assertEqual(query, {})
@@ -693,6 +885,7 @@ class TraderUiBackendTests(unittest.TestCase):
             "add_margin": {"position_id": "7", "amount": "24"},
             "remove_margin": {"position_id": "7", "amount": "12"},
             "close_position": {"position_id": "7"},
+            "claim_funding_owed": {"position_id": "9007199254740993"},
         }
 
         for entrypoint, payload in canonical_payloads.items():
@@ -721,6 +914,9 @@ class TraderUiBackendTests(unittest.TestCase):
         for entrypoint, payload in (
             ("open_position", retired_open_payload),
             ("modify_position", retired_modify_payload),
+            ("claim_funding_owed", {}),
+            ("claim_funding_owed", {"position_id": "7", "amount": "20"}),
+            ("claim_funding_owed", {"position_id": "7.5"}),
         ):
             with self.subTest(entrypoint=entrypoint, payload="retired"):
                 response = state.submit_call(
@@ -762,6 +958,8 @@ class TraderUiBackendTests(unittest.TestCase):
 
     def test_access_log_redacts_sensitive_query_values(self) -> None:
         class FakeHandler:
+            state = mock.Mock(contract_console_state=mock.Mock(signers={}))
+
             def address_string(self) -> str:
                 return "127.0.0.1"
 
@@ -868,13 +1066,16 @@ class TraderUiBackendTests(unittest.TestCase):
         state = trader_ui.TraderUiState(self.fixture.root, {"testnet": signer})
         captured_payloads: list[dict] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/contracts/call")
             self.assertEqual(method, "POST")
             captured_payloads.append(payload)
             return (
                 200,
-                json.dumps(contract_call_response(submitted=len(captured_payloads) == 2, gas_limit=123456)),
+                json.dumps(contract_call_response(
+                    submitted=len(captured_payloads) == 2, gas_limit=123456,
+                    creation_time_ms=payload["creation_time_ms"],
+                )),
                 "application/json",
             )
 
@@ -913,7 +1114,9 @@ class TraderUiBackendTests(unittest.TestCase):
             captured_payloads[1]["public_key_hex"],
             DETACHED_TEST_PUBLIC_KEY.removeprefix("ed0120"),
         )
-        self.assertEqual(captured_payloads[1]["creation_time_ms"], 1_750_000_000_003)
+        self.assertEqual(captured_payloads[1]["creation_time_ms"], captured_payloads[0]["creation_time_ms"])
+        self.assertEqual([call["transaction_ttl_ms"] for call in captured_payloads], [900_000, 900_000])
+        self.assertEqual(verify_intent.call_args.args[3], captured_payloads[0])
 
     def test_trader_proxy_rejects_json_number_manifest_numeric_arguments(self) -> None:
         self.fixture.write_completed_deploy_evidence()
@@ -1097,7 +1300,7 @@ class TraderUiBackendTests(unittest.TestCase):
         state = trader_ui.TraderUiState(self.fixture.root, {"testnet": signer})
         tx_hash = "66" * 32
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/pipeline/transactions/status")
             self.assertEqual(method, "GET")
             self.assertEqual(query, {"hash": tx_hash, "scope": "global"})

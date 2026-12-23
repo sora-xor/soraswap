@@ -11,6 +11,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -535,8 +536,8 @@ class ContractConsoleFixture:
 
 
 class RunningServer:
-    def __init__(self, state) -> None:
-        self.server = contract_console.ThreadingHTTPServer(("127.0.0.1", 0), contract_console.ContractConsoleHandler)
+    def __init__(self, state, handler=contract_console.ContractConsoleHandler) -> None:
+        self.server = contract_console.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.server.state = state
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
@@ -616,7 +617,7 @@ def make_signer(
         network_id=network_id,
         private_key=private_key,
         public_key=public_key or "ed0120d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        basic_auth=("user", "pass"),
+        basic_auth=("user", "fixture-pass-42"),
         warnings=warnings or [],
         source=source,
     )
@@ -635,7 +636,7 @@ def contract_call_response(
     entrypoint: str,
     submitted: bool,
     gas_limit: int = contract_console.DEFAULT_GAS_LIMIT,
-    creation_time_ms: int = 1_750_000_000_002,
+    creation_time_ms: int,
 ) -> dict[str, object]:
     fee_payment = contract_console.authority_fee_payment_intent(gas_limit)
     fee_payment["value"]["charge_limits"] = [{"kind": {"kind": "nexus", "value": None},
@@ -667,7 +668,7 @@ def contract_call_response(
         "contract_address": contract_address,
         "code_hash_hex": "45" * 32,
         "abi_hash_hex": "67" * 32,
-        "transaction_ttl_ms": None,
+        "transaction_ttl_ms": 900_000,
         "pipeline_status": None,
         "creation_time_ms": creation_time_ms,
         "tx_hash_hex": "ab" * 32 if submitted else None,
@@ -785,6 +786,8 @@ class ContractConsoleTests(unittest.TestCase):
         expected_request = {
             "contract_address": "irohac1bridgefixture",
             "entrypoint": "listing_config",
+            "creation_time_ms": contract_console.browser_call_time_ms(),
+            "transaction_ttl_ms": 900_000,
             "fee_payment": contract_console.authority_fee_payment_intent(
                 contract_console.DEFAULT_GAS_LIMIT
             ),
@@ -793,6 +796,7 @@ class ContractConsoleTests(unittest.TestCase):
             contract_address="irohac1bridgefixture",
             entrypoint="listing_config",
             submitted=False,
+            creation_time_ms=expected_request["creation_time_ms"],
         )
         response["operation_receipt"]["gas_used"] = 1
 
@@ -847,9 +851,13 @@ class ContractConsoleTests(unittest.TestCase):
         request = {"authority": "i105fixture", "contract_address": "irohac1bridgefixture",
                    "entrypoint": "lock_to_remote",
                    "fee_payment": contract_console.authority_fee_payment_intent(contract_console.DEFAULT_GAS_LIMIT)}
-        response = contract_call_response(contract_address=request["contract_address"],
-                                          entrypoint=request["entrypoint"], submitted=False)
-        upstream = mock.Mock(return_value={"ok": True, "response_json": response})
+        def prepare(*, request_payload, **kwargs):
+            return {"ok": True, "response_json": contract_call_response(
+                contract_address=request["contract_address"], entrypoint=request["entrypoint"],
+                submitted=False, creation_time_ms=request_payload["creation_time_ms"],
+            )}
+
+        upstream = mock.Mock(side_effect=prepare)
         with mock.patch.object(contract_console, "verify_local_call_intent",
                                side_effect=ValueError("draft differs from local code")), mock.patch.object(
             contract_console, "sign_transaction_message_ed25519"
@@ -862,6 +870,128 @@ class ContractConsoleTests(unittest.TestCase):
         self.assertIn("differs from local code", result["error"])
         sign.assert_not_called()
         upstream.assert_called_once()
+
+    def test_shell_call_preserves_timing_through_native_verification_and_admission(self) -> None:
+        now = 1_800_000_000_000
+        for ttl in (900_000, 1_800_000, 2_400_000, None):
+            request = {
+                "authority": "i105fixture",
+                "contract_address": "irohac1bridgefixture",
+                "entrypoint": "hajimari",
+                "fee_payment": contract_console.authority_fee_payment_intent(contract_console.DEFAULT_GAS_LIMIT),
+                "creation_time_ms": now - 1234,
+            }
+            if ttl is not None:
+                request["transaction_ttl_ms"] = ttl
+            calls = []
+
+            def upstream(*, mode, request_payload, **kwargs):
+                calls.append(mode)
+                self.assertEqual(request_payload["creation_time_ms"], now - 1234)
+                self.assertEqual("transaction_ttl_ms" in request_payload, ttl is not None)
+                self.assertEqual(request_payload.get("transaction_ttl_ms"), ttl)
+                response = contract_call_response(
+                    contract_address=request["contract_address"], entrypoint=request["entrypoint"],
+                    creation_time_ms=now - 1234, submitted=mode == "call-submit",
+                )
+                response["transaction_ttl_ms"] = ttl
+                return {"ok": True, "response_json": response}
+
+            with self.subTest(ttl=ttl), mock.patch.object(
+                contract_console, "browser_call_time_ms", return_value=now
+            ), mock.patch.object(
+                contract_console, "verify_local_call_intent", return_value="ab" * 32
+            ) as verify, mock.patch.object(
+                contract_console, "sign_transaction_message_ed25519", return_value="fixture"
+            ):
+                result = contract_console.execute_detached_contract_call(
+                    upstream, environment="local", signer=make_signer(environment="local"), torii_url="https://fixture.invalid",
+                    request_payload=request, timeout=10, preserve_shell_timing=True,
+                )
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(verify.call_args.args[3], request)
+                self.assertEqual(calls, ["call-prepare", "call-submit"])
+
+    def test_call_binds_the_signed_lifetime_in_both_responses(self) -> None:
+        request = {"authority": "i105fixture", "contract_address": "irohac1bridgefixture",
+                   "entrypoint": "lock_to_remote",
+                   "fee_payment": contract_console.authority_fee_payment_intent(contract_console.DEFAULT_GAS_LIMIT)}
+        for target in ("call-prepare", "call-submit"):
+            for change in ("missing", "null", "extended", "float", "shifted"):
+                def upstream(*, mode, request_payload, **kwargs):
+                    self.assertEqual(request_payload["transaction_ttl_ms"], 900_000)
+                    response = contract_call_response(
+                        contract_address=request["contract_address"], entrypoint=request["entrypoint"],
+                        creation_time_ms=request_payload["creation_time_ms"], submitted=mode == "call-submit",
+                    )
+                    if mode == target:
+                        if change == "missing":
+                            del response["transaction_ttl_ms"]
+                        elif change == "shifted":
+                            response["creation_time_ms"] += 1
+                        else:
+                            response["transaction_ttl_ms"] = {"null": None, "extended": 900_001, "float": 900_000.0}[change]
+                    return {"ok": True, "response_json": response}
+
+                with self.subTest(target=target, change=change), mock.patch.object(
+                    contract_console, "verify_local_call_intent", return_value="ab" * 32
+                ) as verify, mock.patch.object(
+                    contract_console, "sign_transaction_message_ed25519", return_value="fixture"
+                ) as sign:
+                    result = contract_console.execute_detached_contract_call(
+                        upstream, environment="local", signer=make_signer(environment="local"), torii_url="https://fixture.invalid",
+                        request_payload=request, timeout=10,
+                    )
+                    self.assertFalse(result["ok"])
+                    if target == "call-prepare":
+                        verify.assert_not_called()
+                        sign.assert_not_called()
+                        self.assertEqual(result["error_code"], "contract_call_detached_signing_failed")
+                    else:
+                        self.assertEqual(result["error_code"], "invalid_contract_call_submission_response")
+                        self.assertEqual(result["attempted_tx_hash"], "ab" * 32)
+
+    def test_expired_calls_stop_before_verification_signing_or_submission(self) -> None:
+        request = {"authority": "i105fixture", "contract_address": "irohac1bridgefixture",
+                   "entrypoint": "lock_to_remote",
+                   "fee_payment": contract_console.authority_fee_payment_intent(contract_console.DEFAULT_GAS_LIMIT)}
+        now = contract_console.browser_call_time_ms()
+        for expired_after in ("prepare", "verify", "sign"):
+            def prepare(*, mode, request_payload, **kwargs):
+                self.assertEqual(mode, "call-prepare")
+                self.assertEqual(request_payload["creation_time_ms"], now)
+                if expired_after == "prepare":
+                    clock.return_value = now + 900_000
+                return {"ok": True, "response_json": contract_call_response(
+                    contract_address=request["contract_address"], entrypoint=request["entrypoint"],
+                    creation_time_ms=now, submitted=False,
+                )}
+
+            def verify(*args):
+                if expired_after == "verify":
+                    clock.return_value = now + 900_000
+                return "ab" * 32
+
+            def sign(*args):
+                clock.return_value = now + 900_000
+                return "fixture"
+
+            with self.subTest(expired_after=expired_after), mock.patch.object(
+                contract_console, "browser_call_time_ms", return_value=now
+            ) as clock, mock.patch.object(
+                contract_console, "verify_local_call_intent", side_effect=verify
+            ) as verifier, mock.patch.object(
+                contract_console, "sign_transaction_message_ed25519", side_effect=sign
+            ) as signing:
+                result = contract_console.execute_detached_contract_call(
+                    prepare, environment="local", signer=make_signer(environment="local"), torii_url="https://fixture.invalid",
+                    request_payload=request, timeout=10,
+                )
+                self.assertFalse(result["ok"])
+                self.assertIn("expired", result["error"])
+                self.assertEqual(verifier.called, expired_after != "prepare")
+                self.assertEqual(signing.called, expired_after == "sign")
+                self.assertNotIn("attempted_tx_hash", result)
 
     def test_contract_proxy_rejects_out_of_range_browser_gas_limit(self) -> None:
         signer = make_signer()
@@ -1047,6 +1177,8 @@ class ContractConsoleTests(unittest.TestCase):
 
     def test_access_log_redacts_sensitive_query_values(self) -> None:
         class FakeHandler:
+            state = mock.Mock(signers={})
+
             def address_string(self) -> str:
                 return "127.0.0.1"
 
@@ -2234,7 +2366,7 @@ class ContractConsoleTests(unittest.TestCase):
             {"testnet": make_signer()},
         )
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             calls.append((path, payload))
             body = {
                 "ok": True,
@@ -2705,7 +2837,7 @@ class ContractConsoleTests(unittest.TestCase):
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
         calls: list[tuple[str, str, dict | None]] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(torii_url, "https://taira.sora.org")
             self.assertEqual(method, "GET")
             self.assertIsNone(payload)
@@ -2748,6 +2880,7 @@ class ContractConsoleTests(unittest.TestCase):
             timeout,
             accept="application/json",
             canonical_signer=None,
+            environment=None,
         ):
             self.assertEqual(path, "/v1/assets/definitions/xor%23universal")
             self.assertEqual(method, "GET")
@@ -2792,7 +2925,7 @@ class ContractConsoleTests(unittest.TestCase):
         message_id = "ab" * 32
         observed_paths: list[str] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(method, "GET")
             self.assertEqual(query, {})
             observed_paths.append(path)
@@ -2847,12 +2980,58 @@ class ContractConsoleTests(unittest.TestCase):
             self.assertIn("message_id", payload["error"])
         proxy.assert_not_called()
 
+    def test_live_smoke_checks_native_sccp_profiles_and_limits(self) -> None:
+        capabilities = {
+            "chain_id": contract_console.TAIRA_CHAIN_ID,
+            "network_id": list(bytes.fromhex(TAIRA_NETWORK_ID.removeprefix("hash:").split("#")[0])),
+            "committed_height": 42,
+            "light_client_profiles": [],
+            "limits": {"recent_messages": 50, "outbound_page": 256, "controls_page": 64, "rotations_page": 16},
+        }
+        registry = [
+            {"network": {"network": network, "profile": None}, "route_id": route, "revisions": {}}
+            for network, route in [
+                ("ethereum_mainnet", "taira_eth_xor"), ("bsc_mainnet", "taira_bsc_xor"),
+                ("ton_mainnet", "taira_ton_xor"), ("ton_testnet", "taira_ton_testnet_xor"),
+            ]
+        ]
+
+        class Torii(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(self.server.state[self.path]).encode())
+
+        with RunningServer({"/v1/sccp/capabilities": capabilities, "/v1/sccp/registry": registry}, Torii) as server:
+            def smoke():
+                return subprocess.run(
+                    ["zsh", str(REPO_ROOT / "tests/contract_console_live_smoke.sh")],
+                    env=dict(os.environ, SORASWAP_PUBLIC_ENV="testnet", SORASWAP_IROHA_ROOT=str(REPO_ROOT),
+                             SORASWAP_CONTRACT_CONSOLE_LIVE_TORII_URL=server.base_url,
+                             SORASWAP_RUN_CONTRACT_CONSOLE_LIVE_SMOKE="1", no_proxy="127.0.0.1"),
+                    capture_output=True, text=True, timeout=30,
+                )
+
+            result = smoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("governed_routes=4", result.stdout)
+            registry[-1]["route_id"] = "taira_ton_xor"
+            result = smoke()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("invalid network", result.stderr)
+            registry[-1]["route_id"] = "taira_ton_testnet_xor"
+            del capabilities["limits"]["rotations_page"]
+            result = smoke()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("page limits", result.stderr)
+
     def test_recent_message_proxy_route_passes_through_query(self) -> None:
         signer = make_signer()
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
         observed_calls: list[tuple[str, dict[str, str]]] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(method, "GET")
             observed_calls.append((path, query))
             return 200, json.dumps({"items": [{"message_id_hex": "aa"}]}), "application/json"
@@ -2860,14 +3039,19 @@ class ContractConsoleTests(unittest.TestCase):
         with mock.patch.object(contract_console, "proxy_torii_request", side_effect=fake_proxy):
             with RunningServer(state) as server:
                 status, payload = request_json(
-                    f"{server.base_url}/api/sccp/messages/recent?environment=testnet&limit=7&before=42:1"
+                    f"{server.base_url}/api/sccp/messages/recent?environment=testnet&limit=7&before=42:1&network=ton-testnet"
                 )
+                for invalid in ("ton_testnet", "ton", "ton-testnet&network=ton-mainnet"):
+                    rejected, _ = request_json(
+                        f"{server.base_url}/api/sccp/messages/recent?environment=testnet&network={invalid}"
+                    )
+                    self.assertEqual(rejected, 400)
 
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
         self.assertEqual(
             observed_calls,
-            [("/v1/sccp/messages/recent", {"limit": "7", "before": "42:1"})],
+            [("/v1/sccp/messages/recent", {"limit": "7", "before": "42:1", "network": "ton-testnet"})],
         )
         self.assertEqual(payload["response_json"]["items"][0]["message_id_hex"], "aa")
 
@@ -2876,7 +3060,7 @@ class ContractConsoleTests(unittest.TestCase):
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
         observed_queries: list[dict[str, str]] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/sccp/messages/recent")
             self.assertEqual(method, "GET")
             observed_queries.append(query)
@@ -2943,7 +3127,7 @@ class ContractConsoleTests(unittest.TestCase):
         rejected_hash = "33" * 32
         missing_hash = "44" * 32
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/pipeline/transactions/status")
             self.assertEqual(method, "GET")
             self.assertEqual(accept, "application/json")
@@ -3134,6 +3318,33 @@ class ContractConsoleTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("SORASWAP_ALLOW_TESTNET_MUTATIONS=1", payload["error"])
 
+    def test_manifest_numeric_arguments_use_the_current_abi_scale_and_mantissa_limits(self) -> None:
+        entrypoint = {"name": "example", "params": [
+            {"name": "count", "type_name": "int"},
+            {"name": "amount", "type_name": "quantity"},
+            {"name": "rate", "type_name": "decimal"},
+        ]}
+        record = {"contracts": [{"contract_address": "fixture", "entrypoints": [entrypoint]}]}
+
+        def validate(**payload):
+            contract_console.validate_manifest_numeric_arguments(
+                record, contract_address="fixture", entrypoint_name="example", payload=payload,
+            )
+
+        limit = 1 << 511
+        tick = "0." + "0" * 27 + "1"
+        validate(count=str(-limit), amount=str(limit - 1), rate="-" + tick)
+        validate(count=str(limit - 1), amount=tick, rate=str(-limit))
+        for field, invalid in (
+            ("count", str(limit)), ("count", str(-limit - 1)),
+            ("amount", str(limit)), ("amount", "0." + "0" * 28 + "1"),
+            ("rate", "-" + "0." + "0" * 28 + "1"),
+            ("rate", str(limit) + ".1"), ("count", "9" * 5000),
+        ):
+            with self.subTest(field=field, length=len(invalid)):
+                with self.assertRaisesRegex(ValueError, rf"payload\.{field} for manifest type"):
+                    validate(**{field: invalid})
+
     def test_contract_console_rejects_json_number_manifest_numeric_arguments(self) -> None:
         signer = make_signer(
             private_key=BRIDGE_TEST_PRIVATE_KEY,
@@ -3175,7 +3386,7 @@ class ContractConsoleTests(unittest.TestCase):
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
         captured_payloads: list[dict] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(torii_url, "https://taira.sora.org")
             self.assertEqual(path, "/v1/contracts/call")
             self.assertEqual(method, "POST")
@@ -3184,6 +3395,7 @@ class ContractConsoleTests(unittest.TestCase):
                 contract_address="irohac1bridgefixture",
                 entrypoint="lock_to_remote",
                 submitted=len(captured_payloads) == 2,
+                creation_time_ms=payload["creation_time_ms"],
             )
             return 200, json.dumps(response), "application/json"
 
@@ -3217,7 +3429,10 @@ class ContractConsoleTests(unittest.TestCase):
         self.assertNotIn("gas_limit", captured_payloads[0])
         self.assertNotIn("private_key", json.dumps(captured_payloads))
         self.assertEqual(captured_payloads[1]["public_key_hex"], BRIDGE_TEST_PUBLIC_KEY.removeprefix("ed0120"))
-        self.assertEqual(captured_payloads[1]["creation_time_ms"], 1_750_000_000_002)
+        self.assertEqual(captured_payloads[1]["creation_time_ms"], captured_payloads[0]["creation_time_ms"])
+        self.assertEqual([call["transaction_ttl_ms"] for call in captured_payloads], [900_000, 900_000])
+        self.assertEqual(verify_intent.call_args.args[3], captured_payloads[0])
+        self.assertEqual(payload["detached_signing"]["transaction_ttl_ms"], 900_000)
         self.assertEqual(captured_payloads[1]["fee_payment"]["value"]["charge_limits"][0]["max_amount"], "75")
         self.assertEqual(captured_payloads[1]["transaction_payload_b64"], BRIDGE_TEST_TRANSACTION_B64)
         self.assertNotIn("transaction_payload_b64", captured_payloads[0])
@@ -3267,6 +3482,7 @@ class ContractConsoleTests(unittest.TestCase):
                 contract_address="irohac1bridgefixture",
                 entrypoint="lock_to_remote",
                 submitted=False,
+                creation_time_ms=kwargs["payload"]["creation_time_ms"],
             )
             response["signing_message_b64"] = base64.b64encode(b"x" * 32).decode("ascii")
             return 200, json.dumps(response), "application/json"
@@ -3306,7 +3522,7 @@ class ContractConsoleTests(unittest.TestCase):
         state = contract_console.ContractConsoleState(self.fixture.root, {"production": signer})
         captured_payloads: list[dict] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(torii_url, "https://production.example.invalid")
             self.assertEqual(path, "/v1/contracts/call")
             self.assertEqual(method, "POST")
@@ -3315,6 +3531,7 @@ class ContractConsoleTests(unittest.TestCase):
                 contract_address="irohac1qyqqqqqqqqqqqq8y2pcrtkxvkrn5nt74kjjkjcst6kc56qcqa2dqp",
                 entrypoint="lock_to_remote",
                 submitted=len(captured_payloads) == 2,
+                creation_time_ms=payload["creation_time_ms"],
             )
             return 200, json.dumps(response), "application/json"
 
@@ -3346,7 +3563,7 @@ class ContractConsoleTests(unittest.TestCase):
         signer = make_signer()
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/explorer/transactions")
             self.assertEqual(method, "GET")
             self.assertEqual(query, {"limit": "5"})
@@ -3372,7 +3589,7 @@ class ContractConsoleTests(unittest.TestCase):
         state = contract_console.ContractConsoleState(self.fixture.root, {"testnet": signer})
         observed_queries: list[dict[str, str]] = []
 
-        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None):
+        def fake_proxy(torii_url, path, *, method, payload, query, basic_auth, timeout, accept="application/json", canonical_signer=None, environment=None):
             self.assertEqual(path, "/v1/explorer/transactions")
             self.assertEqual(method, "GET")
             observed_queries.append(query)
@@ -3491,6 +3708,7 @@ class ContractConsoleTests(unittest.TestCase):
                 basic_auth=signer.basic_auth,
                 timeout=1,
                 canonical_signer=signer,
+                environment=signer.environment,
             )
 
         self.assertEqual(status, 200)
@@ -3502,10 +3720,16 @@ class ContractConsoleTests(unittest.TestCase):
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(
             headers["x-iroha-account"],
-            "0x02000120" + BRIDGE_TEST_PUBLIC_KEY.removeprefix("ed0120"),
+            "0x0401e8e885793cf8f8c9b48b2c06414ccadc8ca9490abe2fad797c796e0104e17753"
+            "6156d6a62d923013882c2307bc486e10",
+        )
+        self.assertEqual(
+            headers["x-iroha-public-key"],
+            "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
         )
         self.assertEqual(set(contract_console.CANONICAL_ACCOUNT_AUTH_HEADERS), {
             "X-Iroha-Account",
+            "X-Iroha-Public-Key",
             "X-Iroha-Signature",
             "X-Iroha-Timestamp-Ms",
             "X-Iroha-Nonce",

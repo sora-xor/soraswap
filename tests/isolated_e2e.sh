@@ -110,7 +110,7 @@ isolated_reserve_localnet_dir() {
     echo "isolated local acceptance refuses existing run directory: $(soraswap_display_path "$localnet_dir")" >&2
     return 1
   fi
-  if ! mkdir "$localnet_dir"; then
+  if ! mkdir -m 700 "$localnet_dir"; then
     echo "isolated local acceptance could not reserve new run directory: $(soraswap_display_path "$localnet_dir")" >&2
     return 1
   fi
@@ -346,6 +346,7 @@ isolated_release_port_reservations() {
 
 isolated_cleanup_localnet() {
   local localnet_dir="$1"
+  local reservation_owner="${2:-$1}"
   local stop_script="$localnet_dir/stop.sh"
   local stop_status=0
   local -a pid_files
@@ -355,7 +356,7 @@ isolated_cleanup_localnet() {
   pid_files=("$localnet_dir"/peer*.pid)
   if [[ ! -e "$stop_script" && ! -L "$stop_script" ]]; then
     if (( ${#pid_files[@]} == 0 && ${#isolated_audited_live_pids[@]} == 0 )); then
-      isolated_release_port_reservations "$localnet_dir"
+      isolated_release_port_reservations "$reservation_owner"
       return $?
     fi
     echo "isolated local cleanup failed: generated stop.sh is missing" >&2
@@ -381,7 +382,7 @@ isolated_cleanup_localnet() {
       return "$stop_status"
     fi
     if verification_output="$(isolated_verify_cleanup_postcondition "$localnet_dir" 2>&1)"; then
-      isolated_release_port_reservations "$localnet_dir"
+      isolated_release_port_reservations "$reservation_owner"
       return $?
     else
       verification_status=$?
@@ -410,7 +411,7 @@ isolated_exit_handler() {
   local final_status
 
   trap - EXIT
-  if isolated_cleanup_localnet "$SORASWAP_LOCALNET_DIR"; then
+  if isolated_cleanup_localnet "$SORASWAP_LOCALNET_DIR" "${SORASWAP_LOCALNET_DIR:h}"; then
     cleanup_status=0
   else
     cleanup_status=$?
@@ -431,8 +432,34 @@ isolated_require_disabled_timeout() {
   fi
 }
 
-isolated_main() {
-  local requested_localnet_dir candidate_tag default_localnet_dir selected_ports
+isolated_select_release_node() {
+  # Exporting IROHA3D_BIN opts local_up.sh into explicit-tool mode. Only
+  # auto-select the release node when the whole set is ready to reuse.
+  local default_release_iroha3d="$SORASWAP_IROHA_ROOT/target/release/iroha3d"
+  if [[ -z "${IROHA3D_BIN:-}" ]] && soraswap_localnet_tools_current \
+    "$default_release_iroha3d" "${IROHA_BIN:-$SORASWAP_IROHA_ROOT/target/debug/iroha}" \
+    "${KAGAMI_BIN:-$SORASWAP_IROHA_ROOT/target/debug/kagami}"; then
+    export IROHA3D_BIN="$default_release_iroha3d"
+  fi
+}
+
+isolated_select_run_client() {
+  # Iroha applies its environment overrides even with an explicit --config.
+  unset CHAIN NETWORK_ID TORII_URL ACCOUNT_PROFILE ACCOUNT_PUBLIC_KEY ACCOUNT_PRIVATE_KEY \
+    ACCOUNT_PRIVATE_KEY_FILE ACCOUNT_CHAIN_DISCRIMINANT IROHA_ACCOUNT_CHAIN_DISCRIMINANT
+  unset SORASWAP_AUTHORITY SORASWAP_TORII_URL SORASWAP_PUBLIC_ENV
+  unset SORASWAP_TREASURY_ACCOUNT SORASWAP_LOCAL_TREASURY_CLIENT_CONFIG
+  unset SORASWAP_ORACLE_CLIENT_CONFIG SORASWAP_ACTIVE_ORACLE_CLIENT_CONFIG \
+    SORASWAP_ACTIVE_ORACLE_CLIENT_CONFIG_OWNED SORASWAP_ACTIVE_ORACLE_ACCOUNT
+  unset SORASWAP_ADDRESS_NETWORK_PREFIX SORASWAP_CHAIN_DISCRIMINANT
+  export SORASWAP_CLIENT_CONFIG="$SORASWAP_LOCALNET_DIR/client.toml"
+  export SORASWAP_OPERATOR_PRIVATE_KEY_FILE="$SORASWAP_LOCALNET_DIR/runtime/operator-signer.key"
+  # Avoid signal-based command wrappers during isolated deployment and smoke.
+  export SORASWAP_LEDGER_COMMAND_TIMEOUT_SECS=0 SORASWAP_TX_LOOKUP_COMMAND_TIMEOUT_SECS=0
+}
+
+isolated_run_local() {
+  local requested_localnet_dir candidate_tag default_localnet_dir selected_ports run_dir
   local -a port_pair
 
   if (( $# != 0 )); then
@@ -464,11 +491,13 @@ isolated_main() {
   candidate_tag="$(isolated_candidate_tag)" || return 1
   default_localnet_dir="$(isolated_default_localnet_dir "$candidate_tag")" || return 1
   requested_localnet_dir="${SORASWAP_LOCALNET_DIR:-$default_localnet_dir}"
-  SORASWAP_LOCALNET_DIR="$(isolated_resolve_localnet_dir "$requested_localnet_dir")" || return 1
-  export SORASWAP_LOCALNET_DIR
-  isolated_reserve_localnet_dir "$SORASWAP_LOCALNET_DIR" || return 1
+  run_dir="$(isolated_resolve_localnet_dir "$requested_localnet_dir")" || return 1
+  isolated_reserve_localnet_dir "$run_dir" || return 1
+  # The upstream generator requires a nonexistent output path. Keep the
+  # reservation intact and never give it permission to replace a network.
+  export SORASWAP_LOCALNET_DIR="$run_dir/network"
   trap isolated_exit_handler EXIT
-  echo "isolated local acceptance run directory: $(soraswap_display_path "$SORASWAP_LOCALNET_DIR")"
+  echo "isolated local acceptance run directory: $(soraswap_display_path "$run_dir")"
 
   export SORASWAP_LOCALNET_BASE_API_PORT="${SORASWAP_LOCALNET_BASE_API_PORT:-49180}"
   export SORASWAP_LOCALNET_BASE_P2P_PORT="${SORASWAP_LOCALNET_BASE_P2P_PORT:-49337}"
@@ -477,7 +506,7 @@ isolated_main() {
     "$SORASWAP_LOCALNET_BASE_API_PORT" \
     "$SORASWAP_LOCALNET_BASE_P2P_PORT" \
     "$SORASWAP_ISOLATED_PORT_SELECTION_MAX_ATTEMPTS" \
-    "$SORASWAP_LOCALNET_DIR")" || return 1
+    "$run_dir")" || return 1
   port_pair=("${(@s: :)selected_ports}")
   export SORASWAP_LOCALNET_BASE_API_PORT="${port_pair[1]}"
   export SORASWAP_LOCALNET_BASE_P2P_PORT="${port_pair[2]}"
@@ -489,18 +518,8 @@ isolated_main() {
   export SORASWAP_BOOTSTRAP_SCOPE="${SORASWAP_BOOTSTRAP_SCOPE:-${SORASWAP_DEPLOY_SCOPE:-full}}"
   export SORASWAP_SMOKE_SCOPE="${SORASWAP_SMOKE_SCOPE:-$SORASWAP_BOOTSTRAP_SCOPE}"
 
-  local default_release_iroha3d="$SORASWAP_IROHA_ROOT/target/release/iroha3d"
-  if [[ -z "${IROHA3D_BIN:-}" && -x "$default_release_iroha3d" ]] \
-    && ! path_is_newer_than "$default_release_iroha3d" \
-      "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-      "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-      "$SORASWAP_IROHA_ROOT/crates/irohad" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_core" \
-      "$SORASWAP_IROHA_ROOT/crates/ivm" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_torii"; then
-    export IROHA3D_BIN="$default_release_iroha3d"
-  fi
-  export SORASWAP_IROHA_CLI_BIN="${SORASWAP_IROHA_CLI_BIN:-$SORASWAP_IROHA_ROOT/target/debug/iroha}"
+  isolated_select_release_node
+  export SORASWAP_IROHA_CLI_BIN="${SORASWAP_IROHA_CLI_BIN:-${IROHA_BIN:-$SORASWAP_IROHA_ROOT/target/debug/iroha}}"
   ensure_soraswap_contract_deploy_bin || return 1
   export SORASWAP_CONTRACT_DEPLOY_BIN="$SORASWAP_ACTIVE_CONTRACT_DEPLOY_BIN"
   ensure_account_literal_reencode_bin || return 1
@@ -509,8 +528,8 @@ isolated_main() {
 
   echo "isolated local acceptance ports: API=$SORASWAP_LOCALNET_BASE_API_PORT P2P=$SORASWAP_LOCALNET_BASE_P2P_PORT"
 
-  zsh "$ROOT/scripts/local_up.sh"
-  export SORASWAP_OPERATOR_PRIVATE_KEY_FILE="$SORASWAP_LOCALNET_DIR/runtime/operator-signer.key"
+  isolated_select_run_client
+  zsh "$ROOT/scripts/local_up.sh" --isolated
   if [[ "$SORASWAP_BOOTSTRAP_SCOPE" == full && -z "${SORASWAP_LAUNCHPAD_GUARDIAN_ACCOUNT:-}" ]]; then
     local guardian_keys="$SORASWAP_LOCALNET_DIR/runtime/launchpad-guardian"
     local run_config="$SORASWAP_LOCALNET_DIR/client.toml" network_prefix
@@ -523,13 +542,7 @@ isolated_main() {
     export SORASWAP_LAUNCHPAD_GUARDIAN_ACCOUNT
   fi
   zsh "$ROOT/scripts/deploy_local.sh"
-  SORASWAP_CLIENT_CONFIG="$SORASWAP_LOCALNET_DIR/client.toml" \
-    zsh "$ROOT/scripts/smoke_local.sh"
-
-  if [[ "$SORASWAP_RUN_TESTNET_SMOKE" == "1" ]]; then
-    SORASWAP_CLIENT_CONFIG="$SORASWAP_LOCALNET_DIR/client.toml" \
-      zsh "$ROOT/scripts/smoke_testnet.sh"
-  fi
+  zsh "$ROOT/scripts/smoke_local.sh"
 
   if command -v rg >/dev/null 2>&1; then
     if rg -n "failed to canonicalize default gas asset id" "$SORASWAP_LOCALNET_DIR" -g '*.log' >/dev/null 2>&1; then
@@ -537,6 +550,19 @@ isolated_main() {
       rg -n "failed to canonicalize default gas asset id" "$SORASWAP_LOCALNET_DIR" -g '*.log' >&2 || true
       return 1
     fi
+  fi
+}
+
+isolated_main() {
+  if [[ "${SORASWAP_RUN_TESTNET_SMOKE:-0}" == 1 ]]; then
+    # Finish the local EXIT trap before starting Taira with the caller's
+    # environment. Never pass the generated client or signer to public smoke.
+    ( isolated_run_local "$@" )
+    local local_status="$?"
+    (( local_status == 0 )) || return "$local_status"
+    make -C "$ROOT" smoke-testnet-readonly
+  else
+    isolated_run_local "$@"
   fi
 }
 

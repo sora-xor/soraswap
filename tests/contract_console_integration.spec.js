@@ -104,21 +104,30 @@ test("drives the real Python console server against a local mock Torii", async (
   await expect(page.locator("#payload-input")).toHaveValue(/"decimals": "9"/);
 
   await page.locator("#bridge-action-select").selectOption("lock_to_remote");
-  await page.locator("#bridge-remote-domain-input").fill("1");
-  await page.locator("#bridge-recipient-input").fill("0x1111111111111111111111111111111111111111");
+  await expect(page.locator("#bridge-remote-domain-input")).toHaveValue("0");
+  await expect(page.locator("#bridge-validation-summary")).toContainText("ethereum_mainnet / domain 1");
   await page.locator("#bridge-amount-input").fill("25");
+  await page.locator("#bridge-recipient-input").fill(`0:${"11".repeat(32)}`);
+  await page.locator("#build-bridge-request").click();
+  await expect(page.locator("#bridge-validation-summary")).toContainText("nonzero 0x-prefixed 20-byte hex address");
+  await page.locator("#bridge-recipient-input").fill("0x1111111111111111111111111111111111111111");
   await page.locator("#build-bridge-request").click();
   await page.locator("#run-request").click();
-  await confirmSignedCall(page);
+  const [refreshed] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/bridge/inspect")),
+    confirmSignedCall(page),
+  ]);
+  expect((await refreshed.json()).ok).toBe(true);
 
   await expect(page.locator("#transaction-history-list")).toContainText("contract call");
-  await expect(page.locator("#transaction-history-list")).toContainText("Committed");
-  await expect(page.locator("#request-status")).toContainText("Request succeeded");
+  await expect(page.locator("#transaction-history-list")).toContainText("Applied in block: 42");
+  await expect(page.locator("#request-status")).toContainText("Call applied in block 42");
 
   await page.locator("#proof-lookup-message-id-input").fill("cd".repeat(32));
   await page.locator("#lookup-sccp-all").click();
   await expect(page.locator("#proof-lookup-summary")).toContainText("Loaded SCCP lookup");
   await expect(page.locator("#sccp-message-status-preview")).toContainText("outbound");
+  await expect(page.locator("#sccp-bundle-preview")).toContainText('"certificate"');
 
   await page.locator("#refresh-transaction-history").click();
   await expect(page.locator("#transaction-summary")).toContainText("Remote history:");

@@ -2,8 +2,10 @@ module OptionsFactoryAdminRegressions {
     koto_test { target: "../../contracts/options/factory.ko" }
 
     fixture options_factory_actors {
-        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
-        actor("oracle", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        actor("owner");
+        actor("factory");
+        actor("guardian");
+        actor("oracle");
         grant_seiyaku_permission("oracle", "AssetOps");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "Entry");
@@ -25,13 +27,9 @@ module OptionsFactoryAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
-                oracle_authority: AccountId::parse(
-                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
-                ),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
                 stale_slots: 4,
             },
         );
@@ -59,13 +57,9 @@ module OptionsFactoryAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
-                oracle_authority: AccountId::parse(
-                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
-                ),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
                 stale_slots: 4,
             },
         );
@@ -114,13 +108,9 @@ module OptionsFactoryAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
-                oracle_authority: AccountId::parse(
-                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
-                ),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
                 stale_slots: 4,
             },
         );
@@ -147,13 +137,9 @@ module OptionsFactoryAdminRegressions {
             kotoage: "hajimari",
             arguments: {
                 settlement_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
-                oracle_authority: AccountId::parse(
-                    "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
-                ),
+                factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
+                oracle_authority: test::actor_account("oracle"),
                 stale_slots: 4,
             },
         );

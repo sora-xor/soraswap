@@ -2,7 +2,8 @@ module BridgeGovernanceRegressions {
     koto_test { target: "../../contracts/bridge/sccp_bridge.ko" }
 
     fixture bridge_actors {
-        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        actor("guardian");
+        actor("owner");
         grant_seiyaku_permission("owner", "Entry");
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
@@ -33,12 +34,10 @@ module BridgeGovernanceRegressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_bridge(owner: owner);

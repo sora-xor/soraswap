@@ -15,12 +15,15 @@ use iroha_contract_deploy::{
 use iroha_fs::SelectedRegularFile;
 
 mod call_intent;
+mod contract_rejection;
 mod domain_intent;
 
 const HELP: &str = "soraswap-contract-deploy COMMAND --config FILE [COMMAND OPTIONS]\n\
 Commands:\n\
   verify-call --artifact FILE\n\
-      Verify the prepared signing digest against local code and the JSON call intent on stdin.\n\
+      Verify prepared bytes and digests against local code. Stdin carries a u32 LE JSON length, JSON call intent and raw transaction through EOF.\n\
+  contract-rejection\n\
+      Decode a committed transaction's contract rejection from JSON on stdin, offline.\n\
   asset-id --domain DOMAIN --name NAME\n\
       Emit the canonical asset definition identifier as a JSON string.\n\
   domain-intent --domain DOMAIN --policy FILE\n\
@@ -41,6 +44,7 @@ domain-intent emits the native alias setup request JSON.\n";
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     VerifyCall,
+    ContractRejection,
     DomainIntent,
     AssetId,
     Prepare,
@@ -76,6 +80,7 @@ impl Arguments {
         }
         let command = match command.as_str() {
             "verify-call" => Command::VerifyCall,
+            "contract-rejection" => Command::ContractRejection,
             "domain-intent" => Command::DomainIntent,
             "asset-id" => Command::AssetId,
             "prepare" => Command::Prepare,
@@ -112,6 +117,9 @@ impl Arguments {
         let config = flags
             .remove("--config")
             .ok_or_else(|| eyre!("--config is required"))?;
+        if command == Command::ContractRejection && !flags.is_empty() {
+            bail!("contract-rejection accepts only --config");
+        }
         let journal = flags.remove("--journal").map(PathBuf::from);
         let artifact = flags.remove("--artifact").map(PathBuf::from);
         let alias = flags.remove("--alias");
@@ -121,7 +129,10 @@ impl Arguments {
         let name = flags.remove("--name");
         let offline = matches!(
             command,
-            Command::DomainIntent | Command::AssetId | Command::VerifyCall
+            Command::DomainIntent
+                | Command::AssetId
+                | Command::VerifyCall
+                | Command::ContractRejection
         );
         if !offline && (domain.is_some() || policy.is_some() || name.is_some()) {
             bail!("--domain, --policy and --name apply only to offline identity commands");
@@ -130,6 +141,7 @@ impl Arguments {
             bail!("--journal is required");
         }
         match command {
+            Command::ContractRejection => {}
             Command::VerifyCall => {
                 if artifact.is_none()
                     || journal.is_some()
@@ -230,6 +242,11 @@ fn run(args: Arguments) -> Result<()> {
     if args.command == Command::VerifyCall {
         return call_intent::verify(&config, args.artifact.as_ref().unwrap());
     }
+    if args.command == Command::ContractRejection {
+        let rejection = contract_rejection::decode(std::io::stdin().lock())?;
+        println!("{}", norito::json::to_json(&rejection)?);
+        return Ok(());
+    }
     if args.command == Command::AssetId {
         let domain = iroha_model_base::domain::DomainId::parse_fully_qualified(
             args.domain.as_ref().unwrap(),
@@ -265,7 +282,10 @@ fn run(args: Arguments) -> Result<()> {
         .ok_or_else(|| eyre!("journal path must be UTF-8"))?;
 
     match args.command {
-        Command::DomainIntent | Command::AssetId | Command::VerifyCall => {
+        Command::DomainIntent
+        | Command::AssetId
+        | Command::VerifyCall
+        | Command::ContractRejection => {
             unreachable!("handled before deployment service creation")
         }
         Command::Prepare | Command::Deploy => {
@@ -351,6 +371,35 @@ mod tests {
     #[test]
     fn help_needs_no_client_or_network() {
         assert!(parse(&["--help"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn contract_rejection_requires_only_the_selected_config() {
+        let args = parse(&["contract-rejection", "--config", "client.toml"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.command, Command::ContractRejection);
+        assert!(parse(&["contract-rejection"]).is_err());
+        for flag in [
+            "--artifact",
+            "--journal",
+            "--domain",
+            "--alias",
+            "--name",
+            "--policy",
+            "--fee-payment",
+        ] {
+            assert!(
+                parse(&[
+                    "contract-rejection",
+                    "--config",
+                    "client.toml",
+                    flag,
+                    "other"
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]

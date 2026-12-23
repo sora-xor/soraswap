@@ -1,0 +1,122 @@
+# Public functions reaching each principal operation via local or imported calls.
+# Names are sorted within each operation. See SoraSwap.AssetAccess.origins_iff.
+
+["automation.job_queue"]
+
+["batch_amm.epoch_auction"]
+transfer = ["cancel_order", "settle_order", "submit_order"]
+
+["bridge.sccp_bridge"]
+burn = ["lock_to_remote"]
+mint = ["finalize_inbound"]
+transfer = ["finalize_inbound", "lock_to_remote", "register_bridge_asset"]
+
+["cover.policy_manager"]
+transfer = ["fund_reserve", "push_claim", "register_policy", "route_claim", "withdraw_surplus"]
+
+["dlmm.dlmm_pool"]
+transfer = [
+    "add_position_liquidity",
+    "collect_position_fees",
+    "remove_position_liquidity",
+    "seed_bin",
+    "seed_launchpad_liquidity",
+    "swap_exact_in",
+    "swap_exact_in_base",
+    "swap_exact_in_quote",
+]
+
+["dlmm.dlmm_router"]
+transfer = ["route_exact_in_base", "route_exact_in_quote", "route_swap"]
+
+["dlmm_hooks.hook_manager"]
+transfer = [
+    "cancel_twamm",
+    "claim_twamm",
+    "native_twamm_tick",
+    "remove_stale_twamm",
+    "schedule_twamm",
+]
+
+["escrow.conditional_escrow"]
+transfer = [
+    "accept_escrow",
+    "cancel_escrow",
+    "native_by_call_settle",
+    "open_escrow",
+    "refund_expired",
+]
+
+["farms.farm"]
+transfer = ["claim", "fund_rewards", "stake", "unstake"]
+
+["intents.settlement_router"]
+transfer = ["cancel_intent", "fill_intent", "open_intent"]
+
+["launchpad.liquidity_executor"]
+transfer = ["seed_liquidity"]
+
+["launchpad.sale_factory"]
+mint = ["create_token_sale"]
+register = ["create_token_sale"]
+transfer = [
+    "claim_allocation",
+    "contribute_recorded",
+    "create_token_sale",
+    "deposit_claim_inventory",
+    "deposit_seed_inventory",
+    "finalize_sale_activation",
+    "refund_allocation",
+    "seed_liquidity",
+    "withdraw_inventory",
+]
+
+["margin.portfolio_margin"]
+transfer = ["deposit_collateral", "liquidate_account", "withdraw_collateral"]
+
+["n3x.n3x_hub"]
+burn = ["burn_and_redeem"]
+mint = ["deposit_and_mint"]
+transfer = ["burn_and_redeem", "claim_fees", "deposit_and_mint"]
+
+["operators.registry"]
+transfer = ["accrue_fees", "bond", "claim_fees", "withdraw_bond"]
+
+["options.factory"]
+transfer = [
+    "buy_outperformance",
+    "buy_shout",
+    "close_series",
+    "exercise_outperformance_position",
+    "exercise_shout_position",
+    "fund_series_collateral",
+    "settle_expired_position",
+    "sync_series",
+    "withdraw_series_collateral",
+    "withdraw_surplus",
+]
+
+["perps.perps_engine"]
+transfer = [
+    "add_margin",
+    "claim_funding_owed",
+    "close_position",
+    "fund_collateral_pool",
+    "modify_position",
+    "native_lifecycle_tick",
+    "open_position",
+    "remove_margin",
+    "run_liquidation_pass",
+    "withdraw_collateral_surplus",
+]
+
+["referral.registry"]
+transfer = ["accrue", "claim"]
+
+["rwa.market"]
+transfer = ["cancel_redemption", "request_redemption", "settle_redemption"]
+
+["vaults.manager"]
+burn = ["request_redeem"]
+mint = ["deposit"]
+transfer = ["claim_redeem", "deposit"]

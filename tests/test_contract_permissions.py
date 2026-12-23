@@ -68,7 +68,21 @@ fi
         shell = '''
 source "$SORASWAP_ROOT/scripts/common.sh"
 ensure_iroha_cli_bin() { SORASWAP_ACTIVE_IROHA_CLI_BIN="$GRANTS.cli"; }
-materialize_cli_compatible_config() { mktemp "$GRANTS.config.XXXXXXXX"; }
+materialize_cli_compatible_config() { soraswap_secure_temp_file cli-config; }
+functions[real_unlink_owned_file]=$functions[soraswap_secure_unlink_owned_file]
+soraswap_secure_unlink_owned_file() {
+  if [[ ! -e "$GRANTS.attempts" && "$CASE" == "cleanup replacement" ]]; then
+    mv "$1" "$GRANTS.original"
+    print -r -- unrelated > "$1"
+    chmod 600 "$1"
+  fi
+  print -r -- "$1" >> "$GRANTS.attempts"
+  if [[ "$CASE" == "cleanup retry" && ! -e "$GRANTS.retry" ]]; then
+    touch "$GRANTS.retry"
+    return 1
+  fi
+  real_unlink_owned_file "$1"
+}
 account_permissions_json() {
   [[ "$1" == local.toml && "$2" == operator ]] || return 90
   if [[ -f "$GRANTS" ]]; then
@@ -94,6 +108,8 @@ ensure_local_bootstrap_operator_permissions local.toml operator "$PERMISSIONS"
             ('failed inventory', None, [], 0, '', False, None),
             ('public config', [], [], 0, 'testnet', False, None),
             ('encoder failure', [], [], 0, '', False, None),
+            ('cleanup retry', [], [grant, lifecycle], 0, '', False, None),
+            ('cleanup replacement', [], [grant, lifecycle], 0, '', False, None),
         ]:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 grants_file = Path(directory) / 'submitted.json'
@@ -112,9 +128,18 @@ jq -Rc '[.]'
                          'BEFORE': 'failed' if before is None else json.dumps(before),
                          'AFTER': json.dumps(after), 'SUBMIT_STATUS': str(submit_status),
                          'ENCODE_FAIL': str(int(case == 'encoder failure')),
-                         'GRANTS': str(grants_file)},
+                         'CASE': case, 'TMPDIR': directory, 'GRANTS': str(grants_file)},
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
+                attempts = Path(str(grants_file) + '.attempts')
+                if case.startswith('cleanup '):
+                    first, retry = attempts.read_text().splitlines()
+                    self.assertEqual(first, retry)
+                if case == 'cleanup replacement':
+                    self.assertIn('could not confirm private file cleanup', result.stderr)
+                    self.assertEqual(Path(first).read_text(), 'unrelated\n')
+                else:
+                    self.assertEqual(list(Path(directory).glob('soraswap-cli-config.*')), [])
                 if missing is None:
                     self.assertFalse(grants_file.exists())
                 else:

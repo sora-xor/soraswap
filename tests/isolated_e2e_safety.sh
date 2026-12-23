@@ -34,6 +34,33 @@ expected_default="$ROOT/tmp/iroha-localnet-verify-01234567-20260711T120000Z-4242
 unset SORASWAP_LOCAL_ACCEPTANCE_EXPECTED_GIT_SHA
 [[ "$(isolated_candidate_tag)" == "dev" ]] || fail "development run tag is not dev"
 
+(
+  export SORASWAP_LOCALNET_DIR="$fixture_root/run/network"
+  export SORASWAP_CLIENT_CONFIG="$fixture_root/unrelated.toml" SORASWAP_AUTHORITY=unrelated
+  export SORASWAP_TORII_URL="https://unrelated.example.invalid" SORASWAP_PUBLIC_ENV=production
+  export SORASWAP_OPERATOR_PRIVATE_KEY_FILE="$fixture_root/other.key"
+  export SORASWAP_LEDGER_COMMAND_TIMEOUT_SECS=180 SORASWAP_TX_LOOKUP_COMMAND_TIMEOUT_SECS=2
+  overrides=(CHAIN NETWORK_ID TORII_URL ACCOUNT_PROFILE ACCOUNT_PUBLIC_KEY ACCOUNT_PRIVATE_KEY
+    ACCOUNT_PRIVATE_KEY_FILE ACCOUNT_CHAIN_DISCRIMINANT IROHA_ACCOUNT_CHAIN_DISCRIMINANT
+    SORASWAP_ADDRESS_NETWORK_PREFIX SORASWAP_CHAIN_DISCRIMINANT
+    SORASWAP_TREASURY_ACCOUNT SORASWAP_LOCAL_TREASURY_CLIENT_CONFIG
+    SORASWAP_ORACLE_CLIENT_CONFIG SORASWAP_ACTIVE_ORACLE_CLIENT_CONFIG
+    SORASWAP_ACTIVE_ORACLE_CLIENT_CONFIG_OWNED SORASWAP_ACTIVE_ORACLE_ACCOUNT)
+  for key in "${overrides[@]}"; do export "$key=unrelated"; done
+  isolated_select_run_client
+  for key in "${overrides[@]}"; do
+    (( ! ${+parameters[$key]} )) || fail "isolated deployment inherited $key"
+  done
+  [[ "$(client_config_or_default local)" == "$SORASWAP_LOCALNET_DIR/client.toml" ]] \
+    || fail "isolated deployment inherited another client"
+  [[ "$SORASWAP_OPERATOR_PRIVATE_KEY_FILE" == "$SORASWAP_LOCALNET_DIR/runtime/operator-signer.key" ]] \
+    || fail "isolated operator did not use its own signer"
+  [[ -z "${SORASWAP_AUTHORITY:-}${SORASWAP_TORII_URL:-}${SORASWAP_PUBLIC_ENV:-}" ]] \
+    || fail "isolated deployment inherited a different authority or endpoint"
+  [[ "$SORASWAP_LEDGER_COMMAND_TIMEOUT_SECS" == 0 && "$SORASWAP_TX_LOOKUP_COMMAND_TIMEOUT_SECS" == 0 ]] \
+    || fail "isolated deployment enabled signal-based command timeouts"
+)
+
 matcher_config="$fixture_root/peer0.toml"
 isolated_command_matches_peer_config \
   "$fixture_root/bin/iroha3d --config $matcher_config" "$matcher_config" \
@@ -84,7 +111,14 @@ EOF
   print -r -- "$$" > "$reservation_root/retained/peer0.pid"
   [[ "$(isolated_select_port_pair 48000 49000 3 "$reservation_root/third")" == "48200 49200" ]] \
     || fail "a peer in startup replay lost its unbound ports"
-  rm "$reservation_root/retained/peer0.pid"
+  mkdir "$reservation_root/retained/network"
+  mv "$reservation_root/retained"/peer0.{pid,toml} "$reservation_root/retained/network/"
+  [[ "$(isolated_select_port_pair 48000 49000 4 "$reservation_root/fourth")" == "48300 49300" ]] \
+    || fail "an isolated peer in startup replay lost its unbound ports"
+  rm "$reservation_root/retained/network/peer0.pid"
+  isolated_cleanup_localnet "$reservation_root/fourth/network" "$reservation_root/fourth"
+  [[ "$(isolated_select_port_pair 48300 49300 1 "$reservation_root/fifth")" == "48300 49300" ]] \
+    || fail "cleanup did not release the reserved parent's ports"
   [[ "$(isolated_select_port_pair 48000 49000 3 "$reservation_root/fourth")" == "48000 49000" ]] \
     || fail "stopped run's released ports did not become available"
 )
@@ -329,6 +363,41 @@ handler_cleanup_status=0
 ) >/dev/null 2>&1 || handler_cleanup_status="$?"
 [[ "$handler_cleanup_status" == "72" ]] \
   || fail "exit handler did not surface cleanup failure after a successful run"
+
+(
+  export SORASWAP_RUN_TESTNET_SMOKE=1 SORASWAP_CLIENT_CONFIG="$fixture_root/taira.toml"
+  export SORASWAP_AUTHORITY=taira SORASWAP_OPERATOR_PRIVATE_KEY_FILE="$fixture_root/taira.key"
+  isolated_cleanup_localnet() {
+    print -r -- cleanup >>"$fixture_root/smoke-order"
+    return "$cleanup_result"
+  }
+  isolated_run_local() {
+    export SORASWAP_LOCALNET_DIR="$fixture_root/run/network"
+    trap isolated_exit_handler EXIT
+    isolated_select_run_client
+    print -r -- local >>"$fixture_root/smoke-order"
+    return "$run_result"
+  }
+  make() {
+    [[ "$*" == "-C $ROOT smoke-testnet-readonly" ]] || fail "wrong public smoke target"
+    [[ "$SORASWAP_CLIENT_CONFIG" == "$fixture_root/taira.toml" && "$SORASWAP_AUTHORITY" == taira \
+      && "$SORASWAP_OPERATOR_PRIVATE_KEY_FILE" == "$fixture_root/taira.key" ]] \
+      || fail "testnet smoke inherited a local identity"
+    print -r -- testnet >>"$fixture_root/smoke-order"
+  }
+  run_result=0 cleanup_result=0
+  isolated_main
+  [[ "$(<"$fixture_root/smoke-order")" == $'local\ncleanup\ntestnet' ]] \
+    || fail "public smoke ran before local cleanup"
+  for run_result cleanup_result in 1 0 0 72; do
+    : >"$fixture_root/smoke-order"
+    result=0
+    isolated_main 2>/dev/null || result="$?"
+    (( result == run_result + cleanup_result )) || fail "local failure was swallowed"
+    [[ "$(<"$fixture_root/smoke-order")" == $'local\ncleanup' ]] \
+      || fail "public smoke ran after a local failure"
+  done
+)
 
 empty_path="$fixture_root/empty-path"
 mkdir "$empty_path"

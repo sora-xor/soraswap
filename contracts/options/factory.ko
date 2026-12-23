@@ -104,6 +104,7 @@ seiyaku OptionsFactory {
     state StateMap<int, int> OptFactorySeriesUtilisationBps;
     state StateMap<int, int> OptFactorySeriesBumpActivateBps;
     state StateMap<int, int> OptFactorySeriesBumpDeactivateBps;
+    state StateMap<int, int> OptFactorySeriesBumpActive;
     state StateMap<int, int> OptFactorySeriesPauseThresholdBps;
     state StateMap<int, int> OptFactorySeriesBumpPercentBps;
     state StateMap<int, int> OptFactorySeriesLastSettlementSlot;
@@ -242,6 +243,20 @@ seiyaku OptionsFactory {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: OptFactorySettlementAsset) ==
+                old(ledger::asset::balance(account: source, asset_definition: OptFactorySettlementAsset)) -
+                amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: OptFactorySettlementAsset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: OptFactorySettlementAsset))
+                + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn factory_balance() -> quantity {
@@ -266,6 +281,7 @@ seiyaku OptionsFactory {
         OptFactorySeriesFreeCollateral[series_id] = series_free_collateral(series_id: series_id)
             + amount;
         OptFactoryWriterFreeCollateral = OptFactoryWriterFreeCollateral + amount;
+        prove(OptFactoryWriterFreeCollateral == old(OptFactoryWriterFreeCollateral) + amount);
     }
 
     fn debit_writer(int series_id, quantity amount) {
@@ -274,6 +290,7 @@ seiyaku OptionsFactory {
         require(OptFactoryWriterFreeCollateral >= amount, OptionsFactoryError::ReserveInvariant);
         OptFactorySeriesFreeCollateral[series_id] = free - amount;
         OptFactoryWriterFreeCollateral = OptFactoryWriterFreeCollateral - amount;
+        prove(OptFactoryWriterFreeCollateral == old(OptFactoryWriterFreeCollateral) - amount);
     }
 
     // Pays the writer's whole free balance to the writer and vacates the seat.
@@ -354,14 +371,26 @@ seiyaku OptionsFactory {
         return decimal::to_int_round(value: ratio * 10_000, mode: Rounding::ceil);
     }
 
+    // Inside the band, the previous state determines the next buyer's price.
+    // A zero activation threshold disables the bump. Equal thresholds keep
+    // the inclusive activation rule and have no band.
+    fn update_utilisation(int _ series_id, int _ utilisation) {
+        OptFactorySeriesUtilisationBps[series_id] = utilisation;
+        let activate = OptFactorySeriesBumpActivateBps.get(series_id).unwrap_or(0);
+        let deactivate = OptFactorySeriesBumpDeactivateBps.get(series_id).unwrap_or(0);
+        if activate > 0 && utilisation >= activate {
+            OptFactorySeriesBumpActive[series_id] = 1;
+        } else if activate == 0 || utilisation <= deactivate {
+            OptFactorySeriesBumpActive[series_id] = 0;
+        }
+    }
+
     fn required_premium(int series_id, quantity notional) -> quantity {
         let base = bps_amount(
             amount: notional,
             bps: OptFactorySeriesPremiumBps.get(series_id).unwrap_or(0),
         );
-        let utilisation = OptFactorySeriesUtilisationBps.get(series_id).unwrap_or(0);
-        let activate = OptFactorySeriesBumpActivateBps.get(series_id).unwrap_or(0);
-        if activate > 0 && utilisation >= activate {
+        if OptFactorySeriesBumpActive.get(series_id).unwrap_or(0) == 1 {
             return base
                 + bps_amount(
                     amount: base,
@@ -390,21 +419,32 @@ seiyaku OptionsFactory {
                 - OptFactorySeriesFinalQuoteReturnBps.get(series_id).unwrap_or(0),
             right: 0,
         );
-        let decimal bps_scale = 10_000;
-        let outperformance_rate = decimal::from_int(value: outperformance_bps) / bps_scale;
-        let collateral_rate = decimal::from_int(
-            value: OptFactorySeriesCollateralMultiplierBps.get(series_id).unwrap_or(0),
-        )
-            / bps_scale;
-        return OptFactoryPositionNotional
-            .get(position_id)
-            .unwrap_or(zero_quantity())
-            .mul_div_round(
-                multiplier: outperformance_rate * collateral_rate,
-                divisor: 1,
-                scale: asset_scale(OptFactorySettlementAsset),
+        let scale = asset_scale(OptFactorySettlementAsset);
+        // At 100% outperformance the payout already covers the funded lock.
+        if outperformance_bps >= 10_000 {
+            return OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(zero_quantity());
+        }
+        let notional = OptFactoryPositionNotional.get(position_id).unwrap_or(zero_quantity());
+        let multiplier_bps = OptFactorySeriesCollateralMultiplierBps.get(series_id).unwrap_or(0);
+        // Round once. Below 10^8 units even a scale-28 notional times the
+        // integer spread fits. Otherwise the funded lock bounds the product
+        // of the two basis-point factors.
+        let quantity threshold = 100_000_000;
+        if notional < threshold {
+            let weighted = notional * decimal::from_int(value: outperformance_bps);
+            return weighted.mul_div_round(
+                multiplier: decimal::from_int(value: multiplier_bps),
+                divisor: 100_000_000,
+                scale: scale,
                 mode: Rounding::floor,
             );
+        }
+        return notional.mul_div_round(
+            multiplier: decimal::from_int(value: multiplier_bps * outperformance_bps),
+            divisor: 100_000_000,
+            scale: scale,
+            mode: Rounding::floor,
+        );
     }
 
     fn shout_payout(int position_id, int mark_price_bps) -> quantity {
@@ -417,13 +457,40 @@ seiyaku OptionsFactory {
         if intrinsic_bps <= 0 {
             return zero_quantity();
         }
+        // The writer funded the multiplier at purchase. At or above it,
+        // the uncapped amount can exceed the quantity range before close.
+        if intrinsic_bps >= OptFactorySeriesCollateralMultiplierBps.get(series_id).unwrap_or(0) {
+            return OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(zero_quantity());
+        }
         return bps_amount(
             amount: OptFactoryPositionNotional.get(position_id).unwrap_or(zero_quantity()),
             bps: intrinsic_bps,
         );
     }
 
-    fn close_position(int position_id, quantity desired_payout) -> quantity {
+    fn close_position(int position_id, quantity desired_payout) -> quantity
+        ensures(result <= desired_payout)
+        ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))
+        ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
+        ensures(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0) == 0)
+        ensures(OptFactoryPositionRecordedPayout.get(position_id).unwrap_or(0) == result)
+        ensures(OptFactoryPositionSettlementReady.get(position_id).unwrap_or(0) == 1)
+        ensures(OptFactorySettledPayouts == old(OptFactorySettledPayouts) + result)
+        ensures(
+            OptFactoryReservedCollateral + old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)) == old(OptFactoryReservedCollateral)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? result : 0)
+                    + (who == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)) && coin == OptFactorySettlementAsset ? result : 0))
+        )
+    {
         let collateral = OptFactoryPositionCollateralLocked
             .get(position_id)
             .unwrap_or(zero_quantity());
@@ -449,10 +516,10 @@ seiyaku OptionsFactory {
         let open_notional = OptFactorySeriesOpenNotional.get(series_id).unwrap_or(zero_quantity());
         require(open_notional >= notional, OptionsFactoryError::IndexCorrupt);
         OptFactorySeriesOpenNotional[series_id] = open_notional - notional;
-        OptFactorySeriesUtilisationBps[series_id] = utilisation_bps(
+        update_utilisation(series_id, utilisation_bps(
             series_id: series_id,
             next_open_notional: open_notional - notional,
-        );
+        ));
         release_idle_series(series_id: series_id);
         return payout;
     }
@@ -519,16 +586,19 @@ seiyaku OptionsFactory {
         // premium only, and it is the writer's.
         debit_writer(series_id: series_id, amount: collateral);
         OptFactoryReservedCollateral = OptFactoryReservedCollateral + collateral;
+        // The ledger balance excludes transfers queued by this invocation.
+        // Check all existing liabilities before the premium increases both
+        // custody and the writer's credit in the same atomic transaction.
+        assert_custody_backed();
         move_settlement_asset(
             source: context::authority(),
             destination: OptFactoryAccount,
             amount: premium,
         );
         credit_writer(series_id: series_id, amount: premium);
-        assert_custody_backed();
         OptFactoryPremiumAccrued = OptFactoryPremiumAccrued + premium;
         OptFactorySeriesOpenNotional[series_id] = next_open;
-        OptFactorySeriesUtilisationBps[series_id] = next_utilisation;
+        update_utilisation(series_id, next_utilisation);
         OptFactoryPositionOwner[position_id] = context::authority();
         OptFactoryPositionSeriesId[position_id] = series_id;
         OptFactoryPositionKind[position_id] = expected_kind;
@@ -725,7 +795,21 @@ seiyaku OptionsFactory {
         OptFactoryOracleStaleSlots = stale_slots;
     }
 
-    kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps) {
+    kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps)
+        ensures(context::authority() == old(OptFactoryOwner))
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? amount : 0)
+                    + (who == recipient && coin == OptFactorySettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_owner();
         require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
         // Reserved collateral and the writers' balances are never surplus.
@@ -802,7 +886,27 @@ seiyaku OptionsFactory {
         int collateral_multiplier_bps,
         int expiry_slot,
         int strike_bps,
-    ) authorize(Admin) {
+    ) authorize(Admin)
+        ensures(OptFactorySeriesStatus.get(series_id).unwrap_or(0) == 1)
+        ensures(OptFactorySeriesSettlementReady.get(series_id).unwrap_or(0) == 0)
+        ensures(OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0) == expiry_slot)
+        ensures(old(OptFactorySeriesKind.contains(series_id)) ? !OptFactorySeriesWriter.contains(series_id) : true)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ?
+                        (old(OptFactorySeriesKind.contains(series_id)) ?
+                        old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) : 0) : 0)
+                    + (who == old(OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount)) && coin
+                        == OptFactorySettlementAsset ? (old(OptFactorySeriesKind.contains(series_id)) ?
+                        old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) : 0) : 0))
+        )
+    {
         assert_owner();
         require(option_kind == 1 || option_kind == 2, OptionsFactoryError::InvalidKind);
         require(max_notional > zero_quantity(), OptionsFactoryError::InvalidNotional);
@@ -812,7 +916,6 @@ seiyaku OptionsFactory {
         require(strike_bps > 0, OptionsFactoryError::InvalidStrike);
         if !OptFactorySeriesKind.contains(series_id) {
             OptFactorySeriesOpenNotional[series_id] = zero_quantity();
-            OptFactorySeriesUtilisationBps[series_id] = 0;
             OptFactorySeriesBumpActivateBps[series_id] = 8_000;
             OptFactorySeriesBumpDeactivateBps[series_id] = 6_000;
             OptFactorySeriesPauseThresholdBps[series_id] = 9_500;
@@ -834,6 +937,7 @@ seiyaku OptionsFactory {
         }
         // Each round starts unsettled, so an earlier round's result can never pay
         // this round's positions. The oracle slot stays as the replay floor.
+        update_utilisation(series_id, 0);
         OptFactorySeriesLastSettlementSlot[series_id] = 0;
         OptFactorySeriesAttestationHash[series_id] = 0;
         OptFactorySeriesFinalMark[series_id] = zero_decimal();
@@ -875,11 +979,30 @@ seiyaku OptionsFactory {
         OptFactorySeriesBumpDeactivateBps[series_id] = bump_deactivate_bps;
         OptFactorySeriesPauseThresholdBps[series_id] = pause_threshold_bps;
         OptFactorySeriesBumpPercentBps[series_id] = bump_percent_bps;
+        update_utilisation(series_id, OptFactorySeriesUtilisationBps.get(series_id).unwrap_or(0));
     }
 
     // The first account to fund a round is its writer; no other account can
     // fund it while the writer has a balance or an open position.
-    kotoage fn fund_series_collateral(int series_id, quantity amount) authorize(AssetOps) {
+    kotoage fn fund_series_collateral(int series_id, quantity amount) authorize(AssetOps)
+        ensures(amount > 0)
+        ensures(OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount) == context::authority())
+        ensures(
+            OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0) == old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) + amount
+        )
+        ensures(OptFactoryWriterFreeCollateral == old(OptFactoryWriterFreeCollateral) + amount)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == OptFactorySettlementAsset ? amount : 0)
+                    + (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_risk_on();
         assert_series_open(series_id: series_id);
         require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
@@ -892,7 +1015,22 @@ seiyaku OptionsFactory {
 
     // The writer takes free balance: collateral no open position reserves,
     // premiums and collateral that settlements released.
-    kotoage fn withdraw_series_collateral(int series_id, quantity amount) authorize(AssetOps) {
+    kotoage fn withdraw_series_collateral(int series_id, quantity amount) authorize(AssetOps)
+        ensures(
+            context::authority() == old(OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? amount : 0)
+                    + (who == context::authority() && coin == OptFactorySettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(amount > zero_quantity(), OptionsFactoryError::InvalidCollateral);
         require(
             OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount)
@@ -910,7 +1048,23 @@ seiyaku OptionsFactory {
 
     // Anyone can close an expired series that has no open position. Its
     // writer is paid whatever is left and its live slot is freed.
-    kotoage fn close_series(int series_id) authorize(AssetOps) {
+    kotoage fn close_series(int series_id) authorize(AssetOps)
+        ensures(old(OptFactorySeriesOpenNotional.get(series_id).unwrap_or(0)) == 0)
+        ensures(context::block_height() >= old(OptFactorySeriesExpirySlot.get(series_id).unwrap_or(0)))
+        ensures(!OptFactorySeriesWriter.contains(series_id))
+        ensures(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0) == 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) : 0)
+                    + (who == old(OptFactorySeriesWriter.get(series_id).unwrap_or(OptFactoryAccount)) && coin == OptFactorySettlementAsset ? old(OptFactorySeriesFreeCollateral.get(series_id).unwrap_or(0)) : 0))
+        )
+    {
         assert_series_exists(series_id: series_id);
         require(
             OptFactorySeriesStatus.get(series_id).unwrap_or(0) != 0,
@@ -929,11 +1083,63 @@ seiyaku OptionsFactory {
         release_idle_series(series_id: series_id);
     }
 
-    kotoage fn buy_shout(int series_id, quantity notional) authorize(AssetOps) -> int {
+    kotoage fn buy_shout(int series_id, quantity notional) authorize(AssetOps) -> int
+        ensures(notional > 0)
+        ensures(OptFactoryPositionOwner.get(result).unwrap_or(OptFactoryOwner) == context::authority())
+        ensures(OptFactoryPositionStatus.get(result).unwrap_or(0) == 1)
+        ensures(OptFactoryPositionKind.get(result).unwrap_or(0) == 1)
+        ensures(OptFactoryPositionSeriesId.get(result).unwrap_or(0) == series_id)
+        ensures(OptFactoryPositionNotional.get(result).unwrap_or(0) == notional)
+        ensures(OptFactoryPositionCollateralLocked.get(result).unwrap_or(0) >= notional)
+        ensures(OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) > 0)
+        ensures(
+            OptFactoryReservedCollateral == old(OptFactoryReservedCollateral) + OptFactoryPositionCollateralLocked.get(result).unwrap_or(0)
+        )
+        ensures(
+            OptFactoryPremiumAccrued == old(OptFactoryPremiumAccrued) + OptFactoryPositionPremiumPaid.get(result).unwrap_or(0)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == OptFactorySettlementAsset ? OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) : 0)
+                    + (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) : 0))
+        )
+    {
         return buy_position(series_id: series_id, expected_kind: 1, notional: notional);
     }
 
-    kotoage fn buy_outperformance(int series_id, quantity notional) authorize(AssetOps) -> int {
+    kotoage fn buy_outperformance(int series_id, quantity notional) authorize(AssetOps) -> int
+        ensures(notional > 0)
+        ensures(OptFactoryPositionOwner.get(result).unwrap_or(OptFactoryOwner) == context::authority())
+        ensures(OptFactoryPositionStatus.get(result).unwrap_or(0) == 1)
+        ensures(OptFactoryPositionKind.get(result).unwrap_or(0) == 2)
+        ensures(OptFactoryPositionSeriesId.get(result).unwrap_or(0) == series_id)
+        ensures(OptFactoryPositionNotional.get(result).unwrap_or(0) == notional)
+        ensures(OptFactoryPositionCollateralLocked.get(result).unwrap_or(0) >= notional)
+        ensures(OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) > 0)
+        ensures(
+            OptFactoryReservedCollateral == old(OptFactoryReservedCollateral) + OptFactoryPositionCollateralLocked.get(result).unwrap_or(0)
+        )
+        ensures(
+            OptFactoryPremiumAccrued == old(OptFactoryPremiumAccrued) + OptFactoryPositionPremiumPaid.get(result).unwrap_or(0)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == OptFactorySettlementAsset ? OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) : 0)
+                    + (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? OptFactoryPositionPremiumPaid.get(result).unwrap_or(0) : 0))
+        )
+    {
         return buy_position(series_id: series_id, expected_kind: 2, notional: notional);
     }
 
@@ -993,7 +1199,30 @@ seiyaku OptionsFactory {
         );
     }
 
-    kotoage fn exercise_shout_position(int position_id) authorize(AssetOps) -> quantity {
+    kotoage fn exercise_shout_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(context::authority() == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)))
+        ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
+        ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
+        ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))
+        ensures(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0) == 0)
+        ensures(OptFactoryPositionRecordedPayout.get(position_id).unwrap_or(0) == result)
+        ensures(OptFactoryPositionSettlementReady.get(position_id).unwrap_or(0) == 1)
+        ensures(OptFactorySettledPayouts == old(OptFactorySettledPayouts) + result)
+        ensures(
+            OptFactoryReservedCollateral + old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)) == old(OptFactoryReservedCollateral)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? result : 0)
+                    + (who == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)) && coin == OptFactorySettlementAsset ? result : 0))
+        )
+    {
         assert_position_owner(position_id: position_id);
         require(
             OptFactoryPositionKind.get(position_id).unwrap_or(0) == 1,
@@ -1024,7 +1253,30 @@ seiyaku OptionsFactory {
         return close_position(position_id: position_id, desired_payout: desired_payout);
     }
 
-    kotoage fn exercise_outperformance_position(int position_id) authorize(AssetOps) -> quantity {
+    kotoage fn exercise_outperformance_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(context::authority() == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)))
+        ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
+        ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
+        ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))
+        ensures(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0) == 0)
+        ensures(OptFactoryPositionRecordedPayout.get(position_id).unwrap_or(0) == result)
+        ensures(OptFactoryPositionSettlementReady.get(position_id).unwrap_or(0) == 1)
+        ensures(OptFactorySettledPayouts == old(OptFactorySettledPayouts) + result)
+        ensures(
+            OptFactoryReservedCollateral + old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)) == old(OptFactoryReservedCollateral)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? result : 0)
+                    + (who == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)) && coin == OptFactorySettlementAsset ? result : 0))
+        )
+    {
         assert_position_owner(position_id: position_id);
         require(
             OptFactoryPositionKind.get(position_id).unwrap_or(0) == 2,
@@ -1036,7 +1288,29 @@ seiyaku OptionsFactory {
     // Anyone can settle an open position of either kind once its series has
     // its final result. The owner is paid what is due and the writer gets the
     // rest of the position's collateral back.
-    kotoage fn settle_expired_position(int position_id) authorize(AssetOps) -> quantity {
+    kotoage fn settle_expired_position(int position_id) authorize(AssetOps) -> quantity
+        ensures(old(OptFactoryPositionStatus.get(position_id).unwrap_or(0)) == 1)
+        ensures(OptFactoryPositionStatus.get(position_id).unwrap_or(0) == 2)
+        ensures(result <= old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)))
+        ensures(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0) == 0)
+        ensures(OptFactoryPositionRecordedPayout.get(position_id).unwrap_or(0) == result)
+        ensures(OptFactoryPositionSettlementReady.get(position_id).unwrap_or(0) == 1)
+        ensures(OptFactorySettledPayouts == old(OptFactorySettledPayouts) + result)
+        ensures(
+            OptFactoryReservedCollateral + old(OptFactoryPositionCollateralLocked.get(position_id).unwrap_or(0)) == old(OptFactoryReservedCollateral)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == OptFactoryAccount && coin == OptFactorySettlementAsset ? result : 0)
+                    + (who == old(OptFactoryPositionOwner.get(position_id).unwrap_or(OptFactoryOwner)) && coin == OptFactorySettlementAsset ? result : 0))
+        )
+    {
         assert_position_exists(position_id: position_id);
         return settle_at_series_result(position_id: position_id);
     }
@@ -1144,6 +1418,18 @@ seiyaku OptionsFactory {
             OptFactorySeriesPauseThresholdBps.get(series_id).unwrap_or(0),
             OptFactorySeriesBumpPercentBps.get(series_id).unwrap_or(0),
             OptFactorySeriesLastSettlementSlot.get(series_id).unwrap_or(0)
+        );
+    }
+
+    // Utilisation alone cannot identify the premium inside the guard band.
+    view fn series_guard(int series_id) authorize(anyone) -> (int, int, int, int, int) {
+        assert_series_exists(series_id: series_id);
+        return (
+            OptFactorySeriesBumpActivateBps.get(series_id).unwrap_or(0),
+            OptFactorySeriesBumpDeactivateBps.get(series_id).unwrap_or(0),
+            OptFactorySeriesPauseThresholdBps.get(series_id).unwrap_or(0),
+            OptFactorySeriesBumpPercentBps.get(series_id).unwrap_or(0),
+            OptFactorySeriesBumpActive.get(series_id).unwrap_or(0)
         );
     }
 

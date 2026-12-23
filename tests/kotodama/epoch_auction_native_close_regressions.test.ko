@@ -1,0 +1,161 @@
+module EpochAuctionNativeCloseRegressions {
+    koto_test { target: "../../contracts/batch_amm/epoch_auction.ko" }
+
+    // Every test here drives the auction through its public entry points with
+    // real balances: custody is a separate account and the seiyaku holds the
+    // transfer permission for both assets.
+    fixture auction_market {
+        actor("owner");
+        actor("custody");
+        actor("bidder");
+        actor("asker");
+        caller("owner");
+        grant_permission("owner", "read_assets:bidder");
+        grant_permission("owner", "read_assets:asker");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("bidder", "AssetOps");
+        grant_seiyaku_permission("asker", "AssetOps");
+        grant_seiyaku_permission("custody", "AssetOps");
+        set_balance("bidder", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000);
+        set_balance("asker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("custody", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 500);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn base_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn quote_asset() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn open_auction() {
+        test::set_block_height(height: 1);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                guardian: test::actor_account("custody"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_paused", arguments: {});
+    }
+
+    fn configure(int epoch_id, int start_slot, int end_slot, int max_orders) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: epoch_id,
+                start_slot: start_slot,
+                end_slot: end_slot,
+                lower_tick: 1000000,
+                upper_tick: 3000000,
+                tick_step: 1000000,
+                max_orders: max_orders,
+            },
+        );
+    }
+
+    fn bid(Name order_id, quantity amount, int limit_tick) {
+        test::invoke_kotoage_as(
+            actor: "bidder",
+            kotoage: "submit_order",
+            arguments: { order_id: order_id, side: 1, amount: amount, limit_tick: limit_tick },
+        );
+    }
+
+    fn ask(Name order_id, quantity amount, int limit_tick) {
+        test::invoke_kotoage_as(
+            actor: "asker",
+            kotoage: "submit_order",
+            arguments: { order_id: order_id, side: 2, amount: amount, limit_tick: limit_tick },
+        );
+    }
+
+    fn close_at(int slot) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+    }
+
+
+    // The grid that scripts/bootstrap_contract_state.sh configures by default:
+    // ticks 900000..1100000, step 10000 (21 prices), 32 orders.
+    fn configure_bootstrap_epoch() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 1, start_slot: 1, end_slot: 10, lower_tick: 900000,
+                upper_tick: 1100000, tick_step: 10000, max_orders: 32,
+            },
+        );
+    }
+
+    fn close_from(int slot) {
+        test::set_block_height(height: slot);
+        for _call in range(64) {
+            if EpochStatus == 1 {
+                test::invoke_kotoage_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+            }
+        }
+        test::assert_eq(actual: EpochStatus, expected: 2);
+    }
+
+    // The pre-commit trigger continues the sweep block by block.
+    #[test(fixture = "auction_market")]
+    fn native_close_finishes_a_full_default_book() {
+        open_auction();
+        configure_bootstrap_epoch();
+        bid(Name::parse("n0"), 7, 1100000);
+        ask(Name::parse("n1"), 2, 900000);
+        bid(Name::parse("n2"), 9, 1100000);
+        ask(Name::parse("n3"), 4, 900000);
+        bid(Name::parse("n4"), 11, 1100000);
+        ask(Name::parse("n5"), 1, 900000);
+        bid(Name::parse("n6"), 8, 1100000);
+        ask(Name::parse("n7"), 3, 900000);
+        bid(Name::parse("n8"), 10, 1100000);
+        ask(Name::parse("n9"), 5, 900000);
+        bid(Name::parse("n10"), 7, 1100000);
+        ask(Name::parse("n11"), 2, 900000);
+        bid(Name::parse("n12"), 9, 1100000);
+        ask(Name::parse("n13"), 4, 900000);
+        bid(Name::parse("n14"), 11, 1100000);
+        ask(Name::parse("n15"), 1, 900000);
+        bid(Name::parse("n16"), 8, 1100000);
+        ask(Name::parse("n17"), 3, 900000);
+        bid(Name::parse("n18"), 10, 1100000);
+        ask(Name::parse("n19"), 5, 900000);
+        bid(Name::parse("n20"), 7, 1100000);
+        ask(Name::parse("n21"), 2, 900000);
+        bid(Name::parse("n22"), 9, 1100000);
+        ask(Name::parse("n23"), 4, 900000);
+        bid(Name::parse("n24"), 11, 1100000);
+        ask(Name::parse("n25"), 1, 900000);
+        bid(Name::parse("n26"), 8, 1100000);
+        ask(Name::parse("n27"), 3, 900000);
+        bid(Name::parse("n28"), 10, 1100000);
+        ask(Name::parse("n29"), 5, 900000);
+        bid(Name::parse("n30"), 7, 1100000);
+        ask(Name::parse("n31"), 2, 900000);
+        var blocks = 0;
+        for i in range(20) {
+            if EpochStatus == 1 {
+                test::set_block_height(height: 10 + i);
+                test::invoke_kotoage_as(actor: "owner", kotoage: "native_epoch_auction_close", arguments: {});
+                blocks = blocks + 1;
+            }
+        }
+        test::assert_eq(actual: EpochStatus, expected: 2);
+        test::assert_eq(actual: blocks, expected: 12);
+        test::invoke_kotoage_as(actor: "asker", kotoage: "settle_order", arguments: { order_id: Name::parse("n31") });
+    }
+}

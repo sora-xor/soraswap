@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+// Withdrawal-only mode closes every path that takes funds in or releases buyer
+// payments. Refunds, claims and inventory withdrawals stay open.
+module LaunchpadWithdrawalOnlyRegressions {
+    koto_test { target: "../../contracts/launchpad/sale_factory.ko" }
+
+    fixture sale_actors {
+        actor("owner");
+        actor("guardian");
+        actor("seller");
+        actor("buyer");
+        actor("treasury");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("guardian", "Admin");
+        grant_seiyaku_permission("seller", "AssetOps");
+        grant_seiyaku_permission("seller", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        caller("owner");
+        register_account("treasury");
+        grant_permission("owner", "read_assets:seiyaku_subject");
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        set_balance("seller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
+        grant_seiyaku_transfer_effect_permission("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("seller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+    }
+
+    #[test(fixture = "sale_actors")]
+    fn withdrawal_only_refuses_new_inventory() {
+        let xor = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        let token = AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {
+            executor_contract: b"\x01", guardian: test::actor_account("guardian"),
+        });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        ExecutorBaseAsset[SeedExecutorContract] = xor;
+        ExecutorQuoteAsset[SeedExecutorContract] = token;
+        test::invoke_kotoage_as(actor: "seller", kotoage: "init_sale", arguments: {
+            sale: Name::parse("sale"), sale_asset: token, payment_asset: xor,
+            treasury: test::actor_account("treasury"), unit_price: 1, soft_cap: 5000, hard_cap: 10000,
+            claim_start_slot: 100, claim_end_slot: 200,
+        });
+        test::invoke_kotoage_as(actor: "buyer", kotoage: "contribute_recorded", arguments: {
+            sale: Name::parse("sale"), allocation: Name::parse("alloc"), payment_amount: 10000,
+        });
+        test::invoke_kotoage_as(actor: "seller", kotoage: "deposit_claim_inventory", arguments: {
+            sale: Name::parse("sale"), amount: 10000,
+        });
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::assert_eq(actual: FactoryWithdrawalOnly, expected: 1);
+        test::expect_reject_as(actor: "seller", kotoage: "deposit_seed_inventory",
+            arguments: { sale: Name::parse("sale"), amount: 1 }, expected: SaleFactoryError::WithdrawalOnly);
+        test::expect_reject_as(actor: "seller", kotoage: "deposit_claim_inventory",
+            arguments: { sale: Name::parse("sale"), amount: 1 }, expected: SaleFactoryError::WithdrawalOnly);
+    }
+
+    #[test(fixture = "sale_actors")]
+    fn withdrawal_only_refuses_to_release_buyer_payments() {
+        let xor = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        let token = AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {
+            executor_contract: b"\x01", guardian: test::actor_account("guardian"),
+        });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        ExecutorBaseAsset[SeedExecutorContract] = xor;
+        ExecutorQuoteAsset[SeedExecutorContract] = token;
+        test::invoke_kotoage_as(actor: "seller", kotoage: "init_sale", arguments: {
+            sale: Name::parse("sale"), sale_asset: token, payment_asset: xor,
+            treasury: test::actor_account("treasury"), unit_price: 1, soft_cap: 5000, hard_cap: 10000,
+            claim_start_slot: 100, claim_end_slot: 200,
+        });
+        test::invoke_kotoage_as(actor: "buyer", kotoage: "contribute_recorded", arguments: {
+            sale: Name::parse("sale"), allocation: Name::parse("alloc"), payment_amount: 10000,
+        });
+        test::invoke_kotoage_as(actor: "seller", kotoage: "deposit_claim_inventory", arguments: {
+            sale: Name::parse("sale"), amount: 10000,
+        });
+        test::invoke_kotoage_as(actor: "guardian", kotoage: "enter_withdrawal_only", arguments: {});
+        test::assert_eq(actual: FactoryWithdrawalOnly, expected: 1);
+        SeedInventory[Name::parse("sale")] = 1;
+        test::invoke_kotoage_as(actor: "seller", kotoage: "configure_seed_liquidity",
+            arguments: { sale: Name::parse("sale"), payment_amount: 1, sale_amount: 1 });
+        test::expect_reject_as(actor: "seller", kotoage: "finalize_sale_activation",
+            arguments: { sale: Name::parse("sale"), claim_inventory_amount: 0 }, expected: SaleFactoryError::WithdrawalOnly);
+    }
+}

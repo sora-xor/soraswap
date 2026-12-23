@@ -1,10 +1,12 @@
 const BRIDGE_CONTRACT_KEY = "bridge.sccp_bridge";
 const DEFAULT_GAS_LIMIT = 1500000;
+const NESTED_VIEW_GAS_LIMIT = 50_000_000;
 const DEFAULT_TRANSACTION_POLL_INTERVAL_MS = 4000;
 const DEFAULT_TRANSACTION_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 const TRANSACTION_TIMEOUT_STATUS = "TimedOut";
-const SUCCESS_STATUSES = new Set(["Approved", "Committed", "Applied"]);
+const TRANSACTION_HASH = /^(?!0{64}$)[0-9a-f]{64}$/;
 const FAILURE_STATUSES = new Set(["Rejected", "Expired"]);
+const TAIRA_CHAIN_ID = "fc56984b-2be7-431d-840e-21514d1883f0";
 const TAIRA_XOR_ALIAS = "xor#universal";
 const TAIRA_XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
 const TAIRA_XOR_SCALE = 9;
@@ -17,6 +19,8 @@ const STORAGE_KEYS = {
 
 const state = {
   catalog: null,
+  catalogReady: false,
+  catalogRequest: 0,
   environments: [],
   currentEnvironment: null,
   currentContracts: [],
@@ -35,7 +39,9 @@ const state = {
     messageStatus: null,
   },
   remoteTransactionHistory: null,
-  pollTimers: new Map(),
+  transactionPolls: new Map(),
+  activeRequest: null,
+  requestHash: null,
   local: {
     recentRequests: loadStorage(STORAGE_KEYS.recentRequests, []),
     transactionStatuses: loadStorage(STORAGE_KEYS.transactionStatuses, {}),
@@ -148,7 +154,11 @@ function loadStorage(key, fallback) {
 }
 
 function saveStorage(key, value) {
-  window.localStorage.setItem(key, JSON.stringify(value));
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    console.warn("Browser storage unavailable. Keeping the operator session in memory.", error);
+  }
 }
 
 function persistLocalState() {
@@ -194,10 +204,13 @@ const SENSITIVE_JSON_KEYS = new Set([
   "secret",
   "mnemonic",
   "token",
+  "accesstoken",
+  "refreshtoken",
   "apitoken",
   "apikey",
   "authorization",
   "bearertoken",
+  "clientsecret",
   "password",
   "passphrase",
 ]);
@@ -240,7 +253,7 @@ function renderConfirmationDetails(rows) {
 
 function confirmSignedMutation(details) {
   if (!signedConfirmationDialog || typeof signedConfirmationDialog.showModal !== "function") {
-    return Promise.resolve(window.confirm("Confirm signed call?"));
+    return Promise.resolve(window.confirm(["Confirm signed call?", details.warningText].filter(Boolean).join("\n")));
   }
 
   const rows = [
@@ -478,10 +491,32 @@ function currentAuthority() {
   return authorityInput.value.trim() || state.currentEnvironment?.signer?.authority || "";
 }
 
+function readIdentity(environment, authority) {
+  return environment?.name && authority
+    ? JSON.stringify([environment.name, environment.chain_fingerprint?.chain || "", environment.torii_url, authority])
+    : "";
+}
+
 function currentReadIdentity() {
-  const environment = requestEnvironmentName();
-  const authority = currentAuthority();
-  return environment && authority ? `${environment}\u0000${authority}` : "";
+  return readIdentity(state.currentEnvironment, currentAuthority());
+}
+
+function trackerMatchesCatalog(tracker) {
+  // Environment names can be reused for a different deployment after a restart.
+  if (!state.catalogReady || !tracker?.scopeKey) return false;
+  const environment = state.environments.find((item) => item.name === tracker.environment);
+  return tracker.scopeKey === readIdentity(environment, environment?.signer?.authority);
+}
+
+function clearInvocationDraft() {
+  state.requestHash = null;
+  payloadInput.value = "";
+  gasLimitInput.value = "";
+  contractAddressInput.value = state.currentContract?.contract_address || "";
+  bridgeVaultAccountInput.value = "";
+  bridgeRecipientInput.value = "";
+  bridgeAmountInput.value = "";
+  setRequestAndResponsePreview();
 }
 
 function clearRemoteReadCaches() {
@@ -502,6 +537,10 @@ function synchronizeReadIdentity() {
   const nextIdentity = currentReadIdentity();
   if (state.readIdentity === nextIdentity) {
     return nextIdentity;
+  }
+  if (state.readIdentity !== null) {
+    clearInvocationDraft();
+    setBanner(requestStatus, "Deployment or authority changed. Review a new request.", "muted");
   }
   state.readIdentity = nextIdentity;
   clearRemoteReadCaches();
@@ -548,7 +587,7 @@ function isExplicitRemoteHistoryUnavailable(response, result) {
   return result.error_code == null || result.error_code === result.unsupported_reason;
 }
 
-function validateAssetDefinitionScale(result, selector) {
+function validateAssetDefinitionScale(result, selector, chain) {
   const definition = result?.response_json;
   if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
     throw new Error("Asset definition response_json must be an object.");
@@ -566,11 +605,11 @@ function validateAssetDefinitionScale(result, selector) {
   ) {
     throw new Error("Asset definition spec.scale must be the exact JSON integer from 0 through 28.");
   }
+  const binding = definition.alias_binding;
   if (selector.includes("#")) {
     if (definition.alias !== selector) {
       throw new Error("Asset definition response is not bound to the requested alias.");
     }
-    const binding = definition.alias_binding;
     if (
       !binding
       || typeof binding !== "object"
@@ -580,18 +619,21 @@ function validateAssetDefinitionScale(result, selector) {
     ) {
       throw new Error("Asset definition alias binding is not active for the requested alias.");
     }
-    if (
-      selector === TAIRA_XOR_ALIAS
-      && (
-        definition.id !== TAIRA_XOR_ASSET_DEFINITION_ID
-        || binding.status !== "permanent"
-        || spec.scale !== TAIRA_XOR_SCALE
-      )
-    ) {
-      throw new Error("Taira XOR must resolve to its exact permanent asset definition with scale 9.");
-    }
   } else if (definition.id !== selector) {
     throw new Error("Asset definition response id does not match the requested selector.");
+  }
+  if (
+    chain === TAIRA_CHAIN_ID
+    && (definition.alias === TAIRA_XOR_ALIAS || definition.id === TAIRA_XOR_ASSET_DEFINITION_ID)
+    && (
+      definition.id !== TAIRA_XOR_ASSET_DEFINITION_ID
+      || definition.alias !== TAIRA_XOR_ALIAS
+      || binding?.alias !== TAIRA_XOR_ALIAS
+      || binding?.status !== "permanent"
+      || spec.scale !== TAIRA_XOR_SCALE
+    )
+  ) {
+    throw new Error("Taira XOR must resolve to its exact permanent asset definition with scale 9.");
   }
   return {
     selector,
@@ -630,11 +672,11 @@ async function resolveBridgeAssetDefinition({ silent = false } = {}) {
   const { response, result } = await requestJson(
     `/api/assets/definitions/${encodeURIComponent(selector)}?${new URLSearchParams({ environment }).toString()}`,
   );
-  requireCompleteProxyRead(response, result, "Asset definition lookup");
-  const resolution = validateAssetDefinitionScale(result, selector);
   if (!isCurrentReadIdentity(identity) || bridgeAssetDefinitionInput.value.trim() !== selector) {
     return null;
   }
+  requireCompleteProxyRead(response, result, "Asset definition lookup");
+  const resolution = validateAssetDefinitionScale(result, selector, state.currentEnvironment.chain_fingerprint?.chain);
   state.bridgeAssetDefinition = { ...resolution, identity };
   bridgeDecimalsInput.value = String(resolution.scale);
   renderBridgeActionSummary();
@@ -833,10 +875,6 @@ function trackerTimeoutAtMs(txHashHex, tracker) {
   return trackerStartedAtMs(txHashHex, tracker) + transactionPollTimeoutMs();
 }
 
-function trackerHasTimedOut(txHashHex, tracker, now = Date.now()) {
-  return now >= trackerTimeoutAtMs(txHashHex, tracker);
-}
-
 function selectContractByKey(contractKey) {
   if (!contractKey) {
     return;
@@ -983,6 +1021,20 @@ function renderEntrypoints() {
   }
 }
 
+function signedCallBlocker() {
+  const environment = state.currentEnvironment;
+  if (!state.catalogReady) return "Refresh the deployment catalog successfully before signing.";
+  if (environment?.signer?.call_enabled !== true) return "No signer is configured for this environment.";
+  if (!currentAuthority() || currentAuthority() !== environment.signer.authority) {
+    return "Authority must match the configured signer.";
+  }
+  if (environment.mutation_policy?.allowed !== true) {
+    return environment.mutation_policy?.reason || "Signed mutations are disabled for this environment.";
+  }
+  if (!gasLimitInput.validity.valid) return "Gas limit must be a positive integer up to 50000000, or blank for automatic.";
+  return "";
+}
+
 function renderEntrypointMeta() {
   const entrypoint = state.currentEntrypoint;
   if (!entrypoint) {
@@ -993,9 +1045,6 @@ function renderEntrypointMeta() {
     return;
   }
 
-  const environment = state.currentEnvironment;
-  const canCall = Boolean(environment?.signer?.call_enabled);
-  const mutationAllowed = Boolean(environment?.mutation_policy?.allowed ?? true);
   const params = entrypoint.params || [];
   const paramText = params.length
     ? params.map((param) => `${param.name}: ${param.type_name}`).join(", ")
@@ -1011,12 +1060,10 @@ function renderEntrypointMeta() {
   );
 
   modeDisplay.value = mode;
-  if (mode === "call" && (!canCall || !mutationAllowed)) {
+  const disabledReason = mode === "call" && signedCallBlocker();
+  if (disabledReason) {
     runRequestButton.disabled = true;
     runRequestButton.textContent = "Call Disabled";
-    const disabledReason = !canCall
-      ? "no signer is configured for this environment"
-      : (environment?.mutation_policy?.reason || "mutations are disabled for this environment");
     setBanner(
       entrypointSummary,
       `${entrypoint.kind} | params: ${paramText} | returns: ${returnText}${permission} | ${disabledReason}`,
@@ -1025,7 +1072,7 @@ function renderEntrypointMeta() {
     return;
   }
 
-  runRequestButton.disabled = false;
+  runRequestButton.disabled = Boolean(state.activeRequest);
   runRequestButton.textContent = mode === "view" ? "Run View" : "Run Call";
 }
 
@@ -1060,9 +1107,10 @@ function renderProofLookupHistory() {
 }
 
 const sccpNetworks = new Map([
-  ["ethereum_mainnet", { domain: 1, codec: "evm_hex" }],
-  ["bsc_mainnet", { domain: 2, codec: "evm_hex" }],
-  ["ton_mainnet", { domain: 4, codec: "ton_raw" }],
+  ["ethereum_mainnet", { domain: 1, codec: "evm_hex", routeId: "taira_eth_xor" }],
+  ["bsc_mainnet", { domain: 2, codec: "evm_hex", routeId: "taira_bsc_xor" }],
+  ["ton_mainnet", { domain: 4, codec: "ton_raw", routeId: "taira_ton_xor" }],
+  ["ton_testnet", { domain: 6, codec: "ton_raw", routeId: "taira_ton_testnet_xor" }],
 ]);
 
 function counterpartyCapabilities() {
@@ -1087,17 +1135,23 @@ function sccpCounterpartyCodecKeyForDomain(domain) {
   return sccpCounterpartyForDomain(domain)?.counterparty_account_codec_key || null;
 }
 
-function deriveRouteRemoteDomain(route) {
-  if (!route || !state.bridgeSnapshot?.requested_keys?.route || state.bridgeSnapshot.requested_keys.route !== route) {
+function deriveRouteRemoteDomain(snapshot, route) {
+  if (!route || snapshot?.requested_keys?.route !== route) {
     return null;
   }
-  const mirrorRoute = (state.bridgeSnapshot.views || []).find((entry) => entry.entrypoint === "mirror_route");
-  const responseJson = mirrorRoute?.response_json;
-  if (Array.isArray(responseJson) && responseJson.length >= 2) {
-    const maybeDomain = Number(responseJson[1]);
-    return Number.isFinite(maybeDomain) ? maybeDomain : null;
+  const mirror = snapshot.views?.find((view) => view.entrypoint === "mirror_route");
+  const response = mirror?.response_json;
+  const tuple = response?.result;
+  const address = bridgeContractForEnvironment(state.currentEnvironment)?.contract_address;
+  if (!address || snapshot.contract?.contract_address !== address
+      || mirror?.ok !== true || mirror.payload?.route !== route
+      || response?.ok !== true || response.entrypoint !== "mirror_route" || response.contract_address !== address
+      || !Array.isArray(tuple) || tuple.length !== 4
+      || !tuple.every((field) => typeof field === "string" && /^(0|[1-9]\d*)$/.test(field))
+      || tuple[0] !== "1" || tuple[1] === "0") {
+    return null;
   }
-  return null;
+  return tuple[1];
 }
 
 function validateRecipientForCodec(value, codecKey) {
@@ -1109,13 +1163,13 @@ function validateRecipientForCodec(value, codecKey) {
     case "text_utf8":
       return null;
     case "evm_hex":
-      return /^0x[0-9a-fA-F]{40}$/.test(recipient)
+      return /^0x(?!0{40}$)[0-9a-fA-F]{40}$/.test(recipient)
         ? null
-        : "Recipient must be a 0x-prefixed 20-byte hex address for the selected EVM lane.";
+        : "Recipient must be a nonzero 0x-prefixed 20-byte hex address for the selected EVM lane.";
     case "ton_raw":
-      return /^-?\d+:[0-9a-fA-F]{64}$/.test(recipient)
+      return /^0:(?!0{64}$)[0-9a-fA-F]{64}$/.test(recipient)
         ? null
-        : "Recipient must be a TON raw address in workchain:account_hex form.";
+        : "Use TON workchain 0 and a nonzero 64-digit hex account ID (0:account_hex).";
     default:
       return null;
   }
@@ -1168,9 +1222,12 @@ function validateBridgeAction() {
       if (!isPositiveQuantityArgument(values.amount)) {
         errors.push("Amount must be a canonical positive quantity string for lock_to_remote.");
       }
-      const remoteDomain = integerArgumentAtLeast(values.remoteDomain, 1)
-        ? values.remoteDomain
-        : deriveRouteRemoteDomain(values.route);
+      const inspectedDomain = deriveRouteRemoteDomain(state.bridgeSnapshot, values.route);
+      const enteredDomain = integerArgumentAtLeast(values.remoteDomain, 1) ? values.remoteDomain : null;
+      if (inspectedDomain && enteredDomain && inspectedDomain !== enteredDomain) {
+        errors.push(`Remote Domain must match the inspected route domain ${inspectedDomain}.`);
+      }
+      const remoteDomain = inspectedDomain || enteredDomain;
       if (!remoteDomain) {
         warnings.push("Remote Domain is unknown; recipient validation will be skipped until SCCP discovery or a bridge snapshot resolves the route.");
       } else {
@@ -1198,7 +1255,7 @@ function validateBridgeAction() {
       warnings.push("Select a supported bridge action.");
   }
 
-  if (integerArgumentAtLeast(values.remoteDomain, 1) && !counterparty) {
+  if (values.action !== "lock_to_remote" && integerArgumentAtLeast(values.remoteDomain, 1) && !counterparty) {
     counterparty = sccpCounterpartyForDomain(values.remoteDomain);
   }
 
@@ -1307,10 +1364,10 @@ function renderSelectionState() {
 
   renderEntrypoints();
   state.currentEntrypoint = selectedEntrypoint();
-  renderEntrypointMeta();
 
   authorityInput.value = authorityInput.value || state.currentEnvironment?.signer?.authority || "";
   synchronizeReadIdentity();
+  renderEntrypointMeta();
   renderBridgeWorkspace();
   renderProofLookupHistory();
   renderTransactionTracker();
@@ -1333,14 +1390,68 @@ function parseJsonInput(element, label) {
   }
 }
 
+// Match the proxy's manifest rules. Bare JSON numbers may already have lost
+// digits in JSON.parse, so never turn them into strings for confirmation.
+const MANIFEST_NUMERIC_ARGUMENTS = new Map([
+  ["int", /^(?:0|-?[1-9]\d*)$/],
+  ["quantity", /^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/],
+  ["decimal", /^-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/],
+]);
+
+const MANIFEST_MANTISSA_LIMIT = 1n << 511n;
+// Allow room for the sign and decimal point before bounded BigInt conversion.
+const MAX_MANIFEST_NUMBER_LENGTH = MANIFEST_MANTISSA_LIMIT.toString().length + 2;
+
+function fitsManifestMantissa(value) {
+  if (value.length > MAX_MANIFEST_NUMBER_LENGTH) return false;
+  const mantissa = BigInt(value.replace(".", ""));
+  return mantissa >= -MANIFEST_MANTISSA_LIMIT && mantissa < MANIFEST_MANTISSA_LIMIT;
+}
+
+function validateManifestPayload(payload, contractAddress, entrypointName) {
+  if (payload === null) return;
+  if (typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Payload JSON must be an object.");
+  }
+  const contract = state.currentEnvironment?.contracts?.find((item) => item.contract_address === contractAddress);
+  const entrypoint = contract?.entrypoints?.find((item) => item.name === entrypointName);
+  for (const { name, type_name: type } of entrypoint?.params || []) {
+    const pattern = MANIFEST_NUMERIC_ARGUMENTS.get(type);
+    if (!pattern || !Object.prototype.hasOwnProperty.call(payload, name)) continue;
+    const value = payload[name];
+    if (typeof value !== "string" || value === "-0" || !pattern.test(value)) {
+      throw new Error(`payload.${name} for manifest type ${type} must be an exact canonical JSON string.`);
+    }
+    const point = value.indexOf(".");
+    if (point !== -1 && value.length - point - 1 > 28) {
+      throw new Error(`payload.${name} must have at most 28 fractional digits.`);
+    }
+    if (!fitsManifestMantissa(value)) {
+      throw new Error(`payload.${name} exceeds the signed 512-bit mantissa range.`);
+    }
+  }
+}
+
+function automaticGasLimit() {
+  if (state.currentEntrypoint?.kind !== "View") return "auto";
+  // The router loads the entire pool artifact before it can quote the swap.
+  if (state.currentContract?.contract_key === "dlmm.dlmm_router" && state.currentEntrypoint.name === "quote_direct") {
+    return NESTED_VIEW_GAS_LIMIT;
+  }
+  return DEFAULT_GAS_LIMIT;
+}
+
 function currentRequestPreview() {
   const payload = parseJsonInput(payloadInput, "Payload JSON");
+  const contractAddress = contractAddressInput.value.trim();
+  const entrypoint = state.currentEntrypoint?.name;
+  validateManifestPayload(payload, contractAddress, entrypoint);
   return {
     environment: requestEnvironmentName(),
-    contract_address: contractAddressInput.value.trim(),
-    entrypoint: state.currentEntrypoint?.name,
+    contract_address: contractAddress,
+    entrypoint,
     authority: authorityInput.value.trim() || undefined,
-    gas_limit: gasLimitInput.value ? Number(gasLimitInput.value) : (state.currentEntrypoint?.kind === "View" ? DEFAULT_GAS_LIMIT : "auto"),
+    gas_limit: gasLimitInput.value ? Number(gasLimitInput.value) : automaticGasLimit(),
     payload,
   };
 }
@@ -1598,7 +1709,11 @@ function recordRecentRequest(record) {
   state.local.recentRequests = [
     record,
     ...state.local.recentRequests.filter((entry) => entry.id !== record.id),
-  ].slice(0, 30);
+  ].filter((entry, index) => {
+    // Never remove the only way to recheck a transaction that may still apply.
+    const tracker = state.local.transactionStatuses[entry.txHashHex];
+    return index < 30 || entry.awaitingHash || (tracker && (!tracker.terminal || tracker.timedOut));
+  });
   persistLocalState();
   renderTransactionTracker();
 }
@@ -1612,33 +1727,53 @@ function updateTrackedStatus(txHashHex, patch) {
   };
   persistLocalState();
   renderTransactionTracker();
+  if (state.requestHash === txHashHex) {
+    const tracker = state.local.transactionStatuses[txHashHex];
+    if (tracker.statusKind === "Applied") {
+      setBanner(requestStatus, `Call applied in block ${tracker.statusPayload.status_block_height}. Transaction ${txHashHex}`, "success");
+    } else if (FAILURE_STATUSES.has(tracker.statusKind)) {
+      setBanner(requestStatus, `Call ${tracker.statusKind.toLowerCase()}. Transaction ${txHashHex}`, "error");
+    } else {
+      const message = tracker.attempted ? "Submission unconfirmed." : "Call submitted.";
+      const hint = tracker.timedOut || tracker.lastError
+        ? "Check status in Transaction Tracker before sending again."
+        : "Waiting for global confirmation.";
+      setBanner(requestStatus, `${message} ${hint} Transaction ${txHashHex}`, "warning");
+    }
+  }
 }
 
 function statusKindFromTracker(tracker) {
   return tracker?.statusKind || null;
 }
 
-function statusKindFromResponse(result) {
-  if (typeof result?.status_kind === "string" && result.status_kind) {
-    return result.status_kind;
-  }
-  if (result?.upstream_status === 404) {
+function statusKindFromResponse(response, result, txHashHex) {
+  if (response.ok && result?.upstream_status === 404 && result.status_kind === "NotFound" && result.status_scope === "global") {
     return "NotFound";
   }
-  return null;
+  const dto = result?.response_json;
+  const kind = result?.status_kind;
+  if (!isCompleteProxyRead(response, result) || result.incomplete || result.upstream_status !== 200
+      || result.status_scope !== "global" || dto?.scope !== "global" || dto.hash !== txHashHex
+      || dto.status?.kind !== kind || dto.resolved_from !== result.status_resolved_from
+      || !["Queued", "Approved", "Committed", "Applied", "Rejected", "Expired"].includes(kind)) {
+    throw new Error("Could not verify a matching global status for this transaction.");
+  }
+  if (kind === "Applied" && (dto.resolved_from !== "state" || !Number.isSafeInteger(result.status_block_height)
+      || result.status_block_height <= 0 || dto.status.block_height !== result.status_block_height)) {
+    return "Confirming";
+  }
+  return kind;
 }
 
 function statusPillKind(statusKind) {
-  if (SUCCESS_STATUSES.has(statusKind)) {
+  if (statusKind === "Applied") {
     return "success";
   }
   if (FAILURE_STATUSES.has(statusKind)) {
     return "error";
   }
-  if (statusKind === TRANSACTION_TIMEOUT_STATUS) {
-    return "warning";
-  }
-  return statusKind === "Queued" || statusKind === "NotFound" ? "warning" : "muted";
+  return "warning";
 }
 
 function findRecentRequestByTxHash(txHashHex) {
@@ -1646,15 +1781,16 @@ function findRecentRequestByTxHash(txHashHex) {
 }
 
 function stopTransactionPolling(txHashHex) {
-  const timer = state.pollTimers.get(txHashHex);
-  if (timer) {
-    clearTimeout(timer);
-    state.pollTimers.delete(txHashHex);
-  }
+  const poll = state.transactionPolls.get(txHashHex);
+  if (!poll) return;
+  state.transactionPolls.delete(txHashHex);
+  window.clearTimeout(poll.deadline);
+  window.clearTimeout(poll.next);
+  poll.controller.abort();
 }
 
 function maybeRefreshBridgeAfterTrackedWrite(tracker) {
-  if (!tracker.bridgeRelated || tracker.environment !== requestEnvironmentName()) {
+  if (!tracker.bridgeRelated || tracker.scopeKey !== currentReadIdentity()) {
     return;
   }
   if (!bridgeContractForEnvironment(state.currentEnvironment)) {
@@ -1665,131 +1801,128 @@ function maybeRefreshBridgeAfterTrackedWrite(tracker) {
   });
 }
 
-async function pollTransactionStatus(txHashHex, { immediate = false } = {}) {
+async function pollTransactionStatus(txHashHex) {
   const tracker = state.local.transactionStatuses[txHashHex];
-  if (!tracker) {
+  if (!trackerMatchesCatalog(tracker) || tracker.terminal) {
     stopTransactionPolling(txHashHex);
     return;
   }
-  if (tracker.terminal) {
-    stopTransactionPolling(txHashHex);
-    return;
-  }
-  if (state.pollTimers.has(txHashHex) && !immediate) {
-    return;
-  }
+  if (state.transactionPolls.has(txHashHex)) return;
 
+  const startedAtMs = trackerStartedAtMs(txHashHex, tracker);
+  const timeoutAtMs = trackerTimeoutAtMs(txHashHex, tracker);
+  const poll = { controller: new AbortController(), deadline: null, next: null };
+  const { signal } = poll.controller;
+  state.transactionPolls.set(txHashHex, poll);
+
+  // The deadline includes time spent receiving the response body. Aborting
+  // this read cannot cancel the submitted call or change its hash.
+  const expire = () => {
+    if (signal.aborted) return;
+    stopTransactionPolling(txHashHex);
+    updateTrackedStatus(txHashHex, {
+      statusKind: TRANSACTION_TIMEOUT_STATUS,
+      trackingStartedAtMs: startedAtMs,
+      timeoutAtMs,
+      timedOut: true,
+      lastUpdatedAtMs: Date.now(),
+      terminal: true,
+    });
+  };
+  if (Date.now() >= timeoutAtMs) return expire();
+  poll.deadline = window.setTimeout(expire, timeoutAtMs - Date.now());
+
+  const query = new URLSearchParams({
+    environment: tracker.environment,
+    hash: txHashHex,
+    scope: "global",
+  });
   const executePoll = async () => {
+    if (signal.aborted) return;
+    if (Date.now() >= timeoutAtMs) return expire();
     const current = state.local.transactionStatuses[txHashHex];
-    if (!current || current.terminal) {
+    if (!trackerMatchesCatalog(current) || current.terminal) {
       stopTransactionPolling(txHashHex);
       return;
     }
-    const startedAtMs = trackerStartedAtMs(txHashHex, current);
-    const timeoutAtMs = trackerTimeoutAtMs(txHashHex, current);
-    if (trackerHasTimedOut(txHashHex, current)) {
-      updateTrackedStatus(txHashHex, {
-        statusKind: TRANSACTION_TIMEOUT_STATUS,
-        trackingStartedAtMs: startedAtMs,
-        timeoutAtMs,
-        timedOut: true,
-        lastUpdatedAtMs: Date.now(),
-        terminal: true,
-      });
-      stopTransactionPolling(txHashHex);
-      return;
-    }
-
+    let patch;
     try {
-      const query = new URLSearchParams({
-        environment: current.environment,
-        hash: txHashHex,
-        scope: "global",
-      });
-      const { result } = await requestJson(`/api/pipeline/transactions/status?${query.toString()}`);
-      const statusKind = statusKindFromResponse(result) || current.statusKind || "Queued";
-      const terminal = SUCCESS_STATUSES.has(statusKind) || FAILURE_STATUSES.has(statusKind);
-      updateTrackedStatus(txHashHex, {
+      const { response, result } = await requestJson(`/api/pipeline/transactions/status?${query}`, { signal });
+      const statusKind = statusKindFromResponse(response, result, txHashHex);
+      patch = {
         statusKind,
-        statusPayload: result,
-        trackingStartedAtMs: startedAtMs,
-        timeoutAtMs,
-        lastUpdatedAtMs: Date.now(),
-        attempts: (current.attempts || 0) + 1,
-        terminal,
-      });
-      if (terminal) {
-        stopTransactionPolling(txHashHex);
-        if (SUCCESS_STATUSES.has(statusKind)) {
-          maybeRefreshBridgeAfterTrackedWrite(current);
-        }
-        return;
-      }
+        statusPayload: {
+          status_block_height: result.status_block_height,
+          status_resolved_from: result.status_resolved_from,
+        },
+        lastError: null,
+        terminal: statusKind === "Applied" || FAILURE_STATUSES.has(statusKind),
+      };
     } catch (error) {
-      updateTrackedStatus(txHashHex, {
-        trackingStartedAtMs: startedAtMs,
-        timeoutAtMs,
-        lastUpdatedAtMs: Date.now(),
-        attempts: (current.attempts || 0) + 1,
-        lastError: String(error),
-      });
+      patch = { lastError: String(error) };
     }
-
-    const delayMs = Math.max(1, Math.min(transactionPollIntervalMs(), timeoutAtMs - Date.now()));
-    const next = window.setTimeout(() => {
-      state.pollTimers.delete(txHashHex);
-      pollTransactionStatus(txHashHex, { immediate: true }).catch((error) => {
-        console.error("transaction poll failed", error);
-      });
-    }, delayMs);
-    state.pollTimers.set(txHashHex, next);
+    // Refreshing the catalog, clearing history or manually checking the
+    // same hash retires this entire poll, including any in-flight fetch.
+    if (signal.aborted || state.local.transactionStatuses[txHashHex] !== current) return;
+    if (Date.now() >= timeoutAtMs) return expire();
+    updateTrackedStatus(txHashHex, {
+      ...patch,
+      trackingStartedAtMs: startedAtMs,
+      timeoutAtMs,
+      lastUpdatedAtMs: Date.now(),
+      attempts: (current.attempts || 0) + 1,
+    });
+    if (patch.terminal) {
+      stopTransactionPolling(txHashHex);
+      if (patch.statusKind === "Applied") maybeRefreshBridgeAfterTrackedWrite(current);
+      return;
+    }
+    poll.next = window.setTimeout(() => {
+      executePoll().catch(error => console.error("transaction poll failed", error));
+    }, transactionPollIntervalMs());
   };
 
-  if (immediate) {
-    await executePoll();
-    return;
-  }
-
-  const timer = window.setTimeout(() => {
-    state.pollTimers.delete(txHashHex);
-    executePoll().catch((error) => {
-      console.error("transaction poll failed", error);
-    });
-  }, 0);
-  state.pollTimers.set(txHashHex, timer);
+  await executePoll();
 }
 
-function enqueueTransactionTracking(record, result) {
+function enqueueTransactionTracking(record) {
   if (!record.txHashHex) {
     return;
   }
   const startedAtMs = Date.now();
+  stopTransactionPolling(record.txHashHex);
   updateTrackedStatus(record.txHashHex, {
     environment: record.environment,
+    scopeKey: record.scopeKey,
     actionType: record.actionType,
     bridgeRelated: record.bridgeRelated,
     scope: "global",
-    statusKind: statusKindFromResponse(result) || "Queued",
-    statusPayload: result,
+    attempted: !record.submitted,
+    statusKind: "Confirming",
+    statusPayload: null,
+    lastError: null,
+    timedOut: false,
     trackingStartedAtMs: startedAtMs,
     timeoutAtMs: startedAtMs + transactionPollTimeoutMs(),
     lastUpdatedAtMs: Date.now(),
     attempts: 0,
     terminal: false,
   });
-  pollTransactionStatus(record.txHashHex, { immediate: true }).catch((error) => {
+  pollTransactionStatus(record.txHashHex).catch((error) => {
     console.error("transaction poll failed", error);
   });
 }
 
 function renderTransactionTracker() {
   const pendingCount = Object.values(state.local.transactionStatuses).filter((entry) => !entry.terminal).length;
+  const awaitingHash = state.local.recentRequests.filter((record) => record.awaitingHash).length;
   const remoteStatus = state.remoteTransactionHistory;
   const pieces = [
     `Local signed actions: ${state.local.recentRequests.length}`,
     `Tracked transactions: ${Object.keys(state.local.transactionStatuses).length}`,
     `Pending: ${pendingCount}`,
   ];
+  if (awaitingHash) pieces.push(`Without a verified hash: ${awaitingHash}`);
   const timedOutCount = Object.values(state.local.transactionStatuses).filter((entry) => entry.statusKind === TRANSACTION_TIMEOUT_STATUS).length;
   if (timedOutCount) {
     pieces.push(`Timed out: ${timedOutCount}`);
@@ -1821,16 +1954,24 @@ function renderTransactionTracker() {
       const title = document.createElement("h4");
       title.textContent = `${record.actionType.replaceAll("_", " ")} · ${record.environment}`;
       const pill = document.createElement("span");
-      const statusKind = statusKindFromTracker(tracker) || (record.txHashHex ? "Queued" : record.submitted ? "Prepared" : "Draft");
+      const dispatching = record === state.activeRequest?.record;
+      const statusKind = record.awaitingHash ? (dispatching ? "Submitting" : "Unconfirmed")
+        : statusKindFromTracker(tracker) || (record.txHashHex ? "Queued" : record.submitted ? "Prepared" : "Draft");
       pill.className = `status-pill ${statusPillKind(statusKind)}`;
       pill.textContent = statusKind;
       heading.append(title, pill);
       card.append(heading);
 
+      const paused = tracker && (!tracker.terminal || tracker.timedOut) && !trackerMatchesCatalog(tracker);
       const lines = [
         record.contractKey ? `Contract: ${record.contractKey}` : null,
         record.entrypoint ? `Entrypoint: ${record.entrypoint}` : null,
-        record.txHashHex ? `tx_hash_hex: ${record.txHashHex}` : "No tx hash returned",
+        record.txHashHex ? `${record.submitted ? "tx_hash_hex" : "attempted_tx_hash"}: ${record.txHashHex}` : null,
+        record.awaitingHash && !dispatching ? "No verified hash received. Check transaction history before sending again." : null,
+        paused ? (tracker.scopeKey
+          ? "Status checks paused. Refresh the catalog with the original chain, Torii endpoint and signer."
+          : "Deployment identity unavailable. Check this hash on the original network.") : null,
+        tracker && !tracker.terminal && !paused ? "Awaiting global confirmation." : null,
         record.requestMetadata?.gasLimit ? `Gas Limit: ${record.requestMetadata.gasLimit}` : null,
         formatBridgeBookmarkSummary(record.requestMetadata?.bridgeIds)
           ? `IDs: ${formatBridgeBookmarkSummary(record.requestMetadata?.bridgeIds)}`
@@ -1846,10 +1987,10 @@ function renderTransactionTracker() {
         line.textContent = lineText;
         meta.append(line);
       }
-      if (Number.isSafeInteger(tracker?.statusPayload?.status_block_height)) {
+      if (tracker?.statusKind === "Applied" && Number.isSafeInteger(tracker.statusPayload?.status_block_height)) {
         const line = document.createElement("div");
         line.className = "record-line";
-        line.textContent = `Committed block: ${tracker.statusPayload.status_block_height}`;
+        line.textContent = `Applied in block: ${tracker.statusPayload.status_block_height}`;
         meta.append(line);
       }
       if (typeof tracker?.statusPayload?.status_resolved_from === "string") {
@@ -1871,6 +2012,25 @@ function renderTransactionTracker() {
         meta.append(line);
       }
       card.append(meta);
+      if (record.awaitingHash && !dispatching) {
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "secondary-button";
+        dismiss.textContent = "Dismiss after checking history";
+        dismiss.addEventListener("click", () => {
+          removeUnconfirmedCall(record);
+          if (!state.activeRequest) setBanner(requestStatus, "Warning dismissed. No transaction was cancelled.", "muted");
+        });
+        card.append(dismiss);
+      }
+      if (!paused && (tracker?.timedOut || tracker?.lastError)) {
+        const check = document.createElement("button");
+        check.type = "button";
+        check.className = "secondary-button";
+        check.textContent = "Check status";
+        check.addEventListener("click", () => enqueueTransactionTracking(record));
+        card.append(check);
+      }
       transactionHistoryList.append(card);
     }
   }
@@ -1910,55 +2070,100 @@ async function refreshRemoteTransactionHistory({ silent = false } = {}) {
   }
 }
 
-function recordRequestFromResult(meta, requestPayload, result) {
-  const requestMetadata = buildRequestMetadataSnapshot(requestPayload);
-  const record = {
+function newCallAttempt(identity, contractKey, preview) {
+  // Save only the call identity before dispatch. A reload can interrupt receipt delivery.
+  return {
     id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
     createdAtMs: Date.now(),
-    actionType: meta.actionType,
-    environment: meta.environment,
-    contractKey: meta.contractKey || null,
-    contractAddress: meta.contractAddress || null,
-    entrypoint: meta.entrypoint || null,
-    requestPath: meta.requestPath || null,
-    txHashHex: result.tx_hash_hex || null,
-    submitted: result.submitted ?? Boolean(result.tx_hash_hex),
-    bridgeRelated: meta.bridgeRelated === true,
-    metadata: meta.metadata || null,
-    requestMetadata,
+    actionType: "contract_call",
+    environment: preview.environment,
+    scopeKey: identity,
+    contractKey,
+    contractAddress: preview.contract_address,
+    entrypoint: preview.entrypoint,
+    requestPath: "/api/call",
+    bridgeRelated: contractKey === BRIDGE_CONTRACT_KEY,
+    awaitingHash: true,
   };
-  recordRecentRequest(record);
-  if (record.bridgeRelated) {
-    applyBridgeBookmarksSnapshot(record.environment, requestMetadata?.bridgeIds);
-  }
-  if (record.txHashHex) {
-    enqueueTransactionTracking(record, result);
+}
+
+function removeUnconfirmedCall(record) {
+  if (!record.awaitingHash) return;
+  state.local.recentRequests = state.local.recentRequests.filter((entry) => entry !== record);
+  persistLocalState();
+  renderTransactionTracker();
+}
+
+function recordRequestFromResult(record, requestPayload, hash, submitted) {
+  record.awaitingHash = false;
+  record.txHashHex = hash;
+  record.submitted = submitted;
+  record.requestMetadata = buildRequestMetadataSnapshot(requestPayload);
+  enqueueTransactionTracking(record);
+  if (record.bridgeRelated && record.submitted) {
+    applyBridgeBookmarksSnapshot(record.environment, record.requestMetadata?.bridgeIds);
   }
 }
 
+function pendingCallWarning(identity, preview) {
+  const pending = state.local.recentRequests.find((record) => {
+    const tracker = state.local.transactionStatuses[record.txHashHex];
+    return record.scopeKey === identity && record.contractAddress === preview.contract_address
+      && record.entrypoint === preview.entrypoint
+      && (record.awaitingHash || (tracker && (!tracker.terminal || tracker.timedOut)));
+  });
+  if (pending?.awaitingHash) {
+    return `An earlier ${preview.entrypoint} call has no verified hash. Check transaction history before sending again.`;
+  }
+  return pending
+    ? `Earlier ${preview.entrypoint} transaction ${pending.txHashHex} is still unconfirmed. Check Transaction Tracker before repeating this action.`
+    : "";
+}
+
 async function runRequest() {
+  if (state.activeRequest) return;
+  const identity = currentReadIdentity();
+  const catalogRequest = state.catalogRequest;
+  const contractKey = state.currentContract?.contract_key;
+  const request = {};
+  state.activeRequest = request;
+  state.requestHash = null;
+  runRequestButton.disabled = true;
   try {
     const preview = currentRequestPreview();
     requestPreview.textContent = prettyJson(preview);
     const mode = modeDisplay.value || "view";
     if (mode === "call") {
+      const blocker = signedCallBlocker();
+      if (blocker) throw new Error(blocker);
       const confirmed = await confirmSignedMutation({
         environment: preview.environment,
         authority: preview.authority || currentAuthority(),
-        contract: state.currentContract?.contract_key || "Selected contract",
+        contract: contractKey || "Selected contract",
         contractAddress: preview.contract_address,
         action: "Run Call",
         entrypoint: preview.entrypoint,
         gasLimit: preview.gas_limit === "auto" ? "Automatic (up to 50,000,000)" : preview.gas_limit,
         requestPath: "/api/call",
         payload: preview.payload,
-        warningText: collectGenericPayloadWarnings(preview.payload),
+        warningText: [
+          pendingCallWarning(identity, preview),
+          collectGenericPayloadWarnings(preview.payload),
+        ].filter(Boolean).join(" "),
       });
       if (!confirmed) {
         setBanner(requestStatus, "Cancelled before submission. No signed call was sent.", "muted");
         responsePreview.textContent = prettyJson({});
         return;
       }
+      if (state.activeRequest !== request || !isCurrentReadIdentity(identity)
+          || catalogRequest !== state.catalogRequest || signedCallBlocker()
+          || JSON.stringify(currentRequestPreview()) !== JSON.stringify(preview)) {
+        setBanner(requestStatus, "The request changed. Review it again before submitting.", "warning");
+        return;
+      }
+      request.record = newCallAttempt(identity, contractKey, preview);
+      recordRecentRequest(request.record);
     }
     setBanner(requestStatus, `Submitting ${mode} request...`, "muted");
 
@@ -1969,44 +2174,49 @@ async function runRequest() {
       },
       body: JSON.stringify(preview),
     });
-    responsePreview.textContent = prettyJson(result);
-
-    if (!response.ok || !result.ok) {
-      setBanner(
-        requestStatus,
-        `Request failed with upstream status ${result.upstream_status || response.status}.`,
-        "error"
-      );
-      return;
-    }
-
-    setBanner(
-      requestStatus,
-      `Request succeeded with upstream status ${result.upstream_status}.`,
-      "success"
-    );
-
+    if (state.activeRequest !== request) return;
+    const visible = isCurrentReadIdentity(identity);
+    if (visible) responsePreview.textContent = prettyJson(result);
     if (mode === "call") {
-      recordRequestFromResult(
-        {
-          actionType: "contract_call",
-          environment: preview.environment,
-          contractKey: state.currentContract?.contract_key,
-          contractAddress: preview.contract_address,
-          entrypoint: preview.entrypoint,
-          requestPath: "/api/call",
-          bridgeRelated: state.currentContract?.contract_key === BRIDGE_CONTRACT_KEY,
-        },
-        preview,
-        result
-      );
+      if (result?.ok === false && !result.submitted && !("attempted_tx_hash" in result) && !("tx_hash_hex" in result)
+          && ([400, 403].includes(response.status) || ["call-simulate", "call-prepare"].includes(result.mode)
+            || ["contract_call_simulation_failed", "contract_call_detached_signing_failed"].includes(result.error_code))) {
+        removeUnconfirmedCall(request.record);
+        if (visible) setBanner(requestStatus, "Call stopped before submission. Check the response for details.", "error");
+        return;
+      }
+      const submitted = isCompleteProxyRead(response, result) && !result.incomplete && result.submitted === true;
+      // The failed response can contain an untrusted upstream hash. Only
+      // attempted_tx_hash is derived from the locally verified signed intent.
+      const hash = submitted ? result.tx_hash_hex : result?.attempted_tx_hash;
+      if (typeof hash !== "string" || !TRANSACTION_HASH.test(hash)) {
+        if (visible) setBanner(requestStatus, "Submission unconfirmed. Check transaction history before sending again.", "warning");
+        return;
+      }
+      if (visible) state.requestHash = hash;
+      recordRequestFromResult(request.record, preview, hash, submitted);
+    } else if (visible && isCompleteProxyRead(response, result)) {
+      setBanner(requestStatus, `Request succeeded with upstream status ${result.upstream_status}.`, "success");
+    } else if (visible) {
+      setBanner(requestStatus, `Request failed with upstream status ${result?.upstream_status || response.status}.`, "error");
     }
   } catch (error) {
+    if (state.activeRequest !== request || !isCurrentReadIdentity(identity)) return;
     responsePreview.textContent = prettyJson({
       ok: false,
       error: String(error),
     });
-    setBanner(requestStatus, `Request failed: ${error}`, "error");
+    if (request.record) {
+      setBanner(requestStatus, "Submission unconfirmed. Check transaction history before sending again.", "warning");
+    } else {
+      setBanner(requestStatus, `Request failed: ${error}`, "error");
+    }
+  } finally {
+    if (state.activeRequest === request) {
+      state.activeRequest = null;
+      if (request.record?.awaitingHash) renderTransactionTracker();
+      renderEntrypointMeta();
+    }
   }
 }
 
@@ -2055,8 +2265,12 @@ async function refreshBridgeSnapshot({ silent = false } = {}) {
     });
     requireCompleteProxyRead(response, result, "Bridge snapshot");
     if (!isCurrentReadIdentity(identity)) return;
+    if (requestBody.route && !deriveRouteRemoteDomain(result, requestBody.route)) {
+      throw new Error("Expected a registered mirror_route result for the requested bridge and route.");
+    }
     state.bridgeSnapshot = result;
     bridgeSnapshotPreview.textContent = prettyJson(result);
+    renderBridgeActionSummary();
 
     bookmarkCurrentBridgeValues();
     setBanner(
@@ -2155,7 +2369,7 @@ async function refreshSccpDiscovery({ silent = false } = {}) {
       throw new Error("Unexpected native SCCP capabilities");
     }
     if (!Array.isArray(registry) || !registry.every((route) =>
-      sccpNetworks.has(route?.network?.network) && typeof route.route_id === "string"
+      typeof route?.route_id === "string" && route.route_id === sccpNetworks.get(route.network?.network)?.routeId
       && route.revisions && typeof route.revisions === "object" && !Array.isArray(route.revisions)
       && Object.values(route.revisions).every((revision) => typeof revision?.activation?.activation === "string")
     )) {
@@ -2180,13 +2394,20 @@ function normalizeProofLookupMessageId() {
   return /^[0-9a-f]{64}$/.test(normalized) && !/^0{64}$/.test(normalized) ? normalized : "";
 }
 
+function outboundProofPending(status) {
+  const outbound = status?.detail?.state;
+  return status?.direction === "outbound" && outbound?.state === "recorded" && outbound.detail?.provable === false;
+}
+
 function renderProofLookupResults() {
   const messageId = normalizeProofLookupMessageId();
   const visible = messageId && state.proofLookup.messageId === messageId;
   sccpBundlePreview.textContent = prettyJson((visible && state.proofLookup.bundle) || {});
   sccpMessageStatusPreview.textContent = prettyJson((visible && state.proofLookup.messageStatus) || {});
 
-  if (visible && (state.proofLookup.bundle || state.proofLookup.messageStatus)) {
+  if (visible && !state.proofLookup.bundle && outboundProofPending(state.proofLookup.messageStatus?.response_json)) {
+    setBanner(proofLookupSummary, `Outbound message ${messageId} is recorded. Its proof is pending.`, "warning");
+  } else if (visible && (state.proofLookup.bundle || state.proofLookup.messageStatus)) {
     setBanner(
       proofLookupSummary,
       `Loaded SCCP lookup for ${messageId}.`,
@@ -2246,7 +2467,8 @@ async function lookupAllSccpResources() {
   state.proofLookup = { messageId, messageStatus: messageStatus.result, bundle: null };
   renderProofLookupResults();
   const kinds = ["messageStatus"];
-  if (messageStatus.result.response_json.direction === "outbound") {
+  const status = messageStatus.result.response_json;
+  if (status.direction === "outbound" && !outboundProofPending(status)) {
     const bundle = await requestJson(`${path}/proof?${query}`);
     requireCompleteProxyRead(bundle.response, bundle.result, "SCCP outbound proof");
     if (!isCurrentReadIdentity(identity) || normalizeProofLookupMessageId() !== messageId) return;
@@ -2260,12 +2482,28 @@ async function lookupAllSccpResources() {
 }
 
 async function fetchCatalog() {
+  const token = ++state.catalogRequest;
+  state.catalogReady = false;
+  Object.keys(state.local.transactionStatuses).forEach(stopTransactionPolling);
+  renderTransactionTracker();
+  renderEntrypointMeta();
   setBanner(requestStatus, "Loading deployment catalog...", "muted");
-  const { result } = await requestJson("/api/catalog");
+  const read = await requestJson("/api/catalog").catch((error) => {
+    if (token === state.catalogRequest) throw error;
+  });
+  if (token !== state.catalogRequest) return;
+  const { response, result } = read;
+  if (!response.ok || !Array.isArray(result?.environments) || result.ok === false || result.incomplete) {
+    throw new Error("Deployment catalog is unavailable or incomplete.");
+  }
   state.catalog = result;
-  state.environments = result.environments || [];
+  state.environments = result.environments;
   renderEnvironmentOptions();
   renderSelectionState();
+  state.catalogReady = true;
+  renderTransactionTracker();
+  resumeTrackedTransactions();
+  renderEntrypointMeta();
   requestPreview.textContent = prettyJson({});
   responsePreview.textContent = prettyJson({});
   bridgeSnapshotPreview.textContent = prettyJson(state.bridgeSnapshot || {});
@@ -2274,6 +2512,7 @@ async function fetchCatalog() {
     refreshRemoteTransactionHistory({ silent: true }),
     refreshSccpDiscovery({ silent: true }),
   ]);
+  if (token !== state.catalogRequest) return;
   const repoLabel = result.repo_name || result.repo_root || "repository";
   setBanner(
     requestStatus,
@@ -2283,6 +2522,9 @@ async function fetchCatalog() {
 }
 
 function clearLocalHistory() {
+  state.requestHash = null;
+  state.activeRequest = null;
+  renderEntrypointMeta();
   Object.keys(state.local.transactionStatuses).forEach((txHashHex) => {
     stopTransactionPolling(txHashHex);
   });
@@ -2302,11 +2544,10 @@ function clearBridgeBookmarks() {
 }
 
 function clearOperatorState() {
-  Object.keys(state.local.transactionStatuses).forEach((txHashHex) => {
-    stopTransactionPolling(txHashHex);
-  });
-  state.local.recentRequests = [];
-  state.local.transactionStatuses = {};
+  clearLocalHistory();
+  clearInvocationDraft();
+  renderEntrypointMeta();
+  renderBridgeWorkspace();
   state.local.bridgeBookmarks = defaultBridgeBookmarks();
   state.local.proofLookups = [];
   state.proofLookup = {
@@ -2334,7 +2575,7 @@ function applyBookmarkValue(inputElement, value) {
 function resumeTrackedTransactions() {
   for (const [txHashHex, tracker] of Object.entries(state.local.transactionStatuses)) {
     if (!tracker.terminal) {
-      pollTransactionStatus(txHashHex, { immediate: true }).catch((error) => {
+      pollTransactionStatus(txHashHex).catch((error) => {
         console.error("transaction poll failed", error);
       });
     }
@@ -2372,6 +2613,7 @@ entrypointSelect.addEventListener("change", () => {
 
 authorityInput.addEventListener("input", () => {
   synchronizeReadIdentity();
+  renderEntrypointMeta();
   bridgeSnapshotPreview.textContent = prettyJson(state.bridgeSnapshot || {});
   renderSccpDiscovery();
   renderProofLookupResults();
@@ -2379,6 +2621,8 @@ authorityInput.addEventListener("input", () => {
   queueBridgeAssetDefinitionResolution();
   renderBridgeWorkspace();
 });
+
+gasLimitInput.addEventListener("input", renderEntrypointMeta);
 
 bridgeActionSelect.addEventListener("change", renderBridgeWorkspace);
 
@@ -2486,7 +2730,6 @@ renderBridgeWorkspace();
 renderSccpDiscovery();
 renderProofLookupResults();
 renderTransactionTracker();
-resumeTrackedTransactions();
 
 fetchCatalog().catch((error) => {
   setBanner(requestStatus, `Failed to load catalog: ${error}`, "error");

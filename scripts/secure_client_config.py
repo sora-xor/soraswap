@@ -13,6 +13,7 @@ import binascii
 import base64
 import ctypes
 import errno
+import hmac
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from typing import Any, BinaryIO
 MAX_CONFIG_BYTES = 1_048_576
 MAX_SECRET_BYTES = 1_048_576
 MAX_DIAGNOSTIC_BYTES = 10_485_760
-OWNED_SUFFIX_RE = re.compile(r"\.d([0-9]+)\.i([0-9]+)$")
+OWNED_SUFFIX_RE = re.compile(r"\.d([0-9]+)\.i([0-9]+)\Z")
 NETWORK_ID_RE = re.compile(r"hash:[0-9A-F]{64}#[0-9A-F]{4}")
 
 
@@ -131,6 +132,50 @@ def _nonempty_string(value: Any, label: str) -> str:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise ConfigError(f"{label} must not contain control characters")
     return value
+
+
+def _ed25519_seed_token(text: str) -> str | None:
+    """Select the seed for redaction only. No key derivation or signing here."""
+    body = text.removeprefix("ed25519:")
+    if re.fullmatch(r"802620[0-9A-Fa-f]{64}", body):
+        return body
+    if re.fullmatch(r"802640[0-9A-Fa-f]{128}", body):
+        return "802620" + body[6:70]
+    return None
+
+
+def public_key_role_ok(public_key: Any, private_key: Any) -> bool:
+    """Keep private key material out of public fields without choosing an account scheme."""
+    if public_key is None:
+        return True
+    if not isinstance(public_key, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in public_key):
+        return False
+    if re.search(r"802620[0-9A-Fa-f]{64}|802640[0-9A-Fa-f]{128}", public_key):
+        return False
+    secret = private_key.strip() if isinstance(private_key, str) else ""
+    if not secret:
+        return True
+    if public_key.strip() == secret:
+        return False
+    token = _ed25519_seed_token(secret)
+    if token is not None:
+        # Compare the seed separately in case the tag was removed or replaced.
+        fold = str.maketrans("ABCDEF", "abcdef")
+        if token[6:].translate(fold) in public_key.translate(fold):
+            return False
+        try:
+            raw = public_key.encode("utf-8")
+            assert_output_has_no_credentials(
+                raw, {"account": {"private_key": token}}, secret_files=[], protect_prefixes=True,
+            )
+            decoded = _decode_output_escapes(raw)
+            if decoded != raw:
+                assert_output_has_no_credentials(
+                    decoded, {"account": {"private_key": token}}, secret_files=[], protect_prefixes=True,
+                )
+        except (UnicodeEncodeError, ConfigError, ValueError):
+            return False
+    return True
 
 
 def _canonical_origin(parsed: urllib.parse.SplitResult) -> str:
@@ -336,6 +381,8 @@ def load_config(
             taira_discriminant=taira_discriminant,
         )
 
+    if not public_key_role_ok(account.get("public_key"), account.get("private_key")):
+        raise ConfigError("invalid client config account.public_key")
     metadata = {
         "torii_url": torii_url,
         "torii_origin": origin,
@@ -363,6 +410,37 @@ def load_config(
 
 def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def _validate_taira_identity(
+    account: dict[str, Any],
+    metadata: dict[str, Any],
+    taira_chain_id: str,
+    taira_network_id: str,
+    taira_discriminant: int,
+) -> None:
+    retired_overrides = [
+        name
+        for name in ("SORASWAP_TESTNET_CHAIN_ID", "SORASWAP_TESTNET_CHAIN_DISCRIMINANT")
+        if name in os.environ
+    ]
+    if retired_overrides:
+        raise ConfigError(
+            f"unsupported Taira identity override(s): {', '.join(retired_overrides)}; use the canonical current Taira profile"
+        )
+    chain = metadata["chain"]
+    if chain != taira_chain_id:
+        label = chain if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chain) else "<invalid>"
+        raise ConfigError(f"Taira client config chain {label} does not match the canonical Taira chain {taira_chain_id}")
+    if metadata["network_id"] != taira_network_id:
+        raise ConfigError("testnet client config must select the canonical Taira network")
+    if metadata["chain_discriminant"] is None:
+        if str(account.get("profile") or "").strip().lower() != "taira":
+            raise ConfigError(
+                'testnet client config must use account.profile = "taira" or the canonical Taira chain discriminant'
+            )
+    elif metadata["chain_discriminant"] != taira_discriminant:
+        raise ConfigError("testnet account chain discriminant must match canonical Taira")
 
 
 def _render_config(
@@ -398,30 +476,8 @@ def _render_config(
 
     configured_discriminant = metadata["chain_discriminant"]
     if public_env == "testnet":
-        retired_overrides = [
-            name
-            for name in ("SORASWAP_TESTNET_CHAIN_ID", "SORASWAP_TESTNET_CHAIN_DISCRIMINANT")
-            if name in os.environ
-        ]
-        if retired_overrides:
-            raise ConfigError(
-                f"unsupported Taira identity override(s): {', '.join(retired_overrides)}; use the canonical current Taira profile"
-            )
-        profile = str(account.get("profile") or "").strip().lower()
-        if chain != taira_chain_id:
-            raise ConfigError("testnet client config must select the canonical Taira chain")
-        if network_id != taira_network_id:
-            raise ConfigError("testnet client config must select the canonical Taira network")
-        if configured_discriminant is None:
-            if profile != "taira":
-                raise ConfigError(
-                    "testnet client config must use account.profile = \"taira\" or the canonical Taira chain discriminant"
-                )
-            discriminant = taira_discriminant
-        elif configured_discriminant != taira_discriminant:
-            raise ConfigError("testnet account chain discriminant must match canonical Taira")
-        else:
-            discriminant = configured_discriminant
+        _validate_taira_identity(account, metadata, taira_chain_id, taira_network_id, taira_discriminant)
+        discriminant = taira_discriminant
     elif public_env == "production":
         chain = os.environ.get("SORASWAP_PRODUCTION_CHAIN_ID") or chain
         raw_discriminant = os.environ.get("SORASWAP_PRODUCTION_CHAIN_DISCRIMINANT", "")
@@ -450,6 +506,9 @@ def _render_config(
     private_key = private_key_override or account.get("private_key")
     public_key = _nonempty_string(public_key, "client config account.public_key")
     private_key = _nonempty_string(private_key, "client config account.private_key")
+    if not public_key_role_ok(public_key, private_key) or not public_key_role_ok(
+            public_key, account.get("private_key")):
+        raise ConfigError("invalid rendered account.public_key")
 
     transaction = data.get("transaction") or {}
     if not isinstance(transaction, dict):
@@ -517,8 +576,8 @@ def _owned_path_for(path: str, metadata: os.stat_result) -> str:
     return f"{path}.d{metadata.st_dev}.i{metadata.st_ino}"
 
 
-def _rename_directory_noreplace(source: str, destination: str) -> None:
-    """Atomically rename a private directory without replacing another path."""
+def _rename_noreplace(source: str, destination: str) -> None:
+    """Atomically rename a private file or directory without replacing another path."""
 
     libc = ctypes.CDLL(None, use_errno=True)
     source_raw = os.fsencode(source)
@@ -527,7 +586,7 @@ def _rename_directory_noreplace(source: str, destination: str) -> None:
         try:
             renamex_np = libc.renamex_np
         except AttributeError as exc:
-            raise ConfigError("atomic no-replace directory rename is unavailable") from exc
+            raise ConfigError("atomic no-replace rename is unavailable") from exc
         renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
         renamex_np.restype = ctypes.c_int
         result = renamex_np(source_raw, destination_raw, 0x00000004)  # RENAME_EXCL
@@ -535,7 +594,7 @@ def _rename_directory_noreplace(source: str, destination: str) -> None:
         try:
             renameat2 = libc.renameat2
         except AttributeError as exc:
-            raise ConfigError("atomic no-replace directory rename is unavailable") from exc
+            raise ConfigError("atomic no-replace rename is unavailable") from exc
         renameat2.argtypes = [
             ctypes.c_int,
             ctypes.c_char_p,
@@ -546,12 +605,30 @@ def _rename_directory_noreplace(source: str, destination: str) -> None:
         renameat2.restype = ctypes.c_int
         result = renameat2(-100, source_raw, -100, destination_raw, 1)  # AT_FDCWD, RENAME_NOREPLACE
     else:
-        raise ConfigError("atomic no-replace directory rename is unsupported on this platform")
+        raise ConfigError("atomic no-replace rename is unsupported on this platform")
     if result != 0:
         error_number = ctypes.get_errno()
         if error_number in {errno.EEXIST, errno.ENOTEMPTY}:
-            raise ConfigError("generated secret directory destination already exists")
-        raise ConfigError("generated secret directory could not be renamed atomically")
+            raise ConfigError("generated secret destination already exists")
+        raise ConfigError("generated secret could not be renamed atomically")
+
+
+def _check_owned_output(fd: int, opened: os.stat_result, owned_path: str, expected_size: int) -> None:
+    """Check the descriptor and published name at a secret output boundary."""
+    final = os.fstat(fd)
+    if (
+        final.st_dev != opened.st_dev
+        or final.st_ino != opened.st_ino
+        or not stat.S_ISREG(final.st_mode)
+        or stat.S_IMODE(final.st_mode) != 0o600
+        or final.st_nlink != 1
+        or final.st_size != expected_size
+        or final.st_uid != os.geteuid()
+    ):
+        raise ConfigError("generated secret file identity changed")
+    path_stat = os.lstat(owned_path)
+    if identity(final) != identity(path_stat):
+        raise ConfigError("generated secret path no longer names its opened file")
 
 
 def create_owned_file(content: bytes, *, family: str, directory: str | None = None) -> str:
@@ -577,24 +654,19 @@ def create_owned_file(content: bytes, *, family: str, directory: str | None = No
         initial_path = ""
         view = memoryview(content)
         while view:
+            # Publication changes the link count. Check the resulting file and
+            # path before releasing any bytes, also after each short write.
+            _check_owned_output(fd, opened, owned_path, len(content) - len(view))
             written = os.write(fd, view)
             if written <= 0:
                 raise ConfigError("could not write generated secret file")
             view = view[written:]
         os.fsync(fd)
-        final = os.fstat(fd)
-        if (
-            final.st_dev != opened.st_dev
-            or final.st_ino != opened.st_ino
-            or not stat.S_ISREG(final.st_mode)
-            or stat.S_IMODE(final.st_mode) != 0o600
-            or final.st_nlink != 1
-            or final.st_uid != os.geteuid()
-        ):
-            raise ConfigError("generated secret file identity changed")
-        path_stat = os.lstat(owned_path)
-        if identity(final) != identity(path_stat):
-            raise ConfigError("generated secret path no longer names its opened file")
+        _check_owned_output(fd, opened, owned_path, len(content))
+        # A delayed close error still belongs to the producer. Do not retry
+        # that descriptor number, which the OS may already have recycled.
+        writer, fd = fd, -1
+        os.close(writer)
         return owned_path
     except (OSError, ConfigError):
         # Cleanup is identity-bound too.  Never unlink a path merely because
@@ -611,14 +683,38 @@ def create_owned_file(content: bytes, *, family: str, directory: str | None = No
             except OSError:
                 pass
         if owned_path:
-            try:
-                unlink_owned_file(owned_path)
-            except (OSError, ConfigError):
-                pass
+            _discard_unreported_file(owned_path)
         raise
     finally:
         if fd >= 0:
             os.close(fd)
+
+
+def _discard_unreported_file(owned_path: str) -> None:
+    # No caller has a usable name yet. Repeat the full identity check on
+    # retry and preserve the operation's original failure in either case.
+    for _ in range(2):
+        try:
+            unlink_owned_file(owned_path)
+            return
+        except (OSError, ConfigError):
+            continue
+
+
+def _report_owned_file(owned_path: str) -> None:
+    # One unbuffered write detects a broken pipe here, while we can still
+    # remove the file. Never retry a partial pathname at interpreter exit.
+    complete = False
+    try:
+        line = os.fsencode(owned_path) + b"\n"
+        complete = os.write(1, line) == len(line)
+    except (OSError, ValueError):
+        pass
+    finally:
+        if not complete:
+            _discard_unreported_file(owned_path)
+    if not complete:
+        raise ConfigError("could not report generated secret file")
 
 
 def unlink_owned_file(path: str) -> None:
@@ -647,6 +743,7 @@ def unlink_owned_file(path: str) -> None:
             or not stat.S_ISREG(opened.st_mode)
             or stat.S_IMODE(opened.st_mode) != 0o600
             or opened.st_nlink != 1
+            or opened.st_uid != os.geteuid()
             or identity(before) != identity(opened)
         ):
             raise ConfigError("refusing to unlink a replaced or multiply-linked owned file")
@@ -676,7 +773,7 @@ def create_owned_directory(*, family: str) -> str:
         ):
             raise ConfigError("generated secret directory is not private")
         owned_path = _owned_path_for(initial_path, opened)
-        _rename_directory_noreplace(initial_path, owned_path)
+        _rename_noreplace(initial_path, owned_path)
         initial_path = ""
         final = os.lstat(owned_path)
         if (
@@ -724,6 +821,7 @@ def cleanup_owned_directory(path: str) -> None:
             (opened.st_dev, opened.st_ino) != expected
             or not stat.S_ISDIR(opened.st_mode)
             or stat.S_IMODE(opened.st_mode) != 0o700
+            or opened.st_uid != os.geteuid()
             or identity(before) != identity(opened)
         ):
             raise ConfigError("refusing to clean a replaced owned secret directory")
@@ -750,6 +848,7 @@ def cleanup_owned_directory(path: str) -> None:
                     or not stat.S_ISREG(entry_opened.st_mode)
                     or stat.S_IMODE(entry_opened.st_mode) != 0o600
                     or entry_opened.st_nlink != 1
+                    or entry_opened.st_uid != os.geteuid()
                     or identity(entry_before) != identity(entry_opened)
                 ):
                     raise ConfigError("owned secret directory contains a replaced entry")
@@ -844,12 +943,246 @@ def read_secret_token_file(path: str) -> str:
     return lines[0]
 
 
+_OUTPUT_ESCAPE = re.compile(
+    rb'\\(?:["\\/bfnrt]'
+    rb'|u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}'
+    rb'|u[0-9a-fA-F]{4})'
+)
+
+
+def _decode_output_escapes(
+    raw: bytes, *, cuts: tuple[tuple[bytes, bytes], ...] = (),
+) -> bytes:
+    """Decode one layer of JSON escapes in otherwise arbitrary diagnostic bytes."""
+    short = {
+        b'"': b'"', b"\\": b"\\", b"/": b"/", b"b": b"\b",
+        b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t",
+    }
+    decoded = bytearray()
+    view = memoryview(raw)
+    cursor = 0
+    for match in _OUTPUT_ESCAPE.finditer(raw):
+        decoded.extend(view[cursor:match.start()])
+        escape = match[0]
+        # A fresh decoder copies an incomplete escape literally. Check for a
+        # match spanning the decoded bytes and a proper prefix of this escape.
+        if cuts:
+            for left, right in cuts:
+                if len(right) < len(escape) and escape.startswith(right) and decoded.endswith(left):
+                    raise ConfigError("command output contained credential material and was suppressed")
+        if len(escape) == 2:
+            decoded.extend(short[escape[1:]])
+        else:
+            point = int(escape[2:6], 16)
+            if len(escape) == 12:
+                low = int(escape[8:12], 16)
+                point = 0x10000 + ((point - 0xD800) << 10) + (low - 0xDC00)
+            if 0xD800 <= point <= 0xDFFF:
+                decoded.extend(escape)
+            else:
+                decoded.extend(chr(point).encode("utf-8"))
+        cursor = match.end()
+    if cursor == 0:
+        return raw
+    decoded.extend(view[cursor:])
+    return bytes(decoded)
+
+
+def _contains_signing_seed(token: str, raw: bytes, decoded: bytes) -> bool:
+    """Detect an Ed25519 private multihash payload even when its tag was removed or changed."""
+    if not re.fullmatch(r"802620[0-9A-Fa-f]{64}", token):
+        return False
+    seed = bytes.fromhex(token[6:])
+    der = bytes.fromhex("302e020100300506032b657004220420") + seed
+    # The standard Base64 spelling of 32 bytes has one trailing '='.
+    encoded_seed = base64.b64encode(seed)[:-1]
+    encoded_der = base64.b64encode(der)
+    digits = seed.hex().encode("ascii")
+    # A seed may be embedded at any of the three Base64 alignments.
+    # First search for ten complete triples. On a hit, check every seed
+    # bit, allowing only the adjoining bits of the surrounding bytes.
+    blocks = tuple(base64.b64encode(seed[i:i + 30]) for i in range(3))
+    table = bytes.maketrans(b"-_", b"+/")
+    for stream in (raw, decoded):
+        if seed in stream or encoded_seed in stream or encoded_der in stream or digits in stream.lower():
+            return True
+        compact = stream.translate(table, b" \t\n\v\f\r")
+        if _seed_frame_match(seed, blocks, compact):
+            return True
+    return False
+
+
+def _seed_frame_match(seed: bytes, blocks: tuple[bytes, ...], compact: bytes) -> bool:
+    if not any(block in compact for block in blocks):
+        return False
+    # leading byte count, preceding residues, following residues,
+    # step between following bytes, significant Base64 characters
+    for offset, heads, tails, step, width in (
+        (0, 1, 4, 64, 43), (1, 4, 1, 16, 43), (2, 16, 16, 16, 44),
+    ):
+        for head in range(heads):
+            prefix = bytes([head]) * offset
+            for tail in range(tails):
+                encoded = base64.b64encode(prefix + seed + bytes([step * tail]))
+                if encoded[offset:offset + width] in compact:
+                    return True
+    return False
+
+
+def _check_output_fragments(
+    raw: bytes, words: list[bytes], seeds: set[str | None],
+    cuts: tuple[tuple[bytes, bytes], ...],
+) -> None:
+    """Check fresh starts inside escapes without rescanning the full suffix."""
+    if b"\\" not in raw:
+        return
+    keys = [bytes.fromhex(s[6:]) for s in seeds if s is not None]
+    literal = {word for word in words if word and len(word) <= len(raw)}
+    if not literal:
+        return
+    digits = []
+    frames = []
+    for key in keys:
+        literal.add(base64.b64encode(key)[:-1])
+        literal.add(base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + key))
+        digits.append(key.hex().encode("ascii"))
+        frames.append((key, tuple(base64.b64encode(key[i:i + 30]) for i in range(3))))
+    width = max(map(len, literal))
+    table = bytes.maketrans(b"-_", b"+/")
+
+    # Keep just the beginning of each already checked decoded suffix.
+    # Compact before truncating so arbitrarily spaced Base64 stays visible.
+    # A pending word is the exact missing left part of a match ending in
+    # a proper prefix of a later escape.
+    def prepend(piece, tail, escape=b""):
+        if not piece:
+            return tail
+        plain, compact, pending = tail
+        plain = piece + plain
+        for word in literal:
+            if word in plain:
+                raise ConfigError("command output contained credential material and was suppressed")
+        if frames:
+            lower = plain.lower()
+            compact = piece.translate(table, b" \t\n\v\f\r") + compact
+            for word, (key, blocks) in zip(digits, frames, strict=True):
+                if word in lower or _seed_frame_match(key, blocks, compact):
+                    raise ConfigError("command output contained credential material and was suppressed")
+        next_pending = set()
+        for missing in pending:
+            if piece.endswith(missing):
+                raise ConfigError("command output contained credential material and was suppressed")
+            if missing.endswith(piece):
+                next_pending.add(missing[:-len(piece)])
+        if escape:
+            for left, right in cuts:
+                if len(right) < len(escape) and escape.startswith(right):
+                    next_pending.add(left)
+        return plain[:width], compact[:44], frozenset(next_pending)
+
+    _walk_output_escapes(raw, prepend, (b"", b"", frozenset()), width)
+
+
+def event_restart_tails(raw: bytes) -> set[bytes]:
+    """Keep the final 44 compact bytes from every restart after a backslash."""
+    if b"\\" not in raw:
+        return set()
+    table = bytes.maketrans(b"-_", b"+/")
+    tails = set()
+
+    def prepend(piece, tail, escape=b""):
+        if len(tail) == 44:
+            return tail
+        return (piece.translate(table, b" \t\n\v\f\r") + tail)[-44:]
+
+    _walk_output_escapes(raw, prepend, b"", 44, tails)
+    return tails
+
+
+def _walk_output_escapes(raw, prepend, empty, width, restarts=None):
+    # The next escape can consume the next backslash only as a quoted
+    # backslash or as the second unit of a surrogate pair. Save both
+    # continuations as well as the ordinary one, walking right to left.
+    # Cache only within this scan. At most the next six bytes after the
+    # gap affect decoding (a possible low surrogate). Repeated escapes
+    # can have identical continuations even when far apart.
+    cache = {}
+    at = after = low = empty
+    end = len(raw)
+    while True:
+        start = raw.rfind(b"\\", 0, end)
+        if start < 0:
+            prepend(raw[:end], at)
+            return
+        memo = None
+        if end - start <= 64 and width <= 512:
+            memo = (raw[start:end + 6], at, after, low)
+            saved = cache.get(memo)
+            if saved is not None:
+                at, after, low = saved
+                end = start
+                continue
+        gap = raw[start + 1:end]
+        alternate = prepend(gap, at)
+        if restarts is not None and alternate:
+            # A cache hit has already contributed this same continuation.
+            restarts.add(alternate)
+            if len(restarts) > 1024:
+                raise ValueError("too many event stream continuations")
+        match = _OUTPUT_ESCAPE.match(raw, start)
+        next_low = empty
+        if match is None:
+            here = prepend(b"\\", alternate)
+        else:
+            escape = match[0]
+            if len(escape) == 12:
+                following = low
+            elif not gap:
+                following = after
+            else:
+                following = prepend(gap[len(escape) - 1:], at)
+                if len(escape) == 6:
+                    next_low = following
+            here = prepend(_decode_output_escapes(escape), following, escape)
+        at, after, low = here, alternate, next_low
+        if memo is not None:
+            if len(cache) >= 128:
+                cache.clear()
+            cache[memo] = (at, after, low)
+        end = start
+
+
+def curl_auth_directive(data: dict[str, Any]) -> str:
+    auth = data.get("basic_auth")
+    if auth is None:
+        return ""
+    joined = f"{auth['web_login']}:{auth['password']}"
+    encoded = base64.b64encode(joined.encode("utf-8")).decode("ascii")
+    return f'header = "Authorization: Basic {encoded}"'
+
+
+def check_sent_auth(data: dict[str, Any]) -> None:
+    # The first inspection and this validation are separate config reads.
+    # Bind the scan to what was sent, including an explicit anonymous line.
+    expected = (curl_auth_directive(data) + "\n").encode("ascii")
+    try:
+        with os.fdopen(3, "rb") as captured:
+            sent = captured.read(len(expected) + 1)
+    except OSError as exc:
+        raise ConfigError("cannot read captured client authentication") from exc
+    if not hmac.compare_digest(sent, expected):
+        raise ConfigError("client authentication changed during the request")
+
+
 def assert_output_has_no_credentials(
     raw: bytes,
     data: dict[str, Any],
     *,
     secret_files: list[str],
+    protect_prefixes: bool = False,
 ) -> None:
+    if len(raw) > MAX_DIAGNOSTIC_BYTES:
+        raise ConfigError(f"command output exceeds {MAX_DIAGNOSTIC_BYTES} bytes")
     tokens: set[str] = set()
     account = data.get("account")
     if not isinstance(account, dict):
@@ -857,6 +1190,11 @@ def assert_output_has_no_credentials(
     private_key = account.get("private_key")
     if isinstance(private_key, str) and private_key:
         tokens.add(private_key)
+        # The console strips surrounding whitespace before decoding a signer.
+        # Keep the original token too, including its exact encoded forms.
+        signing_key = private_key.strip()
+        if _ed25519_seed_token(signing_key) is not None:
+            tokens.add(signing_key)
     auth = data.get("basic_auth")
     if isinstance(auth, dict):
         login = auth.get("web_login")
@@ -868,6 +1206,9 @@ def assert_output_has_no_credentials(
     for path in secret_files:
         tokens.add(read_secret_token_file(path))
 
+    # Keep the exact tokens as well. Inline pairs carry the seed first.
+    seeds = {_ed25519_seed_token(token) for token in tokens}
+    tokens.update(seed for seed in seeds if seed is not None)
     expanded = set(tokens)
     for token in tokens:
         expanded.add(json.dumps(token, ensure_ascii=True)[1:-1])
@@ -876,6 +1217,180 @@ def assert_output_has_no_credentials(
     for token in expanded:
         if token and token.encode("utf-8") in raw:
             raise ConfigError("command output contained credential material and was suppressed")
+    if protect_prefixes:
+        # A proper prefix of a JSON escape has at most eleven bytes. Only
+        # text and raw seeds can contain a backslash. Full-token matches
+        # wholly in either half are already checked by the two normal scans.
+        words = [token.encode("utf-8") for token in expanded]
+        words.extend(bytes.fromhex(seed[6:]) for seed in seeds if seed is not None)
+        cuts = tuple(
+            (word[:i], word[i:]) for word in words
+            for i in range(max(1, len(word) - 11), len(word)) if word[i] == 92
+        )
+        decoded = _decode_output_escapes(raw, cuts=cuts)
+    else:
+        decoded = _decode_output_escapes(raw)
+    for token in expanded:
+        if token and token.encode("utf-8") in decoded:
+            raise ConfigError("command output contained credential material and was suppressed")
+
+    for token in tokens:
+        if _contains_signing_seed(token, raw, decoded):
+            raise ConfigError("command output contained credential material and was suppressed")
+    if protect_prefixes:
+        _check_output_fragments(raw, words, seeds, cuts)
+
+
+def complete_fanout(raw: bytes) -> bool:
+    """Check every successful HTTP block without echoing header values."""
+    failure_headers = {
+        "x-iroha-fanout-routes-failed", "x-iroha-fanout-routes-denied",
+        "x-iroha-fanout-routes-unavailable", "x-iroha-fanout-routes-not-found",
+    }
+    successful = False
+    for line in raw.decode("iso-8859-1").splitlines():
+        if line.startswith("HTTP/"):
+            parts = line.split()
+            successful = len(parts) >= 2 and re.fullmatch(r"2[0-9]{2}", parts[1]) is not None
+        elif successful and ":" in line:
+            name, value = line.split(":", 1)
+            if name.strip().lower() in failure_headers and value.strip() != "0":
+                return False
+    return True
+
+
+def read_curl_file(path: str, family: str, remaining: int) -> bytes:
+    """Reject a replaced or incomplete stage before publishing any output."""
+    fd, opened = _open_regular_nofollow(path, repo_root=None)
+    try:
+        suffix = OWNED_SUFFIX_RE.search(path)
+        if (not Path(path).name.startswith(f"soraswap-curl-{family}.") or not suffix
+                or (int(suffix[1]), int(suffix[2])) != (opened.st_dev, opened.st_ino)
+                or opened.st_size > remaining):
+            raise ConfigError("invalid protected curl file")
+        _check_owned_output(fd, opened, path, opened.st_size)
+        raw = _read_complete(fd, maximum=remaining)
+        _check_owned_output(fd, opened, path, len(raw))
+        if identity(os.fstat(fd)) != identity(opened):
+            raise ConfigError("protected curl file changed during capture")
+        return raw
+    finally:
+        os.close(fd)
+
+
+def write_curl_bytes(fd: int, raw: bytes) -> None:
+    view = memoryview(raw)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise ConfigError("incomplete curl output write")
+        view = view[written:]
+
+
+def write_curl_body(path: str, raw: bytes, config: os.stat_result) -> None:
+    # Delay truncation until after checking the opened destination.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or opened.st_uid != os.geteuid() or os.path.samestat(opened, config)):
+            raise ConfigError("unsafe curl output destination")
+        os.ftruncate(fd, 0)
+        write_curl_bytes(fd, raw)
+    finally:
+        os.close(fd)
+
+
+def release_curl_output(args: argparse.Namespace, data: dict[str, Any], config: os.stat_result) -> int:
+    """Scan and release the same immutable bytes, including on curl failure."""
+    try:
+        check_sent_auth(data)
+        families = ["stdout", "stderr", "headers"] + ["response"] * len(args.targets)
+        remaining = MAX_DIAGNOSTIC_BYTES
+        files = []
+        for path, family in zip(args.staged, families, strict=True):
+            raw = read_curl_file(path, family, remaining)
+            remaining -= len(raw)
+            files.append(raw)
+        assert_output_has_no_credentials(b"".join(files), data, secret_files=[])
+        # A trailing backslash in one component can mask an escape in the next.
+        for raw in files:
+            assert_output_has_no_credentials(raw, data, secret_files=[])
+        if args.status == 0 and not complete_fanout(files[2]):
+            return 3
+        # Delivery omits headers and writes the response files before the streams.
+        # Also check each requested name across nonconsecutive writes.
+        outputs = files[3:] + files[:2]
+        for payload in outputs:
+            assert_output_has_no_credentials(payload, data, secret_files=[], protect_prefixes=True)
+        assert_output_has_no_credentials(b"".join(outputs), data, secret_files=[], protect_prefixes=True)
+        assert_output_has_no_credentials(b"".join(files[:2]), data, secret_files=[], protect_prefixes=True)
+        grouped: dict[str, list[bytes]] = {}
+        for target, body in zip(args.targets, files[3:], strict=True):
+            grouped.setdefault(target, []).append(body)
+        for bodies in grouped.values():
+            assert_output_has_no_credentials(b"".join(bodies), data, secret_files=[], protect_prefixes=True)
+    except (ConfigError, OSError, ValueError):
+        return 1
+    try:
+        for target, body in zip(args.targets, files[3:], strict=True):
+            write_curl_body(target, body, config)
+        write_curl_bytes(1, files[0])
+        write_curl_bytes(2, files[1])
+    except (ConfigError, OSError, ValueError):
+        return 4
+    return 0
+
+
+def local_treasury(
+    client: Path,
+    data: dict[str, Any],
+    metadata: dict[str, Any],
+    public_env: str,
+    config_options: dict[str, Any],
+    *,
+    create: bool,
+) -> None:
+    """Install a complete local signer once, or return its validated public key."""
+    if (
+        public_env or client.name != "client.toml"
+        or metadata["chain"] != "00000000-0000-0000-0000-000000000000"
+        or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/?", metadata["torii_url"])
+        or metadata["chain_discriminant"] is None
+    ):
+        raise ConfigError("local treasury requires a generated loopback client")
+    treasury = client.with_name("treasury.client.toml")
+    if not create:
+        signer, opened, selected = load_config(str(treasury), **config_options)
+        if stat.S_IMODE(opened.st_mode) != 0o600 or opened.st_nlink != 1 or opened.st_uid != os.geteuid():
+            raise ConfigError("local treasury client must have mode 0600, one hard link and be owned by the user")
+        fields = ("chain", "network_id", "torii_url", "chain_discriminant")
+        if any(selected[key] != metadata[key] for key in fields):
+            raise ConfigError("local treasury must match the generated network and client")
+        _nonempty_string(signer["account"].get("private_key"), "local treasury private key")
+        if not public_key_role_ok(selected["account_public_key"], data["account"].get("private_key")):
+            raise ConfigError("invalid local treasury public key")
+        print(_nonempty_string(selected["account_public_key"], "local treasury public key"))
+        return
+
+    public_key, private_key = parse_secret_overrides()
+    if not public_key or not private_key or public_key == metadata["account_public_key"]:
+        raise ConfigError("local treasury requires a separate keypair")
+    rendered = _render_config(
+        data, metadata, public_env="",
+        taira_chain_id=config_options["taira_chain_id"],
+        taira_network_id=config_options["taira_network_id"],
+        taira_discriminant=config_options["taira_discriminant"],
+        public_key_override=public_key, private_key_override=private_key,
+    )
+    # Keep the staged file on the same filesystem. Never overwrite another
+    # deploy's signer or let readers observe a partially written client.
+    staged = create_owned_file(rendered, family="treasury", directory=str(treasury.parent))
+    try:
+        _rename_noreplace(staged, str(treasury))
+    except ConfigError:
+        unlink_owned_file(staged)
+        raise
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -897,6 +1412,11 @@ def build_parser() -> argparse.ArgumentParser:
     materialize.add_argument("--production", action="store_true")
     materialize.add_argument("--family", default="cli-config")
 
+    treasury = subparsers.add_parser("local-treasury")
+    treasury.add_argument("--config", required=True)
+    treasury.add_argument("--create", action="store_true")
+    treasury.set_defaults(production=False)
+
     private_key = subparsers.add_parser("private-key-file")
     private_key.add_argument("--config", required=True)
     private_key.add_argument("--production", action="store_true")
@@ -909,6 +1429,13 @@ def build_parser() -> argparse.ArgumentParser:
     output_check.add_argument("--config", required=True)
     output_check.add_argument("--production", action="store_true")
     output_check.add_argument("--secret-file", action="append", default=[])
+
+    release = subparsers.add_parser("release-curl-output")
+    release.add_argument("--config", required=True)
+    release.add_argument("--production", action="store_true")
+    release.add_argument("--status", type=int, required=True)
+    release.add_argument("--staged", nargs="+", required=True)
+    release.add_argument("targets", nargs="*")
 
     unlink = subparsers.add_parser("unlink-owned")
     unlink.add_argument("--path", required=True)
@@ -934,26 +1461,39 @@ def main() -> int:
         raw = sys.stdin.buffer.read(MAX_SECRET_BYTES + 1)
         if len(raw) > MAX_SECRET_BYTES:
             raise ConfigError("secret payload is too large")
-        print(create_owned_file(raw, family=args.family))
+        _report_owned_file(create_owned_file(raw, family=args.family))
         return 0
 
-    data, _, metadata = load_config(
-        args.config,
+    config_options = dict(
         production=args.production,
         repo_root=args.repo_root,
         taira_chain_id=args.taira_chain_id,
         taira_network_id=args.taira_network_id,
         taira_discriminant=args.taira_discriminant,
     )
+    data, config_stat, metadata = load_config(args.config, **config_options)
+    if args.command == "release-curl-output":
+        return release_curl_output(args, data, config_stat)
+    if args.public_env == "testnet" and args.command in {"inspect", "private-key-file"}:
+        # Bind reads and credential extraction to the same profile as CLI signing.
+        _validate_taira_identity(
+            data["account"], metadata, args.taira_chain_id, args.taira_network_id, args.taira_discriminant
+        )
+    if args.command == "local-treasury":
+        local_treasury(Path(args.config), data, metadata, args.public_env, config_options, create=args.create)
+        return 0
     if args.command == "assert-output-clean":
         raw = sys.stdin.buffer.read(MAX_DIAGNOSTIC_BYTES + 1)
         if len(raw) > MAX_DIAGNOSTIC_BYTES:
             raise ConfigError(f"command output exceeds {MAX_DIAGNOSTIC_BYTES} bytes")
-        assert_output_has_no_credentials(raw, data, secret_files=args.secret_file)
+        assert_output_has_no_credentials(raw, data, secret_files=args.secret_file, protect_prefixes=True)
         return 0
     if args.command == "inspect":
         if args.format == "metadata":
-            print(json.dumps(metadata, separators=(",", ":"), ensure_ascii=False))
+            rendered_metadata = json.dumps(metadata, separators=(",", ":"), ensure_ascii=False)
+            if not public_key_role_ok(rendered_metadata, data["account"].get("private_key")):
+                raise ConfigError("invalid public client metadata")
+            print(rendered_metadata)
         elif args.format == "auth-toml":
             auth = data.get("basic_auth")
             if auth is not None:
@@ -961,18 +1501,12 @@ def main() -> int:
                 print(f"web_login = {_toml_string(auth['web_login'])}")
                 print(f"password = {_toml_string(auth['password'])}")
         else:
+            if not public_key_role_ok(metadata["torii_origin"], data["account"].get("private_key")):
+                raise ConfigError("invalid public client origin")
             print(metadata["torii_origin"])
-            auth = data.get("basic_auth")
-            if auth is None:
-                # Command substitution strips trailing newlines. Emit an
-                # explicit non-secret sentinel so an anonymous config cannot
-                # be misparsed as its own Authorization header.
-                print("-")
-            else:
-                encoded = base64.b64encode(
-                    f"{auth['web_login']}:{auth['password']}".encode("utf-8")
-                ).decode("ascii")
-                print(f'header = "Authorization: Basic {encoded}"')
+            # Command substitution strips trailing newlines. Use a sentinel
+            # so an anonymous config cannot be misparsed as its own header.
+            print(curl_auth_directive(data) or "-")
         return 0
     if args.command == "private-key-file":
         account = data.get("account")
@@ -980,7 +1514,7 @@ def main() -> int:
             raise ConfigError("client config account must be a table")
         private_key = account.get("private_key")
         private_key = _nonempty_string(private_key, "client config account.private_key")
-        print(create_owned_file((private_key + "\n").encode("utf-8"), family=args.family))
+        _report_owned_file(create_owned_file((private_key + "\n").encode("utf-8"), family=args.family))
         return 0
     if args.command == "materialize":
         public_key_override, private_key_override = parse_secret_overrides()
@@ -994,7 +1528,7 @@ def main() -> int:
             public_key_override=public_key_override,
             private_key_override=private_key_override,
         )
-        print(create_owned_file(rendered, family=args.family))
+        _report_owned_file(create_owned_file(rendered, family=args.family))
         return 0
     raise AssertionError(args.command)
 

@@ -1,0 +1,1066 @@
+// Self-contained parametric cover manager.
+//
+// The current Kotodama ABI does not provide arbitrary cross-contract calls or
+// source-level decoding of signed JSON. Cover therefore keeps its own fully
+// backed reserve and accepts typed observations only from the configured oracle
+// account. The oracle transaction signature binds every typed argument.
+//
+// The owner sets the product terms; a buyer chooses a policy inside them. A
+// policy's term is the span of oracle slots in which a breach may start, and
+// its breach duration is how long that breach must then last without a gap.
+
+seiyaku PolicyManager {
+    permission Admin;
+    permission AssetOps;
+    permission Entry;
+
+    error enum PolicyManagerError {
+        OwnerMismatch = 1,
+        GuardianMismatch = 2,
+        WithdrawalOnly = 3,
+        AutomationUnsafe = 4,
+        InvalidBounds = 5,
+        InvalidPayout = 6,
+        InvalidNotional = 7,
+        InvalidPremium = 8,
+        InvalidTermSlots = 9,
+        InvalidRequiredObservations = 10,
+        OracleAuthorityMismatch = 11,
+        InvalidOracleStaleSlots = 12,
+        InvalidOracleSlot = 13,
+        InvalidObservedPrice = 14,
+        InvalidStatusFlags = 15,
+        MissingAttestation = 16,
+        OracleSlotReplay = 17,
+        PolicyExists = 18,
+        PolicyMissing = 19,
+        PolicyOwnerMismatch = 20,
+        PolicyNotActive = 21,
+        PolicyNotClaimable = 22,
+        PolicyAlreadyClaimed = 23,
+        PolicyLive = 24,
+        PolicyLimit = 25,
+        InvalidJobId = 26,
+        InvalidCadence = 27,
+        InvalidBacklogCap = 28,
+        InvalidBacklog = 29,
+        InvalidSafeMode = 30,
+        InvalidMaxItems = 31,
+        InvalidEnabled = 32,
+        InsufficientReserve = 33,
+        IndexCorrupt = 34,
+        InvalidAuthoritySeparation = 35,
+        OracleStale = 36,
+        ReserveInvariant = 37,
+        InvalidBreachDuration = 38,
+        TermsNotConfigured = 39,
+        InvalidPolicyTerms = 40,
+        ObservationNotAfterRegistration = 41,
+        SelfTransfer = 42,
+        RangeTooNarrow = 43,
+        OracleStaleSlotsShrinkWhileLive = 44,
+        ClaimWindowOpen = 45,
+    }
+
+    // Slots a claimable policy's owner has to claim it alone. After them
+    // anyone holding AssetOps can push the payout to the owner, so an unclaimed
+    // policy cannot hold its live slot and its reservation for good.
+    const int CLAIM_WINDOW_SLOTS = 7200;
+
+    state int CoverInitialized;
+    state AccountId CoverOwner;
+    state AccountId CoverGuardian;
+    state AccountId CoverAccount;
+    state AssetDefinitionId CoverSettlementAsset;
+    state int CoverWithdrawalOnly;
+    state AccountId CoverOracleAuthority;
+    state int CoverDefaultRequiredObservations;
+    state int CoverOracleStaleSlots;
+    state quantity CoverReservedPayout;
+    state quantity CoverPremiumCollected;
+    state quantity CoverSettledPayouts;
+
+    state int CoverTermsConfigured;
+    state int CoverMinPremiumRateBps;
+    state int CoverMinTermSlots;
+    state int CoverMaxTermSlots;
+    state int CoverMinBreachDurationSlots;
+    state int CoverMinRequiredObservations;
+    state quantity CoverMinPayout;
+    state int CoverMinRangeWidthBps;
+
+    state AccountId CoverAutomationExecutor;
+    state int CoverObservationJobId;
+    state int CoverAutomationCadence;
+    state int CoverAutomationBacklogCap;
+    state int CoverAutomationBacklog;
+    state int CoverAutomationSafeMode;
+
+    state int CoverLifecycleCadenceSlots;
+    state int CoverLifecycleMaxItems;
+    state int CoverLifecycleEnabled;
+    state int CoverLifecycleNextSlot;
+    state int CoverLifecycleCursor;
+    state int CoverLifecycleLastSlot;
+    state int CoverLifecycleLastProcessed;
+    state int CoverNextPolicyId;
+    state int CoverLivePolicyCount;
+    state StateMap<int, int> CoverLivePolicyAt;
+    state StateMap<int, int> CoverPolicyLiveIndex;
+
+    state StateMap<int, AccountId> CoverPolicyOwner;
+    state StateMap<int, decimal> CoverPolicyLowerBound;
+    state StateMap<int, decimal> CoverPolicyUpperBound;
+    state StateMap<int, quantity> CoverPolicyPayoutAmount;
+    state StateMap<int, int> CoverPolicyTermSlots;
+    state StateMap<int, int> CoverPolicyBreachDurationSlots;
+    state StateMap<int, int> CoverPolicyRequiredObservations;
+    state StateMap<int, quantity> CoverPolicyCoveredNotional;
+    state StateMap<int, quantity> CoverPolicyPremiumPaid;
+    state StateMap<int, int> CoverPolicyStatus;
+    state StateMap<int, int> CoverPolicyRegistrationSlot;
+    state StateMap<int, int> CoverPolicyArmed;
+    state StateMap<int, int> CoverPolicyBreachStartSlot;
+    state StateMap<int, int> CoverPolicyBreachElapsedSlots;
+    state StateMap<int, int> CoverPolicyObservationCount;
+    state StateMap<int, int> CoverPolicyLastOracleSlot;
+    state StateMap<int, decimal> CoverPolicyLastObservedPrice;
+    state StateMap<int, int> CoverPolicyLastAttestationHash;
+    state StateMap<int, quantity> CoverPolicyClaimPayout;
+    state StateMap<int, int> CoverPolicyClaimableSlot;
+
+    trigger soraswap_cover_lifecycle_tick -> native_lifecycle_tick {
+        on time schedule(start_ms: 0, period_ms: 120000);
+        repeats indefinitely;
+        metadata {
+            "tag": "soraswap";
+            "module": "cover.policy_manager";
+            "__enabled": false;
+        }
+    }
+
+    fn zero_quantity() -> quantity {
+        let quantity zero = 0;
+        return zero;
+    }
+
+    fn zero_decimal() -> decimal {
+        let decimal zero = 0;
+        return zero;
+    }
+
+    fn assert_owner() {
+        require(CoverOwner == context::authority(), PolicyManagerError::OwnerMismatch);
+    }
+
+    fn assert_owner_or_guardian() {
+        if CoverOwner == context::authority() {
+            return;
+        }
+        require(CoverGuardian == context::authority(), PolicyManagerError::GuardianMismatch);
+    }
+
+    fn assert_oracle_authority() {
+        require(
+            CoverOracleAuthority == context::authority(),
+            PolicyManagerError::OracleAuthorityMismatch,
+        );
+    }
+
+    fn assert_risk_on() {
+        require(CoverWithdrawalOnly == 0, PolicyManagerError::WithdrawalOnly);
+        require(CoverAutomationSafeMode == 0, PolicyManagerError::AutomationUnsafe);
+        require(
+            CoverAutomationBacklog <= CoverAutomationBacklogCap,
+            PolicyManagerError::AutomationUnsafe,
+        );
+    }
+
+    fn assert_policy_exists(int policy_id) {
+        require(CoverPolicyOwner.contains(policy_id), PolicyManagerError::PolicyMissing);
+    }
+
+    fn assert_policy_owner(int policy_id) {
+        assert_policy_exists(policy_id: policy_id);
+        require(
+            CoverPolicyOwner.get(policy_id).unwrap_or(CoverOwner) == context::authority(),
+            PolicyManagerError::PolicyOwnerMismatch,
+        );
+    }
+
+    // Every caller requires a positive amount. A transfer from an account to
+    // itself moves nothing, so it is refused instead of being recorded.
+    fn move_asset(AccountId source, AccountId destination, quantity amount) {
+        require(source != destination, PolicyManagerError::SelfTransfer);
+        ledger::asset::transfer(
+            source: source,
+            destination: destination,
+            asset_definition: CoverSettlementAsset,
+            amount: amount,
+        );
+        prove(
+            ledger::asset::balance(account: source, asset_definition: CoverSettlementAsset) ==
+                old(ledger::asset::balance(account: source, asset_definition: CoverSettlementAsset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: CoverSettlementAsset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: CoverSettlementAsset)) +
+                amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
+        prove(source != destination);
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == destination && coin == CoverSettlementAsset ? amount : 0))
+        );
+    }
+
+    fn cover_balance() -> quantity {
+        return ledger::asset::balance(
+            account: CoverAccount,
+            asset_definition: CoverSettlementAsset,
+        );
+    }
+
+    fn track_live_policy(int policy_id) {
+        let index = CoverLivePolicyCount + 1;
+        CoverLivePolicyCount = index;
+        CoverLivePolicyAt[index] = policy_id;
+        CoverPolicyLiveIndex[policy_id] = index;
+    }
+
+    // Moves a live policy to a terminal status (3 claimed, 4 expired): its
+    // payout leaves the reservation and its place in the live list is freed.
+    // The last live policy takes the freed place, so the list stays dense.
+    fn close_policy(int policy_id, int status) {
+        let payout = CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity());
+        require(CoverReservedPayout >= payout, PolicyManagerError::ReserveInvariant);
+        CoverReservedPayout = CoverReservedPayout - payout;
+        let index = CoverPolicyLiveIndex.get(policy_id).unwrap_or(0);
+        let last = CoverLivePolicyCount;
+        require(
+            index >= 1 && index <= last && CoverLivePolicyAt.get(index).unwrap_or(0) == policy_id,
+            PolicyManagerError::IndexCorrupt,
+        );
+        if index != last {
+            let moved = CoverLivePolicyAt.get(last).unwrap_or(0);
+            CoverLivePolicyAt[index] = moved;
+            CoverPolicyLiveIndex[moved] = index;
+        }
+        CoverLivePolicyAt[last] = 0;
+        CoverPolicyLiveIndex[policy_id] = 0;
+        CoverLivePolicyCount = last - 1;
+        CoverPolicyStatus[policy_id] = status;
+    }
+
+    // An active policy can be expired once no observation can change its
+    // outcome any more. An observation is at most `CoverOracleStaleSlots` old
+    // when it is recorded, so one that starts a breach inside the term can
+    // arrive until the term end plus that many slots, and one that continues
+    // a breach (at most that many slots after the breach's last observation)
+    // until twice that many slots after the last observation.
+    fn policy_expirable(int policy_id, int current_slot) -> bool {
+        if CoverPolicyStatus.get(policy_id).unwrap_or(0) != 1 {
+            return false;
+        }
+        let term_end = CoverPolicyRegistrationSlot.get(policy_id).unwrap_or(0)
+            + CoverPolicyTermSlots.get(policy_id).unwrap_or(0);
+        if current_slot <= term_end + CoverOracleStaleSlots {
+            return false;
+        }
+        if CoverPolicyObservationCount.get(policy_id).unwrap_or(0) == 0 {
+            return true;
+        }
+        return current_slot
+            > CoverPolicyLastOracleSlot.get(policy_id).unwrap_or(0) + 2 * CoverOracleStaleSlots;
+    }
+
+    fn assert_reserve_backed() {
+        require(cover_balance() >= CoverReservedPayout, PolicyManagerError::InsufficientReserve);
+    }
+
+    fn reset_breach(int policy_id) {
+        CoverPolicyBreachStartSlot[policy_id] = 0;
+        CoverPolicyBreachElapsedSlots[policy_id] = 0;
+        CoverPolicyObservationCount[policy_id] = 0;
+    }
+
+    fn apply_oracle_observation(
+        int policy_id,
+        decimal observed_price,
+        int oracle_slot,
+        int status_flags,
+        int attestation_hash,
+    ) {
+        assert_oracle_authority();
+        assert_policy_exists(policy_id: policy_id);
+        require(
+            CoverPolicyStatus.get(policy_id).unwrap_or(0) == 1,
+            PolicyManagerError::PolicyNotActive,
+        );
+        require(observed_price >= zero_decimal(), PolicyManagerError::InvalidObservedPrice);
+        require(status_flags == 0, PolicyManagerError::InvalidStatusFlags);
+        require(attestation_hash > 0, PolicyManagerError::MissingAttestation);
+        let current_slot = context::block_height();
+        require(
+            oracle_slot >= 0 && current_slot >= oracle_slot,
+            PolicyManagerError::InvalidOracleSlot,
+        );
+        require(
+            current_slot - oracle_slot <= CoverOracleStaleSlots,
+            PolicyManagerError::OracleStale,
+        );
+        let registration_slot = CoverPolicyRegistrationSlot.get(policy_id).unwrap_or(0);
+        require(
+            oracle_slot > registration_slot,
+            PolicyManagerError::ObservationNotAfterRegistration,
+        );
+        let prior_slot = CoverPolicyLastOracleSlot.get(policy_id).unwrap_or(-1);
+        require(oracle_slot > prior_slot, PolicyManagerError::OracleSlotReplay);
+        let breached = observed_price
+                < CoverPolicyLowerBound.get(policy_id).unwrap_or(zero_decimal())
+            || observed_price > CoverPolicyUpperBound.get(policy_id).unwrap_or(zero_decimal());
+        if breached {
+            let count = CoverPolicyObservationCount.get(policy_id).unwrap_or(0);
+            if count > 0 && oracle_slot - prior_slot <= CoverOracleStaleSlots {
+                let elapsed = CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0)
+                    + (oracle_slot - prior_slot);
+                CoverPolicyBreachElapsedSlots[policy_id] = elapsed;
+                CoverPolicyObservationCount[policy_id] = count + 1;
+                if elapsed >= CoverPolicyBreachDurationSlots.get(policy_id).unwrap_or(0)
+                    && count + 1 >= CoverPolicyRequiredObservations.get(policy_id).unwrap_or(0)
+                {
+                    CoverPolicyStatus[policy_id] = 2;
+                    CoverPolicyClaimableSlot[policy_id] = current_slot;
+                }
+            } else {
+                // A breach starts only for a policy that has been seen inside
+                // its range since registration, and only inside its term.
+                if CoverPolicyArmed.get(policy_id).unwrap_or(0) == 1
+                    && oracle_slot
+                        <= registration_slot + CoverPolicyTermSlots.get(policy_id).unwrap_or(0)
+                {
+                    CoverPolicyBreachStartSlot[policy_id] = oracle_slot;
+                    CoverPolicyBreachElapsedSlots[policy_id] = 0;
+                    CoverPolicyObservationCount[policy_id] = 1;
+                } else {
+                    reset_breach(policy_id: policy_id);
+                }
+            }
+        } else {
+            CoverPolicyArmed[policy_id] = 1;
+            reset_breach(policy_id: policy_id);
+        }
+        CoverPolicyLastOracleSlot[policy_id] = oracle_slot;
+        CoverPolicyLastObservedPrice[policy_id] = observed_price;
+        CoverPolicyLastAttestationHash[policy_id] = attestation_hash;
+    }
+
+    // Pays a claimable policy's payout to its owner, whoever calls, and
+    // closes it as claimed.
+    fn pay_claim(int policy_id) -> quantity
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        require(
+            CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
+            PolicyManagerError::PolicyNotClaimable,
+        );
+        require(
+            CoverPolicyClaimPayout.get(policy_id).unwrap_or(zero_quantity()) == zero_quantity(),
+            PolicyManagerError::PolicyAlreadyClaimed,
+        );
+        let payout = CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity());
+        require(payout > zero_quantity(), PolicyManagerError::InvalidPayout);
+        move_asset(
+            source: CoverAccount,
+            destination: CoverPolicyOwner.get(policy_id).expect(PolicyManagerError::PolicyMissing),
+            amount: payout,
+        );
+        close_policy(policy_id: policy_id, status: 3);
+        CoverSettledPayouts = CoverSettledPayouts + payout;
+        CoverPolicyClaimPayout[policy_id] = payout;
+        return payout;
+    }
+
+    fn expire_policy_impl(int policy_id) {
+        assert_policy_exists(policy_id: policy_id);
+        require(
+            CoverPolicyStatus.get(policy_id).unwrap_or(0) == 1,
+            PolicyManagerError::PolicyNotActive,
+        );
+        require(
+            policy_expirable(policy_id: policy_id, current_slot: context::block_height()),
+            PolicyManagerError::PolicyLive,
+        );
+        close_policy(policy_id: policy_id, status: 4);
+    }
+
+    hajimari(
+        AssetDefinitionId settlement_asset,
+        AccountId cover_account,
+        AccountId guardian,
+        AccountId oracle_authority,
+        int default_required_observations,
+        int oracle_stale_slots,
+    ) {
+        require(
+            cover_account != context::authority(),
+            PolicyManagerError::InvalidAuthoritySeparation,
+        );
+        require(
+            guardian != context::authority() && guardian != cover_account,
+            PolicyManagerError::InvalidAuthoritySeparation,
+        );
+        require(
+            oracle_authority != context::authority()
+                && oracle_authority != guardian
+                && oracle_authority != cover_account,
+            PolicyManagerError::InvalidAuthoritySeparation,
+        );
+        require(default_required_observations > 0, PolicyManagerError::InvalidRequiredObservations);
+        require(oracle_stale_slots >= 0, PolicyManagerError::InvalidOracleStaleSlots);
+        CoverInitialized = 1;
+        CoverOwner = context::authority();
+        CoverGuardian = guardian;
+        CoverAccount = cover_account;
+        CoverSettlementAsset = settlement_asset;
+        CoverWithdrawalOnly = 1;
+        CoverOracleAuthority = oracle_authority;
+        CoverDefaultRequiredObservations = default_required_observations;
+        CoverOracleStaleSlots = oracle_stale_slots;
+        CoverReservedPayout = zero_quantity();
+        CoverPremiumCollected = zero_quantity();
+        CoverSettledPayouts = zero_quantity();
+        CoverTermsConfigured = 0;
+        CoverMinPremiumRateBps = 0;
+        CoverMinTermSlots = 0;
+        CoverMaxTermSlots = 0;
+        CoverMinBreachDurationSlots = 0;
+        CoverMinRequiredObservations = 0;
+        CoverMinPayout = zero_quantity();
+        CoverMinRangeWidthBps = 0;
+        CoverAutomationExecutor = context::authority();
+        CoverObservationJobId = 0;
+        CoverAutomationCadence = 0;
+        CoverAutomationBacklogCap = 0;
+        CoverAutomationBacklog = 0;
+        CoverAutomationSafeMode = 0;
+        CoverLifecycleCadenceSlots = 1;
+        CoverLifecycleMaxItems = 1;
+        CoverLifecycleEnabled = 0;
+        CoverLifecycleNextSlot = 0;
+        CoverLifecycleCursor = 1;
+        CoverLifecycleLastSlot = 0;
+        CoverLifecycleLastProcessed = 0;
+        CoverNextPolicyId = 1;
+        CoverLivePolicyCount = 0;
+    }
+
+    view fn main() authorize(anyone) -> int {
+        return CoverInitialized;
+    }
+
+    kotoage fn enter_withdrawal_only() authorize(Admin) {
+        assert_owner_or_guardian();
+        CoverWithdrawalOnly = 1;
+    }
+
+    kotoage fn exit_withdrawal_only() authorize(Admin) {
+        assert_owner();
+        CoverWithdrawalOnly = 0;
+    }
+
+    kotoage fn configure_oracle_authority(AccountId oracle_authority) authorize(Admin) {
+        assert_owner();
+        require(
+            oracle_authority != CoverOwner
+                && oracle_authority != CoverGuardian
+                && oracle_authority != CoverAccount,
+            PolicyManagerError::InvalidAuthoritySeparation,
+        );
+        CoverOracleAuthority = oracle_authority;
+    }
+
+    // Breach continuity and expiry of a live policy are measured with this
+    // window. A window of zero lets no breach continue, and a smaller window
+    // could end a breach in progress, so neither is accepted.
+    kotoage fn configure_oracle_stale_slots(int stale_slots) authorize(Admin) {
+        assert_owner();
+        require(stale_slots >= 1, PolicyManagerError::InvalidOracleStaleSlots);
+        require(
+            CoverLivePolicyCount == 0 || stale_slots >= CoverOracleStaleSlots,
+            PolicyManagerError::OracleStaleSlotsShrinkWhileLive,
+        );
+        CoverOracleStaleSlots = stale_slots;
+    }
+
+    // Product terms. No policy can be bought until the owner has set them,
+    // and a change applies to policies bought afterwards.
+    kotoage fn configure_product_terms(
+        int min_premium_rate_bps,
+        int min_term_slots,
+        int max_term_slots,
+        int min_breach_duration_slots,
+        int min_required_observations,
+        quantity min_payout,
+        int min_range_width_bps,
+    ) authorize(Admin) {
+        assert_owner();
+        require(
+            min_premium_rate_bps >= 1 && min_premium_rate_bps <= 10_000,
+            PolicyManagerError::InvalidPolicyTerms,
+        );
+        // The first post-registration observation can arm the policy.
+        // A breach can start only at a strictly later slot inside the term.
+        require(
+            min_term_slots >= 2 && max_term_slots >= min_term_slots,
+            PolicyManagerError::InvalidPolicyTerms,
+        );
+        require(
+            min_breach_duration_slots >= 1 && min_breach_duration_slots <= max_term_slots,
+            PolicyManagerError::InvalidPolicyTerms,
+        );
+        require(
+            min_required_observations >= 1 && min_required_observations <= 64,
+            PolicyManagerError::InvalidPolicyTerms,
+        );
+        require(min_payout > zero_quantity(), PolicyManagerError::InvalidPolicyTerms);
+        require(
+            min_range_width_bps >= 1 && min_range_width_bps <= 10_000,
+            PolicyManagerError::InvalidPolicyTerms,
+        );
+        CoverMinPremiumRateBps = min_premium_rate_bps;
+        CoverMinTermSlots = min_term_slots;
+        CoverMaxTermSlots = max_term_slots;
+        CoverMinBreachDurationSlots = min_breach_duration_slots;
+        CoverMinRequiredObservations = min_required_observations;
+        CoverMinPayout = min_payout;
+        CoverMinRangeWidthBps = min_range_width_bps;
+        CoverTermsConfigured = 1;
+    }
+
+    kotoage fn sync_automation(
+        AccountId executor,
+        int job_id,
+        int cadence_slots,
+        int backlog_cap,
+        int safe_mode,
+    ) authorize(Admin) {
+        assert_owner();
+        require(job_id >= 0, PolicyManagerError::InvalidJobId);
+        require(cadence_slots >= 0, PolicyManagerError::InvalidCadence);
+        require(backlog_cap >= 0, PolicyManagerError::InvalidBacklogCap);
+        require(safe_mode == 0 || safe_mode == 1, PolicyManagerError::InvalidSafeMode);
+        require(CoverAutomationBacklog <= backlog_cap, PolicyManagerError::InvalidBacklog);
+        CoverAutomationExecutor = executor;
+        CoverObservationJobId = job_id;
+        CoverAutomationCadence = cadence_slots;
+        CoverAutomationBacklogCap = backlog_cap;
+        CoverAutomationSafeMode = safe_mode;
+    }
+
+    kotoage fn heartbeat(int current_backlog, int safe_mode) authorize(Entry) {
+        require(
+            context::authority() == CoverOwner || context::authority() == CoverAutomationExecutor,
+            PolicyManagerError::OwnerMismatch,
+        );
+        require(
+            current_backlog >= 0 && current_backlog <= CoverAutomationBacklogCap,
+            PolicyManagerError::InvalidBacklog,
+        );
+        require(safe_mode == 0 || safe_mode == 1, PolicyManagerError::InvalidSafeMode);
+        CoverAutomationBacklog = current_backlog;
+        CoverAutomationSafeMode = safe_mode;
+    }
+
+    kotoage fn configure_trigger_lifecycle(
+        int cadence_slots,
+        int max_items_per_tick,
+        int enabled,
+    ) authorize(AssetOps) {
+        assert_owner();
+        require(cadence_slots > 0, PolicyManagerError::InvalidCadence);
+        require(
+            max_items_per_tick > 0 && max_items_per_tick <= 64,
+            PolicyManagerError::InvalidMaxItems,
+        );
+        require(enabled == 0 || enabled == 1, PolicyManagerError::InvalidEnabled);
+        CoverLifecycleCadenceSlots = cadence_slots;
+        CoverLifecycleMaxItems = max_items_per_tick;
+        CoverLifecycleEnabled = enabled;
+        CoverLifecycleNextSlot = context::block_height() + cadence_slots;
+        ledger::trigger::set_enabled(
+            trigger: Name::parse("soraswap_cover_lifecycle_tick"),
+            enabled: enabled == 1,
+        );
+    }
+
+    kotoage fn fund_reserve(quantity amount) authorize(AssetOps)
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == CoverAccount && coin == CoverSettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
+        move_asset(source: context::authority(), destination: CoverAccount, amount: amount);
+    }
+
+    kotoage fn withdraw_surplus(AccountId recipient, quantity amount) authorize(AssetOps)
+        ensures(context::authority() == old(CoverOwner))
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? amount : 0)
+                    + (who == recipient && coin == CoverSettlementAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        assert_owner();
+        require(amount > zero_quantity(), PolicyManagerError::InvalidPayout);
+        require(
+            cover_balance() >= CoverReservedPayout + amount,
+            PolicyManagerError::InsufficientReserve,
+        );
+        move_asset(source: CoverAccount, destination: recipient, amount: amount);
+    }
+
+    kotoage fn register_policy(
+        decimal lower_bound,
+        decimal upper_bound,
+        quantity payout_amount,
+        int term_slots,
+        int breach_duration_slots,
+        int required_observations,
+        quantity covered_notional,
+        quantity premium_paid,
+    ) authorize(AssetOps) -> int
+        ensures(CoverPolicyPayoutAmount.get(result).unwrap_or(0) == payout_amount)
+        ensures(CoverPolicyPremiumPaid.get(result).unwrap_or(0) == premium_paid)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == CoverSettlementAsset ? premium_paid : 0)
+                    + (who == CoverAccount && coin == CoverSettlementAsset ? premium_paid : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(CoverPremiumCollected == old(CoverPremiumCollected) + premium_paid)
+        ensures(CoverReservedPayout == old(CoverReservedPayout) + payout_amount)
+        ensures(CoverPolicyOwner.get(result).unwrap_or(CoverAccount) == context::authority())
+    {
+        assert_risk_on();
+        require(CoverTermsConfigured == 1, PolicyManagerError::TermsNotConfigured);
+        // `hajimari` accepts a stale window of zero, under which no breach
+        // can continue; no policy is sold until the owner has set a real one.
+        require(CoverOracleStaleSlots >= 1, PolicyManagerError::InvalidOracleStaleSlots);
+        require(
+            lower_bound >= zero_decimal() && upper_bound > lower_bound,
+            PolicyManagerError::InvalidBounds,
+        );
+        // Width of the range relative to its upper bound, in basis points,
+        // compared without dividing.
+        let decimal bps_scale = 10_000;
+        require(
+            (upper_bound - lower_bound) * bps_scale
+                >= upper_bound * decimal::from_int(value: CoverMinRangeWidthBps),
+            PolicyManagerError::RangeTooNarrow,
+        );
+        require(payout_amount >= CoverMinPayout, PolicyManagerError::InvalidPayout);
+        // Claims pay exactly the reserved amount. Check it can be transferred
+        // before collecting a premium and occupying a live policy slot.
+        let definition = ledger::query::asset_definition(CoverSettlementAsset).expect(PolicyManagerError::InvalidPayout);
+        require(
+            payout_amount.div_round(divisor: 1, scale: definition.numeric_scale.unwrap_or(28), mode: Rounding::floor)
+                == payout_amount,
+            PolicyManagerError::InvalidPayout,
+        );
+        require(covered_notional > zero_quantity(), PolicyManagerError::InvalidNotional);
+        require(
+            term_slots >= CoverMinTermSlots && term_slots <= CoverMaxTermSlots,
+            PolicyManagerError::InvalidTermSlots,
+        );
+        require(
+            breach_duration_slots >= CoverMinBreachDurationSlots
+                && breach_duration_slots <= term_slots,
+            PolicyManagerError::InvalidBreachDuration,
+        );
+        require(
+            required_observations >= CoverMinRequiredObservations && required_observations <= 64,
+            PolicyManagerError::InvalidRequiredObservations,
+        );
+        // premium >= payout * rate / 10_000, compared without dividing, so the
+        // smallest accepted premium is that product rounded up.
+        require(
+            decimal::from_quantity(value: premium_paid) * bps_scale
+                >= decimal::from_quantity(value: payout_amount)
+                    * decimal::from_int(value: CoverMinPremiumRateBps),
+            PolicyManagerError::InvalidPremium,
+        );
+        require(CoverLivePolicyCount < 64, PolicyManagerError::PolicyLimit);
+        assert_reserve_backed();
+        let next_reserved = CoverReservedPayout + payout_amount;
+        require(
+            cover_balance() + premium_paid >= next_reserved,
+            PolicyManagerError::InsufficientReserve,
+        );
+        let policy_id = CoverNextPolicyId;
+        CoverNextPolicyId = policy_id + 1;
+        move_asset(source: context::authority(), destination: CoverAccount, amount: premium_paid);
+        CoverReservedPayout = next_reserved;
+        CoverPremiumCollected = CoverPremiumCollected + premium_paid;
+        track_live_policy(policy_id: policy_id);
+        CoverPolicyOwner[policy_id] = context::authority();
+        CoverPolicyLowerBound[policy_id] = lower_bound;
+        CoverPolicyUpperBound[policy_id] = upper_bound;
+        CoverPolicyPayoutAmount[policy_id] = payout_amount;
+        CoverPolicyTermSlots[policy_id] = term_slots;
+        CoverPolicyBreachDurationSlots[policy_id] = breach_duration_slots;
+        CoverPolicyRequiredObservations[policy_id] = required_observations;
+        CoverPolicyCoveredNotional[policy_id] = covered_notional;
+        CoverPolicyPremiumPaid[policy_id] = premium_paid;
+        CoverPolicyStatus[policy_id] = 1;
+        CoverPolicyRegistrationSlot[policy_id] = context::block_height();
+        CoverPolicyArmed[policy_id] = 0;
+        CoverPolicyBreachStartSlot[policy_id] = 0;
+        CoverPolicyBreachElapsedSlots[policy_id] = 0;
+        CoverPolicyObservationCount[policy_id] = 0;
+        CoverPolicyLastOracleSlot[policy_id] = -1;
+        CoverPolicyLastObservedPrice[policy_id] = zero_decimal();
+        CoverPolicyLastAttestationHash[policy_id] = 0;
+        CoverPolicyClaimPayout[policy_id] = zero_quantity();
+        CoverPolicyClaimableSlot[policy_id] = 0;
+        return policy_id;
+    }
+
+    kotoage fn record_observation(
+        int policy_id,
+        decimal observed_price,
+        int oracle_slot,
+        int status_flags,
+        int attestation_hash,
+    ) authorize(Entry) {
+        apply_oracle_observation(
+            policy_id: policy_id,
+            observed_price: observed_price,
+            oracle_slot: oracle_slot,
+            status_flags: status_flags,
+            attestation_hash: attestation_hash,
+        );
+    }
+
+    kotoage fn route_claim(int policy_id) authorize(AssetOps) -> quantity
+        ensures(old(CoverPolicyStatus.get(policy_id).unwrap_or(0)) == 2)
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        assert_policy_owner(policy_id: policy_id);
+        require(
+            CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
+            PolicyManagerError::PolicyNotClaimable,
+        );
+        require(
+            cover_balance()
+                >= CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity()),
+            PolicyManagerError::InsufficientReserve,
+        );
+        return pay_claim(policy_id: policy_id);
+    }
+
+    // Once the claim window has passed, anyone holding AssetOps pays a
+    // claimable policy's payout to its owner and frees its live slot. The
+    // caller is paid nothing. No balance read here: a caller needs a ledger
+    // permission to read the cover account, and a short balance fails the
+    // transfer.
+    kotoage fn push_claim(int policy_id) authorize(AssetOps) -> quantity
+        ensures(old(CoverPolicyStatus.get(policy_id).unwrap_or(0)) == 2)
+        ensures(result == old(CoverPolicyPayoutAmount.get(policy_id).unwrap_or(0)))
+        ensures(old(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0)) == 0)
+        ensures(CoverPolicyClaimPayout.get(policy_id).unwrap_or(0) == result)
+        ensures(result > 0)
+        ensures(CoverPolicyStatus.get(policy_id).unwrap_or(0) == 3)
+        ensures(CoverSettledPayouts == old(CoverSettledPayouts) + result)
+        ensures(CoverReservedPayout + result == old(CoverReservedPayout))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == CoverAccount && coin == CoverSettlementAsset ? result : 0)
+                    + (who == CoverPolicyOwner.get(policy_id).unwrap_or(CoverAccount) && coin == CoverSettlementAsset ? result : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
+        assert_policy_exists(policy_id: policy_id);
+        require(
+            CoverPolicyStatus.get(policy_id).unwrap_or(0) == 2,
+            PolicyManagerError::PolicyNotClaimable,
+        );
+        require(
+            context::block_height()
+                >= CoverPolicyClaimableSlot.get(policy_id).unwrap_or(0) + CLAIM_WINDOW_SLOTS,
+            PolicyManagerError::ClaimWindowOpen,
+        );
+        return pay_claim(policy_id: policy_id);
+    }
+
+    kotoage fn expire_policy(int policy_id) authorize(Entry) {
+        expire_policy_impl(policy_id: policy_id);
+    }
+
+    kotoage fn native_lifecycle_tick() authorize(AssetOps) {
+        if CoverInitialized == 0 || CoverLifecycleEnabled == 0 {
+            return;
+        }
+        let current_slot = context::block_height();
+        if CoverLifecycleNextSlot > 0 && current_slot < CoverLifecycleNextSlot {
+            return;
+        }
+        // One pass looks at each live policy at most once: the budget is the
+        // smaller of the configured items per tick and the live count (<= 64).
+        var budget = CoverLifecycleMaxItems;
+        if budget > CoverLivePolicyCount {
+            budget = CoverLivePolicyCount;
+        }
+        var processed = 0;
+        var cursor = CoverLifecycleCursor;
+        if cursor < 1 || cursor > CoverLivePolicyCount {
+            cursor = 1;
+        }
+        let first = cursor;
+        for _step in range(64) {
+            if processed < budget {
+                if cursor > CoverLivePolicyCount {
+                    cursor = 1;
+                }
+                let policy_id = CoverLivePolicyAt.get(cursor).unwrap_or(0);
+                require(CoverPolicyOwner.contains(policy_id), PolicyManagerError::IndexCorrupt);
+                if policy_expirable(policy_id: policy_id, current_slot: current_slot) {
+                    // After wrapping, a tail at or beyond the starting slot
+                    // has already been visited. Skip it when it moves here.
+                    let tail_seen = cursor < first && CoverLivePolicyCount >= first;
+                    close_policy(policy_id: policy_id, status: 4);
+                    if tail_seen {
+                        cursor = cursor + 1;
+                    }
+                } else {
+                    cursor = cursor + 1;
+                }
+                processed = processed + 1;
+            }
+        }
+        if cursor > CoverLivePolicyCount {
+            cursor = 1;
+        }
+        CoverLifecycleCursor = cursor;
+        CoverLifecycleLastSlot = current_slot;
+        CoverLifecycleLastProcessed = processed;
+        CoverLifecycleNextSlot = current_slot + CoverLifecycleCadenceSlots;
+    }
+
+    view fn manager_config() authorize(anyone) -> (
+        AssetDefinitionId,
+        AccountId,
+        AccountId,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int
+    ) {
+        return (
+            CoverSettlementAsset,
+            CoverAccount,
+            CoverOracleAuthority,
+            CoverWithdrawalOnly,
+            CoverDefaultRequiredObservations,
+            CoverObservationJobId,
+            CoverAutomationCadence,
+            CoverAutomationBacklogCap,
+            CoverOracleStaleSlots
+        );
+    }
+
+    view fn reserve_state() authorize(anyone) -> (
+        quantity,
+        quantity,
+        quantity,
+        quantity,
+        quantity
+    ) {
+        let balance = cover_balance();
+        var surplus = zero_quantity();
+        if balance > CoverReservedPayout {
+            surplus = balance - CoverReservedPayout;
+        }
+        return (balance, CoverReservedPayout, surplus, CoverPremiumCollected, CoverSettledPayouts);
+    }
+
+    view fn policy_state(
+        int policy_id,
+    ) authorize(anyone) -> (
+        int,
+        decimal,
+        decimal,
+        quantity,
+        int,
+        int,
+        quantity,
+        quantity,
+        int,
+        int,
+        int,
+        quantity
+    ) {
+        let exists = CoverPolicyOwner.contains(policy_id) ? 1 : 0;
+        return (
+            exists,
+            CoverPolicyLowerBound.get(policy_id).unwrap_or(zero_decimal()),
+            CoverPolicyUpperBound.get(policy_id).unwrap_or(zero_decimal()),
+            CoverPolicyPayoutAmount.get(policy_id).unwrap_or(zero_quantity()),
+            CoverPolicyBreachDurationSlots.get(policy_id).unwrap_or(0),
+            CoverPolicyRequiredObservations.get(policy_id).unwrap_or(0),
+            CoverPolicyCoveredNotional.get(policy_id).unwrap_or(zero_quantity()),
+            CoverPolicyPremiumPaid.get(policy_id).unwrap_or(zero_quantity()),
+            CoverPolicyStatus.get(policy_id).unwrap_or(0),
+            CoverPolicyBreachElapsedSlots.get(policy_id).unwrap_or(0),
+            CoverPolicyObservationCount.get(policy_id).unwrap_or(0),
+            CoverPolicyClaimPayout.get(policy_id).unwrap_or(zero_quantity())
+        );
+    }
+
+    view fn policy_observation(int policy_id) authorize(anyone) -> (decimal, int, int, int) {
+        assert_policy_exists(policy_id: policy_id);
+        return (
+            CoverPolicyLastObservedPrice.get(policy_id).unwrap_or(zero_decimal()),
+            CoverPolicyLastOracleSlot.get(policy_id).unwrap_or(-1),
+            CoverPolicyLastAttestationHash.get(policy_id).unwrap_or(0),
+            CoverPolicyBreachStartSlot.get(policy_id).unwrap_or(0)
+        );
+    }
+
+    view fn policy_schedule(int policy_id) authorize(anyone) -> (int, int, int, int, int) {
+        assert_policy_exists(policy_id: policy_id);
+        return (
+            CoverPolicyRegistrationSlot.get(policy_id).unwrap_or(0),
+            CoverPolicyTermSlots.get(policy_id).unwrap_or(0),
+            CoverPolicyBreachDurationSlots.get(policy_id).unwrap_or(0),
+            CoverPolicyArmed.get(policy_id).unwrap_or(0),
+            CoverPolicyLiveIndex.get(policy_id).unwrap_or(0)
+        );
+    }
+
+    // The slot a policy became claimable and the first slot anyone can push
+    // its payout to the owner; both zero for a policy that never became
+    // claimable.
+    view fn policy_claim_window(int policy_id) authorize(anyone) -> (int, int) {
+        assert_policy_exists(policy_id: policy_id);
+        let claimable_slot = CoverPolicyClaimableSlot.get(policy_id).unwrap_or(0);
+        if claimable_slot == 0 {
+            return (0, 0);
+        }
+        return (claimable_slot, claimable_slot + CLAIM_WINDOW_SLOTS);
+    }
+
+    view fn product_terms() authorize(anyone) -> (int, int, int, int, int, int, quantity, int) {
+        return (
+            CoverTermsConfigured,
+            CoverMinPremiumRateBps,
+            CoverMinTermSlots,
+            CoverMaxTermSlots,
+            CoverMinBreachDurationSlots,
+            CoverMinRequiredObservations,
+            CoverMinPayout,
+            CoverMinRangeWidthBps
+        );
+    }
+
+    view fn next_policy_id() authorize(anyone) -> int {
+        return CoverNextPolicyId;
+    }
+
+    view fn live_policy_count() authorize(anyone) -> int {
+        return CoverLivePolicyCount;
+    }
+
+    view fn automation_state() authorize(anyone) -> (int, int, int, int, int, int, int) {
+        return (
+            CoverInitialized,
+            CoverObservationJobId,
+            CoverAutomationCadence,
+            CoverAutomationBacklogCap,
+            CoverAutomationBacklog,
+            CoverAutomationSafeMode,
+            CoverWithdrawalOnly
+        );
+    }
+
+    view fn trigger_lifecycle_state() authorize(anyone) -> (int, int, int, int, int, int, int) {
+        return (
+            CoverLifecycleEnabled,
+            CoverLifecycleCadenceSlots,
+            CoverLifecycleMaxItems,
+            CoverLifecycleNextSlot,
+            CoverLifecycleCursor,
+            CoverLifecycleLastSlot,
+            CoverLifecycleLastProcessed
+        );
+    }
+}

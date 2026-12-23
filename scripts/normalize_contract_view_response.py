@@ -55,10 +55,11 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def parse_exact_json(raw: str) -> Any:
+def parse_exact_json(raw: str, *, parse_float=float) -> Any:
     try:
         return json.loads(
             raw,
+            parse_float=parse_float,
             parse_constant=_reject_constant,
             object_pairs_hook=_reject_duplicate_keys,
         )
@@ -143,7 +144,8 @@ def _bound_view_entrypoint(
     return descriptor
 
 
-def _canonical_numeric_text(value: Any, kind: str, path: str) -> str:
+def canonical_numeric_text(value: Any, kind: str, path: str) -> str:
+    """Validate an exact numeric string for either side of a contract call."""
     if not isinstance(value, str):
         raise ContractViewNormalizationError(
             f"{path} for {kind} must be a canonical JSON string, got {type(value).__name__}"
@@ -152,7 +154,7 @@ def _canonical_numeric_text(value: Any, kind: str, path: str) -> str:
     if kind == "Int":
         if INT_RE.fullmatch(value) is None:
             raise ContractViewNormalizationError(f"{path} is not a canonical int string")
-        mantissa = int(value)
+        digits = value
     else:
         pattern = UNSIGNED_DECIMAL_RE if kind == "Quantity" else SIGNED_DECIMAL_RE
         if pattern.fullmatch(value) is None:
@@ -165,13 +167,10 @@ def _canonical_numeric_text(value: Any, kind: str, path: str) -> str:
                 f"{path} exceeds the current 28-digit decimal scale"
             )
         digits = f"{integer}{fraction}"
-        mantissa = int(digits)
-
-    if mantissa >= 0:
-        in_range = mantissa <= MAX_POSITIVE_MANTISSA
-    else:
-        in_range = -mantissa <= MAX_NEGATIVE_MAGNITUDE
-    if not in_range:
+    # Bound conversion before int() so even very long strings produce an
+    # ABI validation error independent of the Python digit limit.
+    if (len(digits.lstrip("-")) > len(str(MAX_NEGATIVE_MAGNITUDE))
+            or not -MAX_NEGATIVE_MAGNITUDE <= int(digits) <= MAX_POSITIVE_MANTISSA):
         raise ContractViewNormalizationError(
             f"{path} exceeds the current signed 512-bit numeric domain"
         )
@@ -191,7 +190,7 @@ def _native_numeric(value: str, kind: str) -> int | float:
 
 def _normalize_leaf(value: Any, kind: str, path: str) -> Any:
     if kind in NUMERIC_LEAF_KINDS:
-        canonical = _canonical_numeric_text(value, kind, path)
+        canonical = canonical_numeric_text(value, kind, path)
         return _native_numeric(canonical, kind)
     if kind in STRING_LEAF_KINDS:
         if not isinstance(value, str) or not value:

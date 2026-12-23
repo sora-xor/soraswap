@@ -47,6 +47,7 @@ type SeriesState = {
   utilisationBps: number;
   bumpActivateBps: number;
   bumpDeactivateBps: number;
+  bumpActive: boolean;
   pauseThresholdBps: number;
   bumpPercentBps: number;
   lastSettlementSlot: number;
@@ -177,7 +178,8 @@ export class OptionsFactoryModel {
       ...input,
       status: "open",
       openNotional: 0,
-      utilisationBps: prior?.utilisationBps ?? 0,
+      utilisationBps: 0,
+      bumpActive: false,
       bumpActivateBps: prior?.bumpActivateBps ?? 8_000,
       bumpDeactivateBps: prior?.bumpDeactivateBps ?? 6_000,
       pauseThresholdBps: prior?.pauseThresholdBps ?? 9_500,
@@ -215,6 +217,7 @@ export class OptionsFactoryModel {
       throw new Error("invalid utilisation guard");
     }
     Object.assign(series, input);
+    this.updateUtilisation(series, series.utilisationBps);
   }
 
   // `fund_series_collateral`: the first account to fund a round is its writer; no other
@@ -580,7 +583,7 @@ export class OptionsFactoryModel {
     const positionId = this.nextPositionId++;
     this.premiumAccrued += premium;
     series.openNotional = nextOpen;
-    series.utilisationBps = nextUtilisation;
+    this.updateUtilisation(series, nextUtilisation);
     this.positions.set(positionId, {
       positionId,
       owner,
@@ -696,7 +699,7 @@ export class OptionsFactoryModel {
       throw new Error("series index corrupt");
     }
     series.openNotional -= position.notional;
-    series.utilisationBps = this.utilisationBps(series, series.openNotional);
+    this.updateUtilisation(series, this.utilisationBps(series, series.openNotional));
     this.releaseIdleSeries(series, currentSlot);
     return payout;
   }
@@ -743,9 +746,18 @@ export class OptionsFactoryModel {
     }
   }
 
+  private updateUtilisation(series: SeriesState, utilisation: number): void {
+    series.utilisationBps = utilisation;
+    if (series.bumpActivateBps > 0 && utilisation >= series.bumpActivateBps) {
+      series.bumpActive = true;
+    } else if (series.bumpActivateBps === 0 || utilisation <= series.bumpDeactivateBps) {
+      series.bumpActive = false;
+    }
+  }
+
   private requiredPremium(series: SeriesState, notional: number): number {
     const basePremium = Math.floor((notional * series.premiumBps) / 10_000);
-    if (series.bumpActivateBps > 0 && series.utilisationBps >= series.bumpActivateBps) {
+    if (series.bumpActive) {
       return basePremium + Math.floor((basePremium * series.bumpPercentBps) / 10_000);
     }
     return basePremium;

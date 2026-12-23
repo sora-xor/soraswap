@@ -1,10 +1,10 @@
 # SoraSwap Roadmap
 
-Updated December 2, 2026
+Updated December 12, 2026
 
 ## Current status
 
-The trader UI targets the five Torii routes below at Iroha revision `3a2071c098`. Public acceptance requires fresh evidence for the pinned Taira NetworkId.
+The trader UI targets the five Torii routes below with the Iroha `optimizations` rollups from `fb7cf97379`. Public acceptance requires fresh evidence for the pinned Taira NetworkId.
 The local release hygiene gate also scans generated deployment/telemetry JSON for raw local path diagnostics, requires retained evidence to stay stable under the shared sensitive-data/runtime-path redactor, keeps public/local deploy and smoke path labels basename/repo-relative, and validates `.gitignore` behavior for generated evidence, `.gitkeep` placeholders, ignored public signer configs, and visible `*.toml.example` templates.
 
 Shipped:

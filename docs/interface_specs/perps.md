@@ -45,7 +45,7 @@ Withdrawal-only mode (`enter_withdrawal_only`, also the state after construction
 | `claim_funding_owed` | available |
 | `native_lifecycle_tick` | runs in withdrawal-only mode, skips in safe mode |
 
-The per-market guards (`active`, guard flags, backlog and stress limits, utilisation clamp, open-interest cap) apply to `open_position` and to a size increase only. They never block a reduction, a top-up or a close.
+The per-market guards (`active`, guard flags, backlog and stress limits, utilisation clamp, open-interest cap) apply to `open_position` and to a size increase only. They never block a reduction, a top-up or a close. Pausing a market (`active = 0`) also stops its funding, but `native_lifecycle_tick` and `run_liquidation_pass` still scan its positions, so a paused market can be liquidated.
 
 ## Market and oracle entrypoints
 
@@ -61,7 +61,7 @@ Market registration and updates share the same risk-parameter validation:
 - `max_leverage_bps > 10_000` (`InvalidLeverageCap`).
 - `maintenance_margin_bps > 0` and `maintenance_margin_bps * max_leverage_bps < 100_000_000` (`InvalidMaintenanceMargin`). The maintenance margin is strictly below `100_000_000 / max_leverage_bps` bps, the initial margin fraction of a position opened at the leverage cap: below `2_000` bps at a cap of `50_000` (5x).
 - `0 <= liquidation_fee_bps <= maintenance_margin_bps` (`InvalidLiquidationFee`). The fee is a fraction of the liquidated position's margin.
-- `0 <= funding_bps <= 10_000` (`InvalidFundingRate`). One funding interval charges at most the whole premium of the mark over the index price.
+- `0 <= funding_bps <= 10_000` (`InvalidFundingRate`). One funding interval charges at most the whole premium of the mark over the index price. A shorter time charges its share of the interval.
 - The open-interest cap is positive; funding interval, stale, backlog, stress, and guard values are non-negative; the utilisation clamp is in `0..10_000`; and `active` is binary.
 
 ### Market terms and the change delay
@@ -86,6 +86,8 @@ Market registration and updates share the same risk-parameter validation:
 - `run_liquidation_pass(market_id, max_positions) -> int`
 - `close_position(position_id) -> int`
 
+`open_position` also rejects with `OpenInterestCap` if the market already has 1,000,000,000 active positions or the stored count is negative. This bound keeps each position in its own market's index range. Closing or liquidating a position frees a slot.
+
 Risk-bearing operations consume the latest typed oracle state and reject missing, stale, or degraded data. Requested leverage `0` selects the market maximum; negative values and values above the market maximum are rejected.
 
 ### Margin and PnL
@@ -100,15 +102,18 @@ All amounts are integers in the collateral asset's units. Prices are in bps, so 
 
 Both requirements are evaluated at the mark price of the call that checks them: `open_position`, `modify_position` and `remove_margin` for initial margin, and `modify_position`, `remove_margin`, `close_position` on a queued position and both liquidation paths for maintenance margin. `open_position` rejects with `InsufficientInitialMargin`, `modify_position` and `remove_margin` with `InitialMargin`, and a position left under maintenance with `MaintenanceMargin`.
 
-Withdrawing margin needs the initial margin on the position by either path: `remove_margin` checks the remaining margin at the market's leverage cap, and `modify_position` with a negative `margin_delta` at the requested leverage. Both also require equity at or above maintenance.
+Withdrawing margin requires the initial margin on the position by either path. `remove_margin` checks the remaining margin at the market's leverage cap and `modify_position` with a negative `margin_delta` checks it at the requested leverage. Both require equity at or above maintenance. After funding settlement, the paid portion of a receipt is already in margin. Only the outstanding portion is added to equity. An outstanding receipt cannot satisfy the initial margin requirement.
 
 ### Funding
 
-Each market has a cumulative funding index. `native_lifecycle_tick` advances it when it processes the market with a fresh oracle publication:
+Each market has a cumulative funding index. It is advanced to the current slot by `native_lifecycle_tick` when it processes the market with a fresh oracle publication, and by `open_position`, `modify_position`, `remove_margin`, `close_position` and `run_liquidation_pass` before they settle funding or change a size. A position therefore earns and pays only for the slots it was open:
 
-- The rate is `funding_bps * (mark_price_bps - index_price_bps) / 10_000`, truncated toward zero. `sync_funding` returns the same rate for the latest publication; it charges nothing and does not move the index.
-- The index advances by the rate at most once per `funding_interval_slots`, and never twice in one slot when the interval is `0`. The first interval starts when the market is registered. A late tick accrues once, not for the slots it missed. The index does not advance while the tick is disabled, while automation safe mode is on, while the market is inactive, or while the oracle publication is stale. A tick processes one market, so with several markets each market is reached once per round of ticks.
-- A position owes `size * (index now - index at its last settlement) / 10_000`. A long pays a rise of the index and a short receives it, so longs pay shorts while the mark is above the index price. The amount is rounded against the trader: a payment up, a receipt down. The pending funding of a position is that amount plus the receipt it is still owed (`PerpsPositionFundingOwed`).
+- The rate for one whole interval is `funding_bps * (mark_price_bps - index_price_bps) / 10_000`, truncated toward zero, at the prices of the call that advances the index. `sync_funding` returns the same rate for the latest publication; it charges nothing and does not move the index.
+- An advance adds `rate * min(slots since the last advance, funding_interval_slots) / funding_interval_slots`. An interval of `0` counts as one slot. The index holds whole bps; the part below one bps is carried in `PerpsMarketFundingRemainder` to the next advance, in units of `1 / funding_interval_slots` bps, so splitting the slots over several advances changes nothing. A change of terms resets that part to `0`, which drops less than one bp. Several advances in one slot add nothing after the first. Slots are counted from the market's registration.
+- One advance covers at most one interval. If no call reaches the market for longer than that, the slots beyond one interval accrue nothing. A tick processes one market, so with several markets each market is reached once per round of ticks.
+- Nothing accrues while the lifecycle is disabled, while automation safe mode is on, or while the market is inactive. A call made meanwhile still moves the slot of the last advance, so those slots are not charged later. If no call reaches the market until funding resumes, the next advance can include up to one interval of them.
+- No call accrues on a stale oracle publication: the tick skips the market and the other calls reject.
+- Signed pending funding is `floor(size * (settled_index - market_index) / 10_000) + PerpsPositionFundingOwed`. A positive result increases equity. A negative one reduces it. If the index rises, a long pays and a short receives before outstanding receipts are added. Flooring rounds fractional payments up and fractional receipts down.
 
 Funding is settled against the margin at the start of `modify_position`, `remove_margin`, `close_position` and a liquidation, and in `add_margin` after the top-up is added:
 
@@ -127,12 +132,14 @@ The liquidation scans do not settle funding for positions they leave open; they 
 `modify_position` changes the size and the margin of an open position at the current mark price and returns the resulting margin. Funding is settled first. The size keeps its sign and stays non-zero: a `size_delta` that closes or flips the position is rejected with `UseClosePosition`.
 
 - Size reduction. The PnL of the closed part is realised at the mark price. A profit is paid to the caller out of the general surplus, capped by it exactly as `close_position` caps it; the uncovered part is not paid later. A loss is taken out of the position's margin and stays in the pool as surplus, as a loss on `close_position` does. A loss larger than the margin is rejected with `InsufficientMargin`; add margin first or close. The entry price of the remaining size is unchanged. `PerpsPositionRealizedPnl` accumulates the settled amount.
-- Size increase. The entry price becomes the size-weighted average of the old entry price and the mark price, rounded up for a long and down for a short, so an increase carries no PnL of its own.
+- Size increase. The entry price becomes the size-weighted average of the old entry price and the mark price, rounded up for a long and down for a short, so rounding can reduce existing PnL but cannot increase it at the same mark.
 - Margin. `margin_delta` applies after the PnL of a reduction is realised. The resulting margin must be positive (`InvalidResultingMargin`).
 
 A size increase and a margin withdrawal require the initial margin on the resulting size at the requested leverage. A reduction that withdraws nothing does not. Every change must leave equity at or above the maintenance margin of the resulting size.
 
-Position IDs are contract-assigned integers. `run_liquidation_pass` is the canonical keeper liquidation path: the first unhealthy pass queues a position, a later healthy pass recovers it, and a later unhealthy pass liquidates it once the queued slot is older than the current slot. Keeper-driven liquidation settles the position's funding, pays its fee, a fraction of the remaining margin, to `authority()` and returns any positive residual equity to the position owner. The native lifecycle path performs the same bounded scan without a keeper reward.
+Position IDs are contract-assigned integers. `run_liquidation_pass` is the canonical keeper liquidation path. The first unhealthy pass queues a position, a later healthy pass recovers it, and a later unhealthy pass liquidates it once the queued slot is older than the current slot. After funding settlement, the payout budget is the position's margin plus general surplus. A keeper receives the configured fee on the remaining margin, capped at that margin, even if equity is negative. The position owner receives the smaller of positive equity after the keeper fee and the remaining budget. Only unpaid funding can remain claimable, up to the unpaid part of the requested residual. The native lifecycle path uses the same budget with zero keeper reward.
+
+Both scans select up to four distinct active position IDs in circular order before processing any liquidation. Each selected position is evaluated once, even if an earlier liquidation changes its slot. A partial scan resumes at the first unscanned position. A full scan resets the cursor to zero.
 
 ## Views
 
@@ -167,6 +174,6 @@ The public surface consists only of the typed initialization, administration, fu
 
 ## Native lifecycle
 
-`soraswap_perps_lifecycle_tick` is registered on `schedule(start_ms: 80000, period_ms: 120000)` and is disabled at construction. When enabled, the contract also enforces its configured slot cadence, processes one market per tick and at most four of its positions, consumes only a fresh cached oracle publication, puts due market terms into force, advances the market's funding index, runs the liquidation scan, and never invents a price.
+`soraswap_perps_lifecycle_tick` is registered on `schedule(start_ms: 80000, period_ms: 120000)` and is disabled at construction. When enabled, the contract also enforces its configured slot cadence, processes one market per tick and at most four of its positions, consumes only a fresh cached oracle publication, puts due market terms into force, advances the market's funding index, runs the liquidation scan, and never invents a price. An inactive market is scanned too, without funding.
 
 Initialization grants the perps owner exact `CanModifyTriggerMetadata` for `soraswap_perps_lifecycle_tick`; bootstrap separately grants the perps subject its own `AssetOps` callback role.

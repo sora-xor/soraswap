@@ -48,15 +48,22 @@ Build the CLI from the revision deployed to Taira and run its typed doctor:
 ```bash
 cargo build --manifest-path ../../iroha/Cargo.toml --locked \
   --profile local-release -p iroha_cli --bin iroha
-../../iroha/target/local-release/iroha -c /private/runtime/taira-client.toml \
+../../iroha/target/local-release/iroha \
   taira doctor \
   --public-root https://taira.sora.org \
   --json
 ```
 
-The command validates the current public routes and MCP posture. Any hard
-failure blocks SoraSwap signed work. Diagnose ingress or runtime health; do not
-substitute removed rollout scripts or SoraSwap-side endpoint fallbacks.
+The doctor runs without client credentials. It checks public routes and MCP
+availability. A healthy endpoint can still serve another ledger. Check
+`endpoint.observed_network_id` in `deployments/testnet/preflight.latest.json`
+against the required NetworkId above before running a write canary. If they
+differ, stop and verify the operator's routing and genesis records. A binary
+upgrade preserves the existing ledger's block 1. Never repoint an old signer
+or use a saved snapshot to resolve a mismatch.
+
+Any hard failure blocks SoraSwap signed work. Diagnose ingress or runtime
+health using the current operator procedure.
 Treat a 2xx routed read as incomplete when any
 `x-iroha-fanout-routes-failed`, `-denied`, `-unavailable`, or `-not-found`
 counter is nonzero. Do not replace a same-identity cached balance, position, or

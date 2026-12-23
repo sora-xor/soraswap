@@ -63,6 +63,7 @@
 - `PerpsMarketLastNativeFundingDelta`
 - `PerpsMarketLastNativePassSlot`
 - `PerpsMarketFundingIndex`
+- `PerpsMarketFundingRemainder`
 - `PerpsMarketFundingSlot`
 - `PerpsMarketFundingBalance`
 - `PerpsMarketFundingOwed`
@@ -73,7 +74,7 @@
 - `PerpsMarketPendingFundingBps`
 - `PerpsMarketPendingFundingIntervalSlots`
 
-`PerpsMarketFundingBalance` is the funding the market's positions paid in that has not been paid out as receipts; when the market's open interest reaches `0` it is cut to `PerpsMarketFundingOwed`, the receipts still owed to the market's positions, if it is larger, and `PerpsFundingBalanceTotal` is the sum of it over all markets. `PerpsMarketFundingIndex` is the market's cumulative funding rate and `PerpsMarketFundingSlot` the slot of its last advance; `PerpsMarketLastNativeFundingDelta` is the rate the last tick computed. `PerpsMarketPendingActivationSlot` is `0` when no change of terms is pending; otherwise the five pending maps hold the terms that replace the leverage cap, maintenance margin, liquidation fee, funding rate and funding interval at that slot.
+`PerpsMarketFundingBalance` is the funding the market's positions paid in that has not been paid out as receipts; when the market's open interest reaches `0` it is cut to `PerpsMarketFundingOwed`, the receipts still owed to the market's positions, if it is larger, and `PerpsFundingBalanceTotal` is the sum of it over all markets. `PerpsMarketFundingIndex` is the market's cumulative funding rate in whole bps, `PerpsMarketFundingRemainder` the signed part of it below one bps, in units of `1 / funding_interval_slots` bps (reset to `0` when the terms change), and `PerpsMarketFundingSlot` the slot up to which funding was last accrued, also when that accrual added nothing because funding was stopped; `PerpsMarketLastNativeFundingDelta` is the rate the last tick computed. `PerpsMarketPendingActivationSlot` is `0` when no change of terms is pending; otherwise the five pending maps hold the terms that replace the leverage cap, maintenance margin, liquidation fee, funding rate and funding interval at that slot.
 
 The configured oracle account publishes the typed mark, index, confidence, slot, and attestation fields. `PerpsMarketLastOracleSlot` enforces monotonic publication per market. Consumers additionally compare the cached slot with `block_height()` and `PerpsMarketOracleStaleSlots`.
 
@@ -98,6 +99,10 @@ The configured oracle account publishes the typed mark, index, confidence, slot,
 - `PerpsActivePositionBySlot`
 
 Position status values are `0 = missing`, `1 = open`, `2 = closed`, `3 = queued for liquidation`, and `4 = liquidated`. `PerpsActivePositionBySlot` is a dense, market-qualified scan table maintained with swap removal; `PerpsPositionActiveSlot` is its reverse index.
+
+The scan key is `market_id * 1_000_000_000 + slot`. Slots start at zero and must be below 1,000,000,000. Appending checks the current count before using it as a slot, so consecutive markets have disjoint ranges even when the open-interest cap exceeds that stride.
+
+Each pass copies up to four IDs from the scan table into a temporary list before processing them. `PerpsMarketScanCursor` follows the next unscanned position if swap removal moves it. Removing the last slot while the cursor points to that slot wraps the cursor to zero. An empty market and a completed full scan also have cursor zero. `PerpsMarketLastPassScanned` counts positions evaluated.
 
 `PerpsPositionEntryPrice` is the size-weighted average price of the current size. `open_position` sets it to the mark price, a size increase through `modify_position` re-averages it with the mark price (rounded up for a long, down for a short), and a size reduction leaves it unchanged. `PerpsPositionMargin` falls by the loss a size reduction realises. `PerpsPositionRealizedPnl` accumulates the profit paid or the loss charged by each size reduction and the final close or liquidation result.
 
@@ -160,7 +165,7 @@ Position status values are `0 = missing`, `1 = open`, `2 = closed`, `3 = queued 
 
 `market_state` returns the stored terms. Pending terms whose activation slot has passed replace them in the first call that reads the terms.
 
-`market_funding_state(market_id)` returns funding index, slot of the last index advance, the rate computed by the last tick, and the market's funding balance.
+`market_funding_state(market_id)` returns funding index, the slot up to which funding was last accrued, the rate for one interval computed by the last tick, and the market's funding balance. No view returns `PerpsMarketFundingRemainder`.
 
 `market_oracle_state(market_id)` returns:
 
@@ -211,7 +216,8 @@ Position status values are `0 = missing`, `1 = open`, `2 = closed`, `3 = queued 
 - A market's maintenance margin is strictly below the initial margin fraction of its leverage cap, its liquidation fee is at most its maintenance margin, and its funding rate is at most the whole premium per interval.
 - A change that lowers the leverage cap, raises the maintenance margin, liquidation fee or funding rate, or shortens the funding interval takes effect no earlier than `PerpsMarketChangeDelaySlots` after the request, and that delay is never below `3_600` slots.
 - Withdrawing margin by `remove_margin` or `modify_position` leaves at least the initial margin of the position at the mark.
-- Funding moves collateral between a position's margin and the pool surplus only. A payment goes to the market's funding balance; a receipt never exceeds that balance plus the general surplus. The funding index of a market advances at most once per funding interval and once per slot.
+- After settlement, `remove_margin` and `modify_position` include `PerpsPositionFundingOwed` once in maintenance equity. This amount stays outside the recorded margin until paid.
+- Funding moves collateral between a position's margin and the pool surplus only. A payment goes to the market's funding balance; a receipt never exceeds that balance plus the general surplus. The funding index of a market grows with the slots that have passed, by at most the rate of one interval per accrual, and only once per slot. It does not move while the lifecycle is disabled, in safe mode or in an inactive market.
 - `PerpsFundingBalanceTotal` is the sum of `PerpsMarketFundingBalance` over all markets and never exceeds `pool balance - reserved margin`.
 - `PerpsMarketFundingBalance` of a market never exceeds its `PerpsMarketFundingOwed` while its open interest is `0`.
 - `PerpsFundingOwedTotal` is the sum of `PerpsPositionFundingOwed` over all positions and of `PerpsMarketFundingOwed` over all markets.

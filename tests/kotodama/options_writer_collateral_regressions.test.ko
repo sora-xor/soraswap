@@ -257,6 +257,64 @@ module OptionsFactoryWriterCollateralRegressions {
         test::assert(live <= 64);
     }
 
+    #[test(fixture = "options_market")]
+    fn premium_bump_persists_until_utilisation_reaches_the_lower_threshold() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 10000);
+        buyer_buys_shout(1, 6000);
+        let middle = buyer_buys_shout(1, 1000);
+        let crossing = buyer_buys_shout(1, 1000);
+        // This purchase reaches 80% but was priced at the previous 70%.
+        test::assert_eq(actual: OptFactoryPositionPremiumPaid.get(crossing).unwrap_or(0), expected: 50);
+        oracle_marks(crossing, 10000, 2);
+        buyer_exercises_shout(crossing);
+        test::assert_eq(actual: OptFactorySeriesUtilisationBps.get(1).unwrap_or(0), expected: 7000);
+        let guard = test::invoke_kotoage_as(actor: "buyer", kotoage: "series_guard", arguments: { series_id: 1 });
+        test::assert(guard.0 == 8000 && guard.1 == 6000 && guard.2 == 9500 && guard.3 == 1500 && guard.4 == 1);
+        let bumped = buyer_buys_shout(1, 1000);
+        test::assert_eq(actual: OptFactoryPositionPremiumPaid.get(bumped).unwrap_or(0), expected: 57);
+        oracle_marks(middle, 10000, 3);
+        buyer_exercises_shout(middle);
+        oracle_marks(bumped, 10000, 4);
+        buyer_exercises_shout(bumped);
+        assert_custody();
+        test::assert_eq(actual: OptFactorySeriesUtilisationBps.get(1).unwrap_or(0), expected: 6000);
+        let lowered = test::invoke_kotoage_as(actor: "buyer", kotoage: "series_guard", arguments: { series_id: 1 });
+        test::assert_eq(actual: lowered.4, expected: 0);
+        let normal = buyer_buys_shout(1, 1000);
+        test::assert_eq(actual: OptFactoryPositionPremiumPaid.get(normal).unwrap_or(0), expected: 50);
+        test::assert_eq(actual: OptFactoryPremiumAccrued, expected: 507);
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 4493);
+    }
+
+    #[test(fixture = "options_market")]
+    fn premium_bump_reacts_to_guard_changes_without_an_extra_purchase() {
+        open_factory();
+        sync(1, 2, 100);
+        writer_funds(1, 10000);
+        buyer_buys_outperformance(1, 7000);
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_utilisation_guard",
+            arguments: {
+                series_id: 1, bump_activate_bps: 7000, bump_deactivate_bps: 6000,
+                pause_threshold_bps: 9500, bump_percent_bps: 2000,
+            },
+        );
+        let bumped = buyer_buys_outperformance(1, 1000);
+        test::assert_eq(actual: OptFactoryPositionPremiumPaid.get(bumped).unwrap_or(0), expected: 60);
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_utilisation_guard",
+            arguments: {
+                series_id: 1, bump_activate_bps: 9000, bump_deactivate_bps: 8000,
+                pause_threshold_bps: 9500, bump_percent_bps: 2000,
+            },
+        );
+        let normal = buyer_buys_outperformance(1, 1000);
+        test::assert_eq(actual: OptFactoryPositionPremiumPaid.get(normal).unwrap_or(0), expected: 50);
+        assert_custody();
+    }
+
     // ---- Report 5: the writer posts the collateral and keeps what is unused ----
 
     #[test(fixture = "options_market")]
@@ -316,6 +374,55 @@ module OptionsFactoryWriterCollateralRegressions {
         test::assert_eq(actual: held(test::actor_account("factory")), expected: 0);
         test::assert_eq(actual: held(test::actor_account("owner")), expected: 1000);
         assert_custody();
+    }
+
+    // Only this fixture lets the test caller move funds out of custody.
+    fixture custody_loss {
+        actor("owner");
+        actor("factory");
+        actor("guardian");
+        actor("oracle");
+        actor("buyer");
+        actor("writer");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("writer", "AssetOps");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 5000);
+        set_balance("writer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000);
+        register_account("factory");
+        grant_permission("owner", "read_assets:factory");
+        grant_permission("owner", "read_assets:buyer");
+        grant_permission("buyer", "read_assets:factory");
+        grant_permission("owner", "transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    #[test(fixture = "custody_loss")]
+    fn a_buyers_premium_cannot_cover_a_preexisting_custody_shortfall() {
+        open_factory();
+        sync(1, 1, 100);
+        writer_funds(1, 1000);
+        // Simulate a one-unit loss outside the factory. Even though the new
+        // premium exceeds this shortfall, it belongs entirely to the writer.
+        ledger::asset::transfer(
+            source: test::actor_account("factory"),
+            destination: test::actor_account("owner"),
+            asset_definition: settlement(),
+            amount: 1,
+        );
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "buy_shout",
+            arguments: { series_id: 1, notional: 1000 },
+            expected: OptionsFactoryError::InsufficientReserve,
+        );
+        test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5000);
+        test::assert_eq(actual: held(test::actor_account("factory")), expected: 999);
+        test::assert_eq(actual: free_of(1), expected: 1000);
+        test::assert_eq(actual: OptFactoryReservedCollateral, expected: 0);
     }
 
     #[test(fixture = "options_market")]
@@ -688,6 +795,128 @@ module OptionsFactoryWriterCollateralRegressions {
         test::assert_eq(actual: keeper_settles(position), expected: 250);
         test::assert_eq(actual: held(test::actor_account("buyer")), expected: 5200);
         test::assert_eq(actual: free_of(2), expected: 800);
+        assert_custody();
+    }
+
+    // Writer balance 2^495. At a 2^499 bps multiplier a 625-unit ticket
+    // locks the entire balance. The test host settles in whole units.
+    fixture large_options_market {
+        actor("owner");
+        actor("factory");
+        actor("guardian");
+        actor("oracle");
+        actor("buyer");
+        actor("writer");
+        actor("keeper");
+        caller("owner");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Entry");
+        grant_seiyaku_permission("oracle", "Entry");
+        grant_seiyaku_permission("buyer", "AssetOps");
+        grant_seiyaku_permission("writer", "AssetOps");
+        grant_seiyaku_permission("keeper", "AssetOps");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("buyer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 200000000);
+        set_balance("writer", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 102293456496754433437912178025862473506770063938845774671352855253004181137646079840102190385184504910965208878986252219038039267058918532916516487168);
+        register_account("factory");
+        register_account("keeper");
+        grant_permission("owner", "read_assets:factory");
+        grant_permission("buyer", "read_assets:factory");
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn buy_large_shout() -> int {
+        open_factory();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 1,
+                option_kind: 1,
+                max_notional: 40000,
+                premium_bps: 100,
+                collateral_multiplier_bps: 10000,
+                expiry_slot: 10,
+                strike_bps: 10000,
+            },
+        );
+        writer_funds(1, 20000);
+        return buyer_buys_shout(1, 20000);
+    }
+
+    #[test(fixture = "large_options_market")]
+    fn shout_cap_at_expiry_avoids_unrepresentable_desired_amount() {
+        // A spread of 2^510 basis points would price the uncapped claim at
+        // 2^511 whole units. Only the funded 20,000 units can be paid.
+        let position = buy_large_shout();
+        oracle_ends_shout(1, 3351951982485649274893506249551461531869841455148098344430890360930441007518386744200468574541725856922507964546621512713438470702986642486608412251531024, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 20000);
+        test::assert_eq(actual: free_of(1), expected: 200);
+    }
+
+    #[test(fixture = "large_options_market")]
+    fn shout_cap_at_early_exercise_uses_the_highest_locked_level() {
+        let position = buy_large_shout();
+        oracle_marks(position, 3351951982485649274893506249551461531869841455148098344430890360930441007518386744200468574541725856922507964546621512713438470702986642486608412251531024, 3);
+        oracle_marks(position, 10001, 4);
+        test::assert_eq(actual: buyer_exercises_shout(position), expected: 20000);
+        test::assert_eq(actual: free_of(1), expected: 200);
+    }
+
+    fn sync_large_outperformance(int multiplier) {
+        open_factory();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "sync_series",
+            arguments: {
+                series_id: 1,
+                option_kind: 2,
+                max_notional: 200000000,
+                premium_bps: 10000,
+                collateral_multiplier_bps: multiplier,
+                expiry_slot: 10,
+                strike_bps: 10000,
+            },
+        );
+    }
+
+    #[test(fixture = "large_options_market")]
+    fn outperformance_avoids_an_unrepresentable_product_of_rates() {
+        // 9999 * 2^499 cannot fit at scale 8 or be reduced. Paying
+        // 9999 * 2^495 / 10000 to the buyer takes a single floor.
+        sync_large_outperformance(1636695303948070935006594848413799576108321023021532394741645684048066898202337277441635046162952078575443342063780035504608628272942696526664263794688);
+        let quantity lock = 102293456496754433437912178025862473506770063938845774671352855253004181137646079840102190385184504910965208878986252219038039267058918532916516487168;
+        writer_funds(1, lock);
+        let position = buyer_buys_outperformance(1, 625);
+        oracle_ends_outperformance(1, 9999, 12);
+        let quantity expected = 102283227151104757994568386808059887259419386932451890093885719967478880719532315232118180166145986460474112358098353593816135463132212641063224835519;
+        test::assert_eq(actual: keeper_settles(position), expected: expected);
+        test::assert_eq(actual: free_of(1), expected: lock - expected + 625);
+        assert_custody();
+    }
+
+    #[test(fixture = "large_options_market")]
+    fn outperformance_rounds_only_after_both_factors() {
+        sync_large_outperformance(19999);
+        writer_funds(1, 1);
+        let position = buyer_buys_outperformance(1, 1);
+        // Multiplying the rounded lock by 9999/10000 would pay zero.
+        oracle_ends_outperformance(1, 9999, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 1);
+        test::assert_eq(actual: free_of(1), expected: 1);
+        assert_custody();
+    }
+
+    #[test(fixture = "large_options_market")]
+    fn outperformance_at_the_notional_threshold() {
+        sync_large_outperformance(12345);
+        writer_funds(1, 123450000);
+        let position = buyer_buys_outperformance(1, 100000000);
+        oracle_ends_outperformance(1, 9999, 12);
+        test::assert_eq(actual: keeper_settles(position), expected: 123437655);
+        test::assert_eq(actual: free_of(1), expected: 100012345);
         assert_custody();
     }
 

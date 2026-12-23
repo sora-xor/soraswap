@@ -2,7 +2,7 @@
 
 Sale factory singleton state:
 - immutable initialization: `FactoryInitialized`, `FactoryOwner`, `FactoryGuardian`, `FactoryAccount`, `SeedExecutorContract`
-- fail-closed mode: `FactoryWithdrawalOnly`
+- fail-closed mode: `FactoryWithdrawalOnly`, which stops new sales, contributions, inventory deposits and seeding
 - seed deadline setting: `SeedGraceSlots`
 - sale duration bound: `MaxSaleDurationSlots`
 - executor pair, keyed by the executor contract address and written once: `ExecutorBaseAsset`, `ExecutorQuoteAsset`
@@ -111,8 +111,8 @@ Notes:
 - `Raised` tracks payment-side proceeds. `RefundedPayment`, `SeedPaymentUsed`, and `TreasuryPaymentReleased` are the mutually constrained disposition totals for those proceeds.
 - `ClaimInventory` tracks remaining contributor inventory and `ClaimedSupply` tracks settled inventory. `SeedInventory` tracks the independent sale-asset balance available for DLMM seeding. After seeding, `ClaimInventory` never falls below `Sold - ClaimedSupply`; `withdraw_inventory(...)` lowers it to exactly that amount and sets `SeedInventory` to zero. For a failed sale and for a successful sale past its seed deadline it sets both to zero.
 - `SeedDeadlineSlot` is written once, when the sale closes as successful, from the `SeedGraceSlots` of that slot. Seeding requires a block height at or below it and a refund of a successful sale requires a block height above it, so no sale is both seeded and refunded.
-- `ExecutorBaseAsset` and `ExecutorQuoteAsset` hold the pair read from the pinned executor. Seeding requires `PaymentAsset` to equal the first and `SaleAsset` to equal the second.
+- `ExecutorBaseAsset` and `ExecutorQuoteAsset` hold the pair read from the pinned executor. Contributions and seeding require `PaymentAsset` to equal the first and `SaleAsset` to equal the second.
 - `create_token_sale(...)` backs both inventory counters with the newly minted factory balance and sends only unreserved supply to the treasury. `SaleTokenCreated` and `SaleTokenInitialSupply` distinguish this atomic creation flow from `init_sale(...)` with an existing asset.
 - The sale asset's immutable owning domain is recorded in the native asset definition. Creation requires that domain to belong to `FactoryAccount`; missing or foreign ownership rolls back the entire sale and leaves its index and inventory unchanged.
-- Claim and lifecycle scheduling uses chain `block_height()`, and only `contribute_recorded(...)` creates allocations. `SaleByIndex` holds the open sales at indexes 1 to `NextSaleIndex - 1` without gaps and `SaleIndex` is its inverse. Closing a sale moves the last open sale into its index. The limit of 64 open sales bounds every trigger scan. `MaxSaleDurationSlots` bounds `ClaimStartSlot` at creation, and a sale can be closed by any caller from that slot.
+- Claim and lifecycle scheduling uses chain `block_height()`, and only `contribute_recorded(...)` creates allocations. `SaleByIndex` holds the open sales at indexes 1 to `NextSaleIndex - 1` without gaps and `SaleIndex` is its inverse. Closing a sale moves the last open sale into its index. Clients must retain closed sales by reading durable ownership and allocation state. `SaleByIndex` covers only open sales. The limit of 64 open sales bounds every trigger scan and `LaunchLifecycleMaxItems`, at most 16, the sales one tick handles. `MaxSaleDurationSlots` bounds `ClaimStartSlot` at creation, and a sale can be closed by any caller from that slot.
 - All configured assets use Global balances. Transfers omit the data space argument, and exact transfer permissions identify the unscoped source asset.

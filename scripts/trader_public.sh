@@ -223,7 +223,7 @@ request_json() {
       attempts: $attempts,
       transport_error: ($curl_status != 0),
       error: (if $curl_error == "" then null else $curl_error end),
-      ok: ($http_code == 200),
+      ok: ($curl_status == 0 and $http_code == 200),
       response_json: (if $response_json == null then null else $response_json end),
       response_body: (if $response_json == null then $response_body else null end)
     }'
@@ -268,7 +268,7 @@ generic_routes_before_json="$(
     }'
 )"
 
-required_routes_missing_json="$(jq -c 'to_entries | map(select(.value.http_code != 200) | .key)' <<<"$required_routes_json")"
+required_routes_missing_json="$(jq -c 'to_entries | map(select(.value.ok != true) | .key)' <<<"$required_routes_json")"
 required_routes_transport_missing_json="$(jq -c 'to_entries | map(select(.value.transport_error == true or .value.http_code == 0) | .key)' <<<"$required_routes_json")"
 required_routes_available=true
 if [[ "$required_routes_missing_json" != "[]" ]]; then
@@ -416,7 +416,7 @@ if [[ "$mode" == "mutating" && "$report_status" == "completed" ]]; then
           trader_account: $trader_account
         }'
     )"
-    required_routes_after_missing_json="$(jq -c 'to_entries | map(select(.value.http_code != 200) | .key)' <<<"$required_routes_after_json")"
+    required_routes_after_missing_json="$(jq -c 'to_entries | map(select(.value.ok != true) | .key)' <<<"$required_routes_after_json")"
     required_routes_after_transport_missing_json="$(jq -c 'to_entries | map(select(.value.transport_error == true or .value.http_code == 0) | .key)' <<<"$required_routes_after_json")"
     if [[ "$required_routes_after_missing_json" != "[]" && "$report_status" == "completed" ]]; then
       report_status="failed"

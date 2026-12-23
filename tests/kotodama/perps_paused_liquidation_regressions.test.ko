@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: Apache-2.0
+module PerpsPausedLiquidationRegressions {
+    koto_test { target: "../../contracts/perps/perps_engine.ko" }
+
+    // The helpers are those of perps_defect_regressions.test.ko.
+    // The tests drive the engine through its real entry points: `hajimari`, market
+    // registration, oracle publication, pool funding, and the trading calls. Collateral moves
+    // on the test ledger, so balances are read back from it. Contract state is read directly
+    // only to assert on it, never seeded. `pnl_rounds_against_the_trader` alone calls the
+    // internal `unrealized_pnl` helper, next to `close_charges_a_fractional_loss`, which shows
+    // the same rounding through `close_position`. The host does not advance slots or fire the
+    // lifecycle trigger: the tests set the block height and call `native_lifecycle_tick`.
+    fixture perps_trading {
+        actor("owner");
+        actor("oracle");
+        actor("custody");
+        actor("alice");
+        actor("bob");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("oracle", "Oracle");
+        grant_seiyaku_permission("custody", "AssetOps");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("bob", "AssetOps");
+        grant_permission("read_assets:owner");
+        grant_permission("read_assets:custody");
+        grant_permission("read_assets:alice");
+        grant_permission("read_assets:bob");
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        set_balance("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 10000000);
+        grant_seiyaku_transfer_effect_permission("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("bob", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("custody", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+    }
+
+    fn collateral() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn held(AccountId account) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: account, asset_definition: collateral()),
+            ),
+        );
+    }
+
+    fn held_by_alice() -> int {
+        return held(test::actor_account("alice"));
+    }
+
+    fn held_by_bob() -> int {
+        return held(test::actor_account("bob"));
+    }
+
+    fn held_in_custody() -> int {
+        return held(test::actor_account("custody"));
+    }
+
+    // One market with a 10x leverage cap, a 5% maintenance margin, a 5% liquidation fee and
+    // no funding.
+    fn boot_engine() {
+        boot_engine_with_funding(0, 0);
+    }
+
+    fn boot_engine_with_funding(int funding_bps, int funding_interval_slots) {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                collateral_asset: collateral(),
+                custody_account: test::actor_account("custody"),
+                oracle_account: test::actor_account("oracle"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: funding_bps,
+                funding_interval_slots: funding_interval_slots,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+        );
+    }
+
+    fn fund_pool(int amount) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "fund_collateral_pool",
+            arguments: { amount: amount },
+        );
+    }
+
+    fn publish_prices(int slot, int mark_price_bps, int index_price_bps) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "publish_market_oracle",
+            arguments: {
+                market_id: 1,
+                mark_price_bps: mark_price_bps,
+                index_price_bps: index_price_bps,
+                confidence_bps: 0,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn publish_mark(int slot, int mark_price_bps) {
+        publish_prices(slot, mark_price_bps, mark_price_bps);
+    }
+
+    // Replaces the terms of market 1 that open positions depend on. The settings that only
+    // gate new risk stay as registered, apart from the guard flags.
+    fn update_terms(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+        int funding_bps,
+        int funding_interval_slots,
+        int guard_flags,
+    ) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: funding_bps,
+                funding_interval_slots: funding_interval_slots,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: guard_flags,
+                active: 1,
+            },
+        );
+    }
+
+    fn expect_maintenance_margin_rejected(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+    ) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidMaintenanceMargin,
+        );
+    }
+
+    fn expect_liquidation_fee_rejected(
+        int max_leverage_bps,
+        int maintenance_margin_bps,
+        int liquidation_fee_bps,
+    ) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: max_leverage_bps,
+                maintenance_margin_bps: maintenance_margin_bps,
+                liquidation_fee_bps: liquidation_fee_bps,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: 1,
+            },
+            expected: PerpsEngineError::InvalidLiquidationFee,
+        );
+    }
+
+    fn market_max_leverage() -> int {
+        return PerpsMarketMaxLeverageBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    fn market_maintenance() -> int {
+        return PerpsMarketMaintenanceMarginBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    fn market_liquidation_fee() -> int {
+        return PerpsMarketLiquidationFeeBps.get(key: 1).unwrap_or(default: 0);
+    }
+
+    // The keeper path, run by the owner: returns the number of positions liquidated.
+    fn liquidation_pass() -> int {
+        return limited_liquidation_pass(4);
+    }
+
+    fn limited_liquidation_pass(int limit) -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "run_liquidation_pass",
+            arguments: {
+                market_id: 1,
+                max_positions: limit,
+            },
+        );
+    }
+
+    fn last_pass_queued() -> int {
+        return PerpsMarketLastPassQueued.get(key: 1).unwrap_or(default: 0);
+    }
+
+    // The lifecycle tick advances the funding index. It is enabled without a cadence, so
+    // every call runs.
+    fn enable_tick() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_lifecycle",
+            arguments: {
+                cadence_slots: 0,
+                max_items_per_tick: 4,
+                enabled: 1,
+            },
+        );
+    }
+
+    fn tick() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_lifecycle_tick", arguments: {});
+    }
+
+    fn alice_opens(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn bob_opens(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 1,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn alice_modifies(int position_id, int size_delta, int margin_delta) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: position_id,
+                size_delta: size_delta,
+                margin_delta: margin_delta,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn bob_modifies(int position_id, int size_delta, int margin_delta) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "modify_position",
+            arguments: {
+                position_id: position_id,
+                size_delta: size_delta,
+                margin_delta: margin_delta,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn alice_closes(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "close_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn bob_closes(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "close_position",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn alice_adds_margin(int position_id, int amount) {
+        test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: position_id,
+                amount: amount,
+            },
+        );
+    }
+
+    fn bob_adds_margin(int position_id, int amount) {
+        test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "add_margin",
+            arguments: {
+                position_id: position_id,
+                amount: amount,
+            },
+        );
+    }
+
+    fn position_size(int position_id) -> int {
+        return PerpsPositionSize.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_margin(int position_id) -> int {
+        return PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_entry(int position_id) -> int {
+        return PerpsPositionEntryPrice.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn position_realized(int position_id) -> int {
+        return PerpsPositionRealizedPnl.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // Funding settled against the margin so far: receipts positive, payments negative.
+    fn position_funding(int position_id) -> int {
+        return PerpsPositionFundingAccrued.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // Funding the position has earned and not been paid (positive) or owes (negative), as
+    // `position_funding_state` reports it.
+    fn pending_funding_of(int position_id) -> int {
+        let funding = test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "position_funding_state",
+            arguments: { position_id: position_id },
+        );
+        return funding.2;
+    }
+
+    fn funding_owed_to(int position_id) -> int {
+        return PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    fn alice_claims_funding_owed(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "alice",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn bob_claims_funding_owed(int position_id) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "claim_funding_owed",
+            arguments: { position_id: position_id },
+        );
+    }
+
+    fn funding_balance_of(int market_id) -> int {
+        return PerpsMarketFundingBalance.get(key: market_id).unwrap_or(default: 0);
+    }
+
+    fn market_funding_balance() -> int {
+        return funding_balance_of(1);
+    }
+
+    // A second market on the terms of the first, for the tests that need two.
+    fn register_second_market() -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_market",
+            arguments: {
+                asset: collateral(),
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 1000,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+            },
+        );
+    }
+
+    fn publish_second_market(int slot, int mark_price_bps, int index_price_bps) {
+        test::set_block_height(height: slot);
+        test::invoke_kotoage_as(
+            actor: "oracle",
+            kotoage: "publish_market_oracle",
+            arguments: {
+                market_id: 2,
+                mark_price_bps: mark_price_bps,
+                index_price_bps: index_price_bps,
+                confidence_bps: 0,
+                oracle_slot: slot,
+                status_flags: 0,
+                attestation_hash: 7,
+            },
+        );
+    }
+
+    fn bob_opens_in_second_market(int size, int margin) -> int {
+        return test::invoke_kotoage_as(
+            actor: "bob",
+            kotoage: "open_position",
+            arguments: {
+                market_id: 2,
+                size: size,
+                margin: margin,
+                requested_leverage_bps: 0,
+            },
+        );
+    }
+
+    fn owner_enters_withdrawal_only() {
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enter_withdrawal_only", arguments: {});
+    }
+
+    fn owner_withdraws(int amount) -> int {
+        return test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "withdraw_collateral_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: amount,
+            },
+        );
+    }
+
+    fn expect_withdrawal_refused(int amount) {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "withdraw_collateral_surplus",
+            arguments: {
+                recipient: test::actor_account("owner"),
+                amount: amount,
+            },
+            expected: PerpsEngineError::CollateralPoolSettle,
+        );
+    }
+
+    fn position_status(int position_id) -> int {
+        return PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
+    }
+
+    // The funding balances are part of the surplus, the collateral the pool holds beyond the
+    // margins. No test registers more than two markets.
+    fn assert_funding_balances_backed() {
+        test::assert_eq(
+            actual: PerpsFundingBalanceTotal,
+            expected: funding_balance_of(1) + funding_balance_of(2),
+            message: "the total is the sum of the market funding balances",
+        );
+        test::assert(
+            funding_balance_of(1) >= 0 && funding_balance_of(2) >= 0,
+            message: "a funding balance is not negative",
+        );
+        test::assert(
+            PerpsFundingBalanceTotal <= PerpsCollateralPoolBalance - PerpsReservedMargin,
+            message: "the surplus covers the funding balances",
+        );
+    }
+
+    // The engine's custody invariant: the collateral the custody account holds is the recorded
+    // pool balance, the recorded reserve is the sum of the margins of all positions, the
+    // surplus covers the funding balances, and the fixture's total supply of 30_000_000 is
+    // only ever moved between the four accounts.
+    fn assert_custody_conserved() {
+        assert_funding_balances_backed();
+        var margins = 0;
+        var owed = 0;
+        for offset in range(8) {
+            margins = margins + position_margin(offset + 1);
+            owed = owed + funding_owed_to(offset + 1);
+        }
+        test::assert_eq(
+            actual: PerpsFundingOwedTotal,
+            expected: owed,
+            message: "the owed total is the sum of the receipts owed to positions",
+        );
+        test::assert_eq(
+            actual: PerpsFundingOwedTotal,
+            expected: PerpsMarketFundingOwed.get(key: 1).unwrap_or(default: 0)
+                + PerpsMarketFundingOwed.get(key: 2).unwrap_or(default: 0),
+            message: "the owed total is the sum over the markets",
+        );
+        test::assert_eq(
+            actual: PerpsReservedMargin,
+            expected: margins,
+            message: "reserved margin equals the sum of recorded position margins",
+        );
+        test::assert_eq(
+            actual: held_in_custody(),
+            expected: PerpsCollateralPoolBalance,
+            message: "custody holds exactly the recorded pool balance",
+        );
+        test::assert(
+            PerpsCollateralPoolBalance >= PerpsReservedMargin,
+            message: "pool balance covers the reserved margin",
+        );
+        test::assert_eq(
+            actual: held(test::actor_account("owner"))
+                + held_by_alice()
+                + held_by_bob()
+                + held_in_custody(),
+            expected: 30000000,
+            message: "collateral is neither created nor destroyed",
+        );
+    }
+
+    fn set_active(int active) {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "update_market",
+            arguments: {
+                market_id: 1,
+                max_leverage_bps: 100000,
+                maintenance_margin_bps: 500,
+                liquidation_fee_bps: 500,
+                open_interest_cap: 1000000000,
+                funding_bps: 0,
+                funding_interval_slots: 0,
+                oracle_stale_slots: 1000,
+                backlog_limit: 0,
+                utilisation_clamp_bps: 0,
+                liquidation_stress_limit: 0,
+                guard_flags: 0,
+                active: active,
+            },
+        );
+    }
+
+    fn fall_with_two_ticks(int active) {
+        boot_engine();
+        fund_pool(1000);
+        enable_tick();
+        publish_mark(11, 10000);
+        test::assert_eq(actual: alice_opens(10000, 1000), expected: 1);
+        set_active(active);
+        // The mark falls through the maintenance margin and on through the whole margin, with
+        // a lifecycle tick at each price.
+        publish_mark(12, 9400);
+        tick();
+        publish_mark(13, 9300);
+        tick();
+        publish_mark(14, 8000);
+        tick();
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn active_market_is_liquidated_by_the_tick() {
+        fall_with_two_ticks(1);
+        test::assert_eq(actual: position_status(1), expected: 4);
+        test::assert_eq(actual: held_by_alice(), expected: 9999300, message: "the residual of 300 is paid");
+        test::assert_eq(actual: PerpsCollateralPoolBalance, expected: 1700);
+    }
+
+    #[test(fixture = "perps_trading")]
+    fn paused_market_is_liquidated_by_the_tick_too() {
+        fall_with_two_ticks(0);
+        test::assert_eq(actual: position_status(1), expected: 4, message: "liquidated while paused");
+    }
+}

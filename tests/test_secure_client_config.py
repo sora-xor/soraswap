@@ -1,7 +1,10 @@
+import errno
 import importlib.util
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -63,6 +66,37 @@ password = "fixture-password"
         self.assertEqual(metadata["network_id"], PRODUCTION_NETWORK_ID)
         self.assertTrue(metadata["basic_auth_configured"])
         self.assertEqual(stat.S_IMODE(opened.st_mode), 0o600)
+
+    def test_cli_keeps_the_file_only_when_the_full_path_is_delivered(self) -> None:
+        stage = self.root / "private staging"
+        stage.mkdir()
+        base = [sys.executable, "-I", "-B", str(MODULE_PATH), "--repo-root", str(self.root),
+                "--taira-chain-id", "taira", "--taira-network-id", TAIRA_NETWORK_ID,
+                "--taira-discriminant", "369"]
+        for command in ("write-secret", "private-key-file", "materialize"):
+            with self.subTest(command=command):
+                args = base + [command]
+                if command != "write-secret":
+                    args.extend(["--config", str(self.config), "--production"])
+                data = b"fixture token\n" if command == "write-secret" else b""
+                result = subprocess.run(args, env={"TMPDIR": str(stage)}, input=data,
+                                        capture_output=True, check=True)
+                created, = stage.iterdir()
+                self.assertEqual(result.stdout, os.fsencode(created) + b"\n")
+                self.assertEqual(result.stderr, b"")
+                secure_config.unlink_owned_file(str(created))
+
+                # No reader exists at the instant the producer reports the path.
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    failed = subprocess.run(args, env={"TMPDIR": str(stage)}, input=data,
+                                            stdout=writer, stderr=subprocess.PIPE)
+                finally:
+                    os.close(writer)
+                self.assertEqual(failed.returncode, 1)
+                self.assertEqual(failed.stderr, b"could not report generated secret file\n")
+                self.assertEqual(list(stage.iterdir()), [])
 
     def test_secure_load_rejects_ancestor_symlink(self) -> None:
         alias = self.root / "config-alias"
@@ -429,6 +463,248 @@ private_key = "802620bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
             )
         finally:
             secure_config.unlink_owned_file(str(external))
+
+
+class OwnedFileWriteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def create(self) -> Path:
+        return Path(secure_config.create_owned_file(b"abcde", family="fixture", directory=str(self.root)))
+
+    def assert_closed(self, fd: int) -> None:
+        with self.assertRaises(OSError) as caught:
+            os.fstat(fd)
+        self.assertEqual(caught.exception.errno, errno.EBADF)
+
+    def test_publication_failure_removes_initial_link_before_owned_path(self) -> None:
+        real_unlink = os.unlink
+        removed = []
+        failure = PermissionError("initial unlink refused once")
+
+        def refuse_once(path):
+            removed.append((Path(path), os.lstat(path).st_nlink))
+            if len(removed) == 1:
+                raise failure
+            real_unlink(path)
+
+        with mock.patch.object(os, "unlink", side_effect=refuse_once), \
+                mock.patch.object(os, "fchmod", wraps=os.fchmod) as chmod, \
+                mock.patch.object(os, "write", wraps=os.write) as write:
+            with self.assertRaises(PermissionError) as caught:
+                self.create()
+        self.assertIs(caught.exception, failure)
+        self.assert_closed(chmod.call_args.args[0])
+        write.assert_not_called()
+        (first, links), (retry, again), (published, last) = removed
+        self.assertEqual(first, retry)
+        self.assertTrue(published.name.startswith(first.name + ".d"))
+        self.assertEqual((links, again, last), (2, 2, 1))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_partial_write_and_sync_errors_remove_published_file_and_close(self) -> None:
+        real_write = os.write
+        for phase in ("write", "fsync"):
+            with self.subTest(phase=phase):
+                failure = OSError(errno.EIO, "synthetic write failure")
+
+                def short_write(fd, view):
+                    if phase == "write" and len(view) < 5:
+                        raise failure
+                    return real_write(fd, view[:2])
+
+                with mock.patch.object(os, "write", side_effect=short_write) as write, \
+                        mock.patch.object(os, "fsync", side_effect=failure) as sync:
+                    with self.assertRaises(OSError) as caught:
+                        self.create()
+                self.assertIs(caught.exception, failure)
+                self.assert_closed(write.call_args.args[0])
+                self.assertEqual(write.call_count, 2 if phase == "write" else 3)
+                self.assertEqual(sync.call_count, int(phase == "fsync"))
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_denied_cleanup_keeps_only_private_prefix_and_closes_both_descriptors(self) -> None:
+        real_write, real_unlink = os.write, os.unlink
+
+        def stall(fd, view):
+            return real_write(fd, view[:2]) if len(view) == 5 else 0
+
+        def deny_published(path):
+            if secure_config.OWNED_SUFFIX_RE.search(path):
+                raise PermissionError("synthetic cleanup denial")
+            real_unlink(path)
+
+        with mock.patch.object(os, "write", side_effect=stall) as write, \
+                mock.patch.object(os, "unlink", side_effect=deny_published), \
+                mock.patch.object(os, "close", wraps=os.close) as close:
+            with self.assertRaisesRegex(secure_config.ConfigError, "^could not write generated secret file$"):
+                self.create()
+        writer = write.call_args.args[0]
+        first, retry, final = [call.args[0] for call in close.call_args_list]
+        self.assertNotIn(writer, (first, retry))
+        self.assertEqual(final, writer)
+        self.assert_closed(writer)
+        self.assert_closed(first)
+        self.assert_closed(retry)
+        path, = self.root.iterdir()
+        saved = path.lstat()
+        self.assertTrue(stat.S_ISREG(saved.st_mode))
+        self.assertEqual((saved.st_uid, stat.S_IMODE(saved.st_mode), saved.st_nlink), (os.geteuid(), 0o600, 1))
+        self.assertEqual(path.read_bytes(), b"ab")
+        secure_config.unlink_owned_file(str(path))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_sync_failure_retries_guarded_cleanup_and_preserves_error(self) -> None:
+        real_unlink = secure_config.unlink_owned_file
+        failure = OSError(errno.EIO, "synthetic sync failure")
+
+        def refuse_once(path):
+            if unlink.call_count == 1:
+                raise PermissionError("synthetic removal failure")
+            real_unlink(path)
+
+        with mock.patch.object(os, "fsync", side_effect=failure) as sync, \
+                mock.patch.object(secure_config, "unlink_owned_file", side_effect=refuse_once) as unlink:
+            with self.assertRaises(OSError) as caught:
+                self.create()
+        self.assertIs(caught.exception, failure)
+        self.assert_closed(sync.call_args.args[0])
+        first, retry = unlink.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_delayed_close_failure_reclaims_name_without_retrying_writer(self) -> None:
+        real_close = os.close
+        for released in (False, True):
+            with self.subTest(released=released):
+                failure = OSError(errno.EIO, "synthetic close failure")
+
+                def fail_writer(fd):
+                    if close.call_count == 1:
+                        if released:
+                            real_close(fd)
+                        raise failure
+                    real_close(fd)
+
+                with mock.patch.object(os, "close", side_effect=fail_writer) as close:
+                    with self.assertRaises(OSError) as caught:
+                        self.create()
+                writer, cleanup = (call.args[0] for call in close.call_args_list)
+                if not released:
+                    # Simulate process exit releasing the ambiguous writer handle.
+                    try:
+                        self.assertNotEqual(writer, cleanup)
+                        self.assertEqual(os.fstat(writer).st_nlink, 0)
+                    finally:
+                        real_close(writer)
+                self.assertIs(caught.exception, failure)
+                self.assert_closed(writer)
+                self.assert_closed(cleanup)
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_incomplete_path_report_never_retries_output(self) -> None:
+        for failure in ("encode", "empty", "no newline"):
+            with self.subTest(failure=failure):
+                path = self.create()
+                line = os.fsencode(path) + b"\n"
+                with mock.patch.object(os, "fsencode", wraps=os.fsencode) as encode, \
+                        mock.patch.object(os, "write", return_value=0 if failure == "empty" else len(line)-1) as write:
+                    if failure == "encode":
+                        encode.side_effect = UnicodeError("synthetic path encoding failure")
+                    with self.assertRaisesRegex(secure_config.ConfigError, "^could not report generated secret file$"):
+                        secure_config._report_owned_file(str(path))
+                if failure == "encode":
+                    write.assert_not_called()
+                else:
+                    write.assert_called_once_with(1, line)
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_report_failure_cleanup_rechecks_replaced_name(self) -> None:
+        path = self.create()
+        original = self.root / "moved"
+
+        def replace(name):
+            Path(name).rename(original)
+            path.write_bytes(b"replacement")
+            path.chmod(0o600)
+            raise PermissionError("synthetic removal failure")
+
+        with mock.patch.object(os, "write", side_effect=BrokenPipeError), \
+                mock.patch.object(os, "unlink", side_effect=replace) as unlink, \
+                mock.patch.object(secure_config, "unlink_owned_file", wraps=secure_config.unlink_owned_file) as discard:
+            with self.assertRaisesRegex(secure_config.ConfigError, "^could not report generated secret file$"):
+                secure_config._report_owned_file(str(path))
+        self.assertEqual(discard.call_args_list, [mock.call(str(path))] * 2)
+        unlink.assert_called_once_with(str(path))
+        self.assertEqual(path.read_bytes(), b"replacement")
+        self.assertEqual(original.read_bytes(), b"abcde")
+
+    def test_published_file_rechecked_before_first_byte(self) -> None:
+        real_unlink = os.unlink
+        for change in ("mode", "hardlink"):
+            with self.subTest(change=change):
+                directory = self.root / change
+                directory.mkdir()
+                observed = None
+
+                def change_after_publication(path, *args, **kwargs):
+                    nonlocal observed
+                    real_unlink(path, *args, **kwargs)
+                    if observed is None and Path(path).parent == directory:
+                        published, = directory.iterdir()
+                        # Keep an independent reader even if failure cleanup unlinks it.
+                        observed = self.enterContext(published.open("rb"))
+                        if change == "mode":
+                            published.chmod(0o640)
+                        else:
+                            os.link(published, directory / "extra-link")
+
+                with mock.patch.object(os, "unlink", side_effect=change_after_publication), \
+                        mock.patch.object(os, "write", wraps=os.write) as write:
+                    with self.assertRaisesRegex(secure_config.ConfigError, "identity changed"):
+                        secure_config.create_owned_file(b"abcde", family="fixture", directory=str(directory))
+                write.assert_not_called()
+                self.assertIsNotNone(observed)
+                self.assertEqual(observed.read(), b"")
+
+    def test_mode_change_after_short_write_stops_retry(self) -> None:
+        real_write = os.write
+        observed = None
+
+        def change_after_write(fd, data):
+            nonlocal observed
+            count = real_write(fd, data[:2])
+            published, = self.root.iterdir()
+            observed = self.enterContext(published.open("rb"))
+            os.fchmod(fd, 0o640)
+            return count
+
+        with mock.patch.object(os, "write", side_effect=change_after_write) as write:
+            with self.assertRaisesRegex(secure_config.ConfigError, "identity changed"):
+                self.create()
+        write.assert_called_once()
+        self.assertEqual(observed.read(), b"ab")
+
+    def test_unmodified_short_writes_finish_in_order(self) -> None:
+        real_write = os.write
+        with mock.patch.object(os, "write", side_effect=lambda fd, data: real_write(fd, data[:2])) as write:
+            path = self.create()
+        self.assertEqual(write.call_count, 3)
+        self.assert_closed(write.call_args.args[0])
+        self.assertEqual(path.read_bytes(), b"abcde")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_truncation_at_fsync_prevents_returning_path(self) -> None:
+        real_fsync = os.fsync
+
+        def truncate_after_sync(fd):
+            real_fsync(fd)
+            os.ftruncate(fd, 1)
+
+        with mock.patch.object(os, "fsync", side_effect=truncate_after_sync) as sync:
+            with self.assertRaisesRegex(secure_config.ConfigError, "identity changed"):
+                self.create()
+        sync.assert_called_once()
 
 
 if __name__ == "__main__":

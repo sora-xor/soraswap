@@ -2,65 +2,31 @@ module DlmmPoolV1Regressions {
     koto_test { target: "../../contracts/dlmm/dlmm_pool.ko" }
 
     fixture pool_actor {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor(
-            "public_trader",
-            AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"),
-        );
-        actor("vault", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("public_trader");
+        actor("vault");
         grant_seiyaku_permission("vault", "AssetOps");
-        grant_permission("owner", "read_assets:sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF");
+        grant_permission("owner", "read_assets:vault");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
-        caller(AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
+        caller("owner");
         grant_seiyaku_permission("owner", "AssetOps");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("public_trader", "AssetOps");
-        grant_permission(
-            "owner",
-            "read_assets:sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-        );
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"6pEP9RjNoZ7beWkT3pLfKoM1dyfi#sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV\"}",
-        ));
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV\"}",
-        ));
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}",
-        ));
-        set_balance(AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"), AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"6pEP9RjNoZ7beWkT3pLfKoM1dyfi#sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF\"}",
-        ));
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF\"}",
-        ));
-        grant_seiyaku_effect_permission(Json::parse(
-            "{\"type\":\"CanTransferAsset\",\"asset\":\"6pEP9RjNoZ7beWkT3pLfKoM1dyfi#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}",
-        ));
-        set_balance(
-            AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"),
-            AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-            100000,
-        );
-        set_balance(
-            AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"),
-            AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-            100000,
-        );
-        set_balance(
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-            100000,
-        );
+        grant_permission("owner", "read_assets:public_trader");
+        grant_seiyaku_transfer_effect_permission("public_trader", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("public_trader", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        set_balance("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
+        grant_seiyaku_transfer_effect_permission("vault", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        set_balance("public_trader", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100000);
+        set_balance("public_trader", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
+        set_balance("owner", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100000);
     }
 
     fn owner_account() -> AccountId {
-        return AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX");
+        return test::actor_account("owner");
     }
 
     fn base_asset() -> AssetDefinitionId {
@@ -72,7 +38,7 @@ module DlmmPoolV1Regressions {
     }
 
     fn launchpad_executor_account() -> AccountId {
-        return AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV");
+        return test::actor_account("public_trader");
     }
 
     fn arm_range_governor_for_renounce_test() {
@@ -87,10 +53,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -139,6 +103,28 @@ module DlmmPoolV1Regressions {
     }
 
     #[test(fixture = "pool_actor")]
+    fn mixed_scale_quotes_match_iroha_runtime_vectors() {
+        // iroha_private_swap_math::tests::runtime_dlmm_vectors, base scale 18 and quote scale 2.
+        let positive = bin_price(bin_id: 1000, bin_step: 1);
+        let negative = bin_price(bin_id: -1000, bin_step: 1);
+        test::assert(swap_output_from_gross(
+            gross: 10, fee_pips: 3000, price: positive, output_scale: 18, base_input: 0,
+        ) == 9.960034988318762839);
+        test::assert(swap_output_from_gross(
+            gross: 10, fee_pips: 3000, price: positive, output_scale: 2, base_input: 1,
+        ) == 9.97);
+        test::assert(swap_output_from_gross(
+            gross: 10, fee_pips: 3000, price: negative, output_scale: 18, base_input: 0,
+        ) == 9.979974981672098001);
+        test::assert(swap_output_from_gross(
+            gross: 10, fee_pips: 3000, price: negative, output_scale: 2, base_input: 1,
+        ) == 9.96);
+        let net = swap_net_for_available(available: 10.02, price: positive, base_input: 1);
+        test::assert(net.div_round(divisor: fee_multiplier(3000), scale: 18, mode: Rounding::ceil)
+            == 10.040105329323376716);
+    }
+
+    #[test(fixture = "pool_actor")]
     fn hajimari_rejects_identical_assets() {
         test::expect_reject_as(
             actor: "owner",
@@ -146,10 +132,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -171,10 +155,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -206,6 +188,30 @@ module DlmmPoolV1Regressions {
     }
 
     #[test(fixture = "pool_actor")]
+    fn last_withdrawal_releases_the_slot_and_keeps_the_price_cursor() {
+        initialize_pool();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("center"), bin_id: 0, base_amount: 3, quote_amount: 0 });
+        ensure_bin_indexed(-3);
+        ensure_bin_indexed(-1);
+        ensure_bin_indexed(4);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "remove_position_liquidity",
+            arguments: { position_id: Name::parse("center"), shares: 3 });
+        test::assert(IndexedBinCount == 3 && !BinPrice.contains(0));
+        test::assert(adjacent_bin(-1, 0) == 4 && adjacent_bin(4, 1) == -1);
+        test::assert(adjacent_bin(0, 0) == 4 && adjacent_bin(0, 1) == -1);
+        retire_bin(-1);
+        retire_bin(4);
+        test::assert(adjacent_bin(0, 1) == -3 && adjacent_bin(0, 0) == 200_001);
+        retire_bin(-3);
+        test::assert(IndexedBinCount == 0 && adjacent_bin(0, 1) == -200_001);
+        ensure_bin_indexed(1);
+        ensure_bin_indexed(0);
+        test::assert(FirstIndexedBin == 0 && adjacent_bin(0, 0) == 1);
+        test::assert(IndexedBinCount == 2 && adjacent_bin(0, 1) == -200_001);
+    }
+
+    #[test(fixture = "pool_actor")]
     fn bin_index_hard_cap_rejects_sixty_fifth_bin() {
         test::invoke_kotoage_as(
             actor: "owner",
@@ -213,10 +219,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -253,10 +257,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -292,10 +294,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -327,10 +327,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -368,10 +366,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -401,10 +397,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -446,10 +440,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -479,13 +471,31 @@ module DlmmPoolV1Regressions {
             },
         );
         test::assert(output == 997);
+        test::assert(bin_reserve_base_value(0) == 10997 && fees_base(0).0 == 3);
+        test::assert(bin_reserve_quote_value(0) == 9003 && fees_quote(0).0 == 0);
         let pending = test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "quote_position_fees",
             arguments: { position_id: Name::parse("lp") },
         );
-        test::assert(pending.0 > zero_quantity());
+        test::assert(pending.0 == 3);
         test::assert(pending.1 == zero_quantity());
+
+        // A fresh position at the same price must not inherit the old LP's credit.
+        test::invoke_kotoage_as(actor: "owner", kotoage: "remove_position_liquidity",
+            arguments: { position_id: Name::parse("lp"), shares: 20000 });
+        test::assert(IndexedBinCount == 0 && fees_base(0).0 == 3);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("new_lp"), bin_id: 0, base_amount: 10, quote_amount: 10 });
+        let fresh = test::invoke_kotoage_as(actor: "owner", kotoage: "quote_position_fees",
+            arguments: { position_id: Name::parse("new_lp") });
+        test::assert(fresh.0 == zero_quantity() && fresh.1 == zero_quantity());
+        let paid = test::invoke_kotoage_as(actor: "owner", kotoage: "collect_position_fees",
+            arguments: { position_id: Name::parse("lp") });
+        test::assert(paid == 3 && fees_base(0).0 == zero_quantity());
+        let again = test::invoke_kotoage_as(actor: "owner", kotoage: "collect_position_fees",
+            arguments: { position_id: Name::parse("lp") });
+        test::assert(again == zero_quantity());
     }
 
     #[test(fixture = "pool_actor")]
@@ -496,10 +506,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -520,9 +528,7 @@ module DlmmPoolV1Regressions {
                 quote_amount: 10000,
             },
         );
-        let public_trader = AccountId::parse(
-            "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-        );
+        let public_trader = test::actor_account("public_trader");
         let quote_before = ledger::asset::balance(
             account: public_trader,
             asset_definition: quote_asset(),
@@ -532,11 +538,11 @@ module DlmmPoolV1Regressions {
             asset_definition: base_asset(),
         );
         let vault_quote_before = ledger::asset::balance(
-            account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            account: test::actor_account("vault"),
             asset_definition: quote_asset(),
         );
         let vault_base_before = ledger::asset::balance(
-            account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            account: test::actor_account("vault"),
             asset_definition: base_asset(),
         );
         let output = test::invoke_kotoage_as(
@@ -557,11 +563,11 @@ module DlmmPoolV1Regressions {
                 == base_before + output,
         );
         test::assert(
-            ledger::asset::balance(account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"), asset_definition: quote_asset())
+            ledger::asset::balance(account: test::actor_account("vault"), asset_definition: quote_asset())
                 == vault_quote_before + 1000,
         );
         test::assert(
-            ledger::asset::balance(account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"), asset_definition: base_asset())
+            ledger::asset::balance(account: test::actor_account("vault"), asset_definition: base_asset())
                     + output
                 == vault_base_before,
         );
@@ -575,10 +581,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -601,9 +605,7 @@ module DlmmPoolV1Regressions {
         );
         let base_before = bin_reserve_base_value(0);
         let quote_before = bin_reserve_quote_value(0);
-        let public_trader = AccountId::parse(
-            "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-        );
+        let public_trader = test::actor_account("public_trader");
         let trader_quote_before = ledger::asset::balance(
             account: public_trader,
             asset_definition: quote_asset(),
@@ -613,11 +615,11 @@ module DlmmPoolV1Regressions {
             asset_definition: base_asset(),
         );
         let vault_quote_before = ledger::asset::balance(
-            account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            account: test::actor_account("vault"),
             asset_definition: quote_asset(),
         );
         let vault_base_before = ledger::asset::balance(
-            account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+            account: test::actor_account("vault"),
             asset_definition: base_asset(),
         );
         test::expect_reject_as(
@@ -640,11 +642,11 @@ module DlmmPoolV1Regressions {
                 == trader_base_before,
         );
         test::assert(
-            ledger::asset::balance(account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"), asset_definition: quote_asset())
+            ledger::asset::balance(account: test::actor_account("vault"), asset_definition: quote_asset())
                 == vault_quote_before,
         );
         test::assert(
-            ledger::asset::balance(account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"), asset_definition: base_asset())
+            ledger::asset::balance(account: test::actor_account("vault"), asset_definition: base_asset())
                 == vault_base_before,
         );
     }
@@ -657,10 +659,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -704,10 +704,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -753,10 +751,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -800,10 +796,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -837,10 +831,8 @@ module DlmmPoolV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                vault_account: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
-                launchpad_executor: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("public_trader"),
                 fee_pips: 3000,
                 bin_step: 1,
                 active_bin: 0,
@@ -880,6 +872,34 @@ module DlmmPoolV1Regressions {
             arguments: { amount_in: 10, min_out: 1 });
         test::assert(actual == preview && ActiveBin == -2);
         test::assert(bin_reserve_quote_value(0) == 0);
+    }
+
+    #[test(fixture = "pool_actor")]
+    fn last_permitted_fill_does_not_consume_the_next_bin() {
+        initialize_pool();
+        MaxBinsPerSwap = 1;
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("lower"), bin_id: -2, base_amount: 0, quote_amount: 100 });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("active"), bin_id: 0, base_amount: 0, quote_amount: 1 });
+        let actual = test::invoke_kotoage_as(actor: "owner", kotoage: "swap_exact_in",
+            arguments: { input_asset: base_asset(), amount_in: 10, min_out: 1 });
+        test::assert(actual == 1 && ActiveBin == 0);
+        test::assert(bin_reserve_quote_value(0) == 0 && bin_reserve_quote_value(-2) == 100);
+    }
+
+    #[test(fixture = "pool_actor")]
+    fn governor_preserves_executable_liquidity_between_active_and_target_bins() {
+        initialize_pool();
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("near"), bin_id: 1, base_amount: 10, quote_amount: 0 });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "seed_bin",
+            arguments: { position_id: Name::parse("far"), bin_id: 3, base_amount: 10, quote_amount: 0 });
+        RangeGovernorEnabled = 1;
+        RangeGovernorMaxActiveBinDrift = 1;
+        RangeGovernorTargetActiveBin = 3;
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_range_governor_tick", arguments: {});
+        test::assert(ActiveBin == 0 && RangeGovernorLastAction == 4);
     }
 
     #[test(fixture = "pool_actor")]

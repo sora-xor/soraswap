@@ -3315,7 +3315,8 @@ rg -q 'current 20-contract manifest.*one fresh local chain fingerprint' "$ROOT/d
 rg -Fq 'dataspace_alias: "universal"` plus `dataspace_id: "0"' "$ROOT/docs/release/production_readiness_checklist.md"
 rg -q "status: \"not_applicable\".*rwa_release_enabled: false.*status: \"completed\".*control-character-free, non-placeholder, non-local/wildcard, non-reserved-domain external references" "$ROOT/docs/release/production_readiness_checklist.md"
 rg -q 'There is no compatibility or replay-success path that can promote the retained artifacts' "$ROOT/docs/release/smart_contract_production_audit.md"
-rg -q 'exactly covers 20 current contract sources and 18 Kotodama test files in universal dataspace' "$ROOT/docs/release/smart_contract_production_audit.md"
+manifest_test_count="$(python3 -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["tests"]))' "$ROOT/iroha.contracts.toml")"
+rg -Fq "exactly covers 20 current contract sources and $manifest_test_count Kotodama test files in universal dataspace" "$ROOT/docs/release/smart_contract_production_audit.md"
 rg -q "SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make taira-preflight" "$ROOT/docs/release/taira_devex_critique.md"
 rg -q "SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make taira-preflight" "$ROOT/docs/release/taira_operator_runbook.md"
 rg -q "SORASWAP_ALLOW_TESTNET_MUTATIONS=1 make release-taira" "$ROOT/docs/release/taira_operator_runbook.md"
@@ -3424,10 +3425,10 @@ rg -q "kotoage fn schedule_twamm\\(" "$ROOT/contracts/dlmm_hooks/hook_manager.ko
 ! rg -q "repair_zero_supply_state" "$ROOT/scripts/bootstrap_contract_state.sh" "$ROOT/docs/interface_specs/n3x_hub.md" "$ROOT/docs/state_layouts/n3x_hub.md"
 ! rg -q "admin_repair_orphan_position" "$ROOT/scripts/bootstrap_contract_state.sh" "$ROOT/docs/interface_specs/perps.md" "$ROOT/docs/state_layouts/perps.md"
 rg -Fq '`fee_reserve_state() -> (quantity, quantity, quantity, quantity, quantity)`' "$ROOT/docs/interface_specs/n3x_hub.md"
-rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm' "$ROOT/scripts/smoke_local.sh"
-rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm' "$ROOT/scripts/smoke_public_mutating.sh"
-! rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm_v2' "$ROOT/scripts/smoke_local.sh"
-! rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm_v2' "$ROOT/scripts/smoke_public_mutating.sh"
+rg -Fq 'source "$SORASWAP_ROOT/scripts/smoke_hooks.sh"' "$ROOT/scripts/smoke_local.sh"
+rg -Fq 'source "$SORASWAP_ROOT/scripts/smoke_hooks.sh"' "$ROOT/scripts/smoke_public_mutating.sh"
+rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm' "$ROOT/scripts/smoke_hooks.sh"
+! rg -Fq '"$dlmm_hooks_manager_contract" schedule_twamm_v2' "$ROOT/scripts/smoke_hooks.sh" "$ROOT/scripts/smoke_local.sh" "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq '"schedule_twamm": "dlmm_hook_twamm_scheduled"' "$ROOT/tests/run_trader_fixture_server.py"
 rg -Fq 'Recorded allocations through `contribute_recorded(...)` are the only purchase path.' "$ROOT/docs/interface_specs/launchpad.md"
 rg -Fq 'only `contribute_recorded(...)` creates allocations' "$ROOT/docs/state_layouts/launchpad.md"
@@ -5201,6 +5202,20 @@ mv "$TMP_DIR/dlmm-router-success-response.json" "$checklist_contract_fixture_roo
 fixture_tx_hash() {
   printf '%064x' "$1"
 }
+fixture_n3x_roundtrip_json='{
+  "fee_coin":"","supply_minted":"891",
+  "scales":["0","0","0","0"],"deposits":["300","300","300"],"tolerance_bps":"10",
+  "mirror_before":["1","0","0","0","0","100","100","0","0","3334","3333","3333"],
+  "reserves_before":["0","0","0","0","0"],"reserves_after":["5","5","5","9","6"],
+  "signer_before":["300","300","300"],"custody_before":["0","0","0"],
+  "signer_deposited":["0","0","0"],"custody_deposited":["300","300","300"],
+  "payouts":["295","295","295"],"signer_redeemed":["295","295","295"],"custody_redeemed":["5","5","5"]
+}'
+fixture_vault_redemption_json='{
+  "deposit":"25","shares":"10","funded_state":["1","1","1","25","25"],
+  "requested_state":["1","1","1","15","15"],"request":["1","10","1"],"claim_slot":"19",
+  "claimed_request":["1","10","2"],"pending_before":"0","pending_requested":"10"
+}'
 fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg n3x_deposit_and_mint "$(fixture_tx_hash 27)" \
   --arg n3x_burn_and_redeem "$(fixture_tx_hash 28)" \
@@ -5221,6 +5236,8 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg referral_parent_claim "$(fixture_tx_hash 42)" \
   --arg farms_fund_rewards "$(fixture_tx_hash 43)" \
   --arg farms_stake "$(fixture_tx_hash 44)" \
+  --arg farms_sync_claim_slot "$(fixture_tx_hash 190)" \
+  --arg farms_sync_unstake_slot "$(fixture_tx_hash 191)" \
   --arg farms_claim "$(fixture_tx_hash 45)" \
   --arg farms_unstake "$(fixture_tx_hash 46)" \
   --arg perps_open_position "$(fixture_tx_hash 47)" \
@@ -5229,6 +5246,13 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg perps_remove_margin "$(fixture_tx_hash 50)" \
   --arg perps_close_position "$(fixture_tx_hash 51)" \
   --arg perps_open_liquidation_position "$(fixture_tx_hash 52)" \
+  --arg perps_publish_entry_oracle "$(fixture_tx_hash 185)" \
+  --arg perps_publish_funding_oracle "$(fixture_tx_hash 186)" \
+  --arg perps_publish_remove_oracle "$(fixture_tx_hash 187)" \
+  --arg perps_publish_close_oracle "$(fixture_tx_hash 188)" \
+  --arg perps_publish_liquidation_entry_oracle "$(fixture_tx_hash 189)" \
+  --arg options_fund_shout_collateral "$(fixture_tx_hash 178)" \
+  --arg options_fund_outperformance_collateral "$(fixture_tx_hash 179)" \
   --arg options_buy_shout "$(fixture_tx_hash 53)" \
   --arg options_publish_shout_mark "$(fixture_tx_hash 54)" \
   --arg options_publish_shout_final_mark "$(fixture_tx_hash 73)" \
@@ -5236,6 +5260,7 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg options_buy_outperformance "$(fixture_tx_hash 56)" \
   --arg options_settle_outperformance_series "$(fixture_tx_hash 57)" \
   --arg options_exercise_outperformance "$(fixture_tx_hash 58)" \
+  --arg cover_arm "$(fixture_tx_hash 180)" \
   --arg cover_register_policy "$(fixture_tx_hash 59)" \
   --arg cover_trigger_1 "$(fixture_tx_hash 60)" \
   --arg cover_trigger_2 "$(fixture_tx_hash 74)" \
@@ -5243,7 +5268,9 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg cover_trigger_4 "$(fixture_tx_hash 76)" \
   --arg cover_route_claim "$(fixture_tx_hash 61)" \
   --arg automation_enqueue "$(fixture_tx_hash 62)" \
+  --arg automation_configure "$(fixture_tx_hash 175)" \
   --arg automation_assign_executor "$(fixture_tx_hash 63)" \
+  --arg automation_configure_cron "$(fixture_tx_hash 176)" \
   --arg automation_dispatch "$(fixture_tx_hash 64)" \
   --arg automation_pause "$(fixture_tx_hash 65)" \
   --arg automation_resume "$(fixture_tx_hash 66)" \
@@ -5251,6 +5278,10 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg automation_retry_dispatch "$(fixture_tx_hash 68)" \
   --arg automation_complete_run "$(fixture_tx_hash 69)" \
   --arg conditional_escrow_open "$(fixture_tx_hash 70)" \
+  --arg perps_publish_liquidation_queue_oracle "$(fixture_tx_hash 181)" \
+  --arg perps_publish_liquidation_recovery_oracle "$(fixture_tx_hash 182)" \
+  --arg perps_publish_liquidation_requeue_oracle "$(fixture_tx_hash 183)" \
+  --arg perps_publish_liquidation_execute_oracle "$(fixture_tx_hash 184)" \
   --arg perps_liquidation_queue_pass "$(fixture_tx_hash 1)" \
   --arg perps_liquidation_recovery_pass "$(fixture_tx_hash 2)" \
   --arg perps_liquidation_requeue_pass "$(fixture_tx_hash 3)" \
@@ -5269,6 +5300,7 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
   --arg operator_claim_fees "$(fixture_tx_hash 174)" \
   --arg margin_register_market "$(fixture_tx_hash 14)" \
   --arg margin_deposit_collateral "$(fixture_tx_hash 15)" \
+  --arg margin_approve_exposure "$(fixture_tx_hash 177)" \
   --arg margin_lock_exposure "$(fixture_tx_hash 16)" \
   --arg margin_liquidate_account "$(fixture_tx_hash 17)" \
   --arg rwa_issue_lot "$(fixture_tx_hash 18)" \
@@ -5300,6 +5332,8 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     referral_parent_claim: $referral_parent_claim,
     farms_fund_rewards: $farms_fund_rewards,
     farms_stake: $farms_stake,
+    farms_sync_claim_slot: $farms_sync_claim_slot,
+    farms_sync_unstake_slot: $farms_sync_unstake_slot,
     farms_claim: $farms_claim,
     farms_unstake: $farms_unstake,
     perps_open_position: $perps_open_position,
@@ -5308,6 +5342,13 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     perps_remove_margin: $perps_remove_margin,
     perps_close_position: $perps_close_position,
     perps_open_liquidation_position: $perps_open_liquidation_position,
+    perps_publish_entry_oracle: $perps_publish_entry_oracle,
+    perps_publish_funding_oracle: $perps_publish_funding_oracle,
+    perps_publish_remove_oracle: $perps_publish_remove_oracle,
+    perps_publish_close_oracle: $perps_publish_close_oracle,
+    perps_publish_liquidation_entry_oracle: $perps_publish_liquidation_entry_oracle,
+    options_fund_shout_collateral: $options_fund_shout_collateral,
+    options_fund_outperformance_collateral: $options_fund_outperformance_collateral,
     options_buy_shout: $options_buy_shout,
     options_publish_shout_mark: $options_publish_shout_mark,
     options_publish_shout_final_mark: $options_publish_shout_final_mark,
@@ -5315,6 +5356,8 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     options_buy_outperformance: $options_buy_outperformance,
     options_settle_outperformance_series: $options_settle_outperformance_series,
     options_exercise_outperformance: $options_exercise_outperformance,
+    cover_arm: $cover_arm,
+    cover_fund_reserve: null,
     cover_register_policy: $cover_register_policy,
     cover_trigger_1: $cover_trigger_1,
     cover_trigger_2: $cover_trigger_2,
@@ -5322,7 +5365,9 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     cover_trigger_4: $cover_trigger_4,
     cover_route_claim: $cover_route_claim,
     automation_enqueue: $automation_enqueue,
+    automation_configure: $automation_configure,
     automation_assign_executor: $automation_assign_executor,
+    automation_configure_cron: $automation_configure_cron,
     automation_dispatch: $automation_dispatch,
     automation_pause: $automation_pause,
     automation_resume: $automation_resume,
@@ -5330,6 +5375,10 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     automation_retry_dispatch: $automation_retry_dispatch,
     automation_complete_run: $automation_complete_run,
     conditional_escrow_open: $conditional_escrow_open,
+    perps_publish_liquidation_queue_oracle: $perps_publish_liquidation_queue_oracle,
+    perps_publish_liquidation_recovery_oracle: $perps_publish_liquidation_recovery_oracle,
+    perps_publish_liquidation_requeue_oracle: $perps_publish_liquidation_requeue_oracle,
+    perps_publish_liquidation_execute_oracle: $perps_publish_liquidation_execute_oracle,
     perps_liquidation_queue_pass: $perps_liquidation_queue_pass,
     perps_liquidation_recovery_pass: $perps_liquidation_recovery_pass,
     perps_liquidation_requeue_pass: $perps_liquidation_requeue_pass,
@@ -5348,6 +5397,7 @@ fixture_smoke_tx_hashes_json="$(jq -cn \
     operator_claim_fees: $operator_claim_fees,
     margin_register_market: $margin_register_market,
     margin_deposit_collateral: $margin_deposit_collateral,
+    margin_approve_exposure: $margin_approve_exposure,
     margin_lock_exposure: $margin_lock_exposure,
     margin_liquidate_account: $margin_liquidate_account,
     rwa_issue_lot: $rwa_issue_lot,
@@ -5368,6 +5418,8 @@ fixture_dex_only_smoke_tx_hashes_json="$(jq -c \
     .rwa_settle_redemption
   )' <<<"$fixture_smoke_tx_hashes_json")"
 jq -cn \
+  --argjson redemption "$fixture_vault_redemption_json" \
+  --argjson roundtrip "$fixture_n3x_roundtrip_json" \
 	  --argjson tx_hashes "$fixture_dex_only_smoke_tx_hashes_json" \
 		  '{
 		    generated_at: "20260622T010000Z",
@@ -5388,31 +5440,63 @@ jq -cn \
     },
     tx_hashes: $tx_hashes,
     rejection_evidence: {
-      intent_replay: "fixture intent replay rejection",
-      unregistered_operator: "fixture unregistered operator rejection",
-      unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
-      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
-      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
+      intent_replay: ("IntentSettlementRouter::IntentError::IntentAlreadyExists (3) tx=" + ("1" * 64)),
+      unregistered_operator: ("OperatorRegistry::OperatorError::OperatorMissing (1) tx=" + ("4" * 64)),
+      unhealthy_margin_withdraw: ("PortfolioMargin::MarginError::MarginUnhealthy (13) tx=" + ("5" * 64)),
+      vault_share_asset_already_bound: ("VaultManager::VaultError::ShareAssetAlreadyBound (22) tx=" + ("2" * 64)),
+      vault_share_asset_is_underlying: ("VaultManager::VaultError::ShareAssetIsUnderlying (26) tx=" + ("3" * 64)),
       duplicate_rwa_issue: "",
-      disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
+      disabled_dlmm_hook: ("DlmmHookManager::DlmmHookManagerError::HookDisabled (15) tx=" + ("6" * 64))
     },
-    expectations: {twamm_start_slot: 100},
+    balances: {n3x_before:0, n3x_after_mint:891, n3x_after_burn:0},
+    expectations: {expected_vault_state: [1,1,1,15,15], expected_n3x_mint_fee:9, expected_n3x_redeem_fees:6,
+                   expected_perps_liquidation_keeper_reward: 10, expected_perps_liquidation_owner_residual: 32,
+                   expected_perps_liquidation_realized_pnl: -158, expected_perps_liquidation_payout: 42,
+                   expected_perps_remove_payout: 40,
+                   expected_perps_realized_pnl: 20, expected_perps_close_payout: 280,
+                   expected_perps_collateral_pool: ["fixture-perps-account",200,0,200],
+                   twamm_start_slot: 100, expected_automation_cron_interval_slots: 5, expected_automation_run_count: 2,
+                   expected_automation_retry_run_slot: 15, expected_automation_next_slot: 21,
+                   expected_options_shout_payout: 3, expected_options_outperformance_payout: 3, expected_cover_claim_payout: 4,
+                   expected_farm_stake: 2, expected_farm_accrued: 20, expected_farm_claim: 39,
+                   expected_referral_accrual: 10, expected_referral_asset_scale: 9,
+                   expected_referral_member_total: 7, expected_referral_parent_total: 3,
+                   expected_cover_reserve: [97,10,87,8,6]},
     view_results: {
+      perps_lifecycle_before: [1,4,4], perps_lifecycle_paused: [0,4,4],
+      perps_lifecycle: [1,4,4,168,1,164,0],
+      perps_liquidation_queue_state: [1,0,1,1,1,0,0],
+      perps_liquidation_recovery_state: [1,0,0,1,0,1,0],
+      perps_liquidation_requeue_state: [1,0,1,1,1,0,0],
+      perps_liquidation_execute_state: [0,0,0,1,0,0,1],
+      perps_position_after_add: [1,1,1,1000,300,0,0,10000,10000,10000,0],
+      perps_position_after_remove: [1,1,1,1000,260,0,0,10000,10000,10000,0],
+      perps_funding_balance_before: [42,20], perps_funding_balance: [42,158],
+      perps_collateral_pool_before: ["fixture-perps-account",62,0,62],
+      perps_position_state: [1,2,1,0,0,0,20,10000,10200,10200,0],
+      perps_market_oracle: [8420,8420,25,165,174],
+      perps_market_state: [1,1,0,80000,50000,500,500,100,4,120,0,0,6],
+      perps_recovery_position_state: [1,1,1,1000,200,0,0,10000,10050,10050,0],
+      perps_recovery_position_liquidation_state: [0,0,0],
       perps_liquidation_state: [0,0,0,1,0,0,1],
-      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8420,8420,0],
-      perps_liquidation_position_liquidation_state: [0,5,7],
+      perps_liquidation_position_state: [1,4,1,0,0,0,-158,10000,8420,8420,0],
+      perps_liquidation_position_liquidation_state: [0,10,32],
       intent_state: [1,2,10,9,30,100,1,1,10,0.03],
+      vault_redemption: $redemption, vault_pending_assets: 0,
       vault_state_before: [1,1,1,0,0],
       vault_state: [1,1,1,15,15],
       operator_state: [1,100,125,8000,11,0,0],
+      margin_market_state: [1,8000,1000],
+      margin_exposure_approval: 2000,
+      margin_locked_health: [1,100,2000,625,0],
       margin_account_health: [1,0,0,10000,1],
       rwa_market_state: [0,0,0,0],
       twamm_order_state: [1,20,20,0,0,0,100,4,1],
       dlmm_hook_quote: [20,18,20,19,1],
-      n3x_quote_mint: 891,
+      n3x_roundtrip: $roundtrip, n3x_assert_initialized: 0, n3x_quote_mint: 891,
       n3x_quote_redeem: 885,
       dlmm_router_quote_bin: 9,
-      n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
+      n3x_mirror_state: [1,0,0,0,0,100,100,9,6,3334,3333,3333],
       dlmm_router_mirror_state: [1,3000,0],
       launchpad_token_creation: {transaction_hash:$tx_hashes.launchpad_create_token_sale,
         sale:"token_smoke_fixture",state:[1,150,100,25],factory_balance:"125",surplus_balance:"25",
@@ -5423,6 +5507,9 @@ jq -cn \
       launchpad_mirror_sale_accounting: [4,6,10,0],
       launchpad_activation_state: [1,10],
       referral_mirror_member: [1,3,7000,3000,0,7,7,1,1,0,3,3,1],
+      farm_forecast_inputs: {stake:"3",total_stake:"3",stake_index:"0",stake_debt:"0",fund_index:"0",
+        budget:"100",rate:"1",index_remainder:"0",reward_scale:"9",distributed:"20",unstake:"1",
+        claim_elapsed:"39",unstake_elapsed:"20"},
       farms_mirror_position: [1,2,20,39,2,41,59,1],
       options_factory_config: ["usdt#soraswap.universal","fixture-options-factory","fixture-options-oracle",0,3,213,5,8,0],
       options_factory_shout_series: [1,1,30000,400,10000,0,0,9500,1500,0],
@@ -5432,16 +5519,188 @@ jq -cn \
       options_factory_outperformance_position: [1,2,2,40,2,0,2,3,1],
       perps_collateral_pool: ["fixture-perps-account",200,0,200],
       cover_policy_state: [1,90,110,4,5,3,40,1,3,6,4,4],
-      automation_mirror_job: [1,1,123456,1,1,20,5,3,2,15,2],
-      conditional_escrow_state: [1,5,419,7,1,1],
-      epoch_auction_state: [1,2,66,78,0,0,0,0,0,0,0]
+      cover_schedule: {registration:100,term:50,stale:4,oracle_slots:[101,102,104,106,108]},
+      cover_manager_config: ["usdt","cover","oracle",0,3,301,3,10,4],
+      cover_reserve_before: [100,10,90,7,2], cover_reserve: [97,10,87,8,6],
+      automation_schedule: {next_slot: 5, resume_slot: 6, retry_delay: 2, max_retries: 3,
+                            initial_run: 7, resumed: 10, retry_ready: 13},
+      automation_mirror_job: [1,1,123456,1,0,21,5,3,2,15,2],
+      conditional_escrow_state: [1,5,419,7,2,321],
+      epoch_auction_state: [1,2,66,78,900000,1100000,10000,0,0,0,78]
+    },
+    trigger_evidence: {
+      active_trigger_ids: ["soraswap_perps_lifecycle_tick"],
+      expected_trigger_ids: ["soraswap_epoch_auction_close","soraswap_perps_lifecycle_tick"],
+      registered_trigger_ids: ["soraswap_epoch_auction_close","soraswap_perps_lifecycle_tick"],
+      missing_expected_trigger_ids: [],
+      epoch_auction_native_close: {
+        ok: true, end_slot: 78, waited_for_due_slot: true, close_rounds: 1,
+        before_state: [1,1,66,78,900000,1100000,10000,0,0,0,0],
+        after_state: [1,2,66,78,900000,1100000,10000,0,0,0,78],
+        trigger: {id:"soraswap_epoch_auction_close",registered:true,trigger:{id:"soraswap_epoch_auction_close"}},
+        active_trigger_ids_after_close: []
+      }
     }
   }' > "$checklist_contract_fixture_root/deployments/testnet/smoke.latest.json"
 cp "$checklist_contract_fixture_root/deployments/testnet/smoke.latest.json" "$TMP_DIR/smoke-baseline.json"
 
+for invalid_n3x in \
+  '.view_results.n3x_quote_mint = -1' \
+  '.view_results.n3x_quote_redeem = 884' \
+  '.view_results.n3x_assert_initialized = 1' \
+  '.view_results.n3x_mirror_state[0] = 0' \
+  '.view_results.n3x_mirror_state[8] = 5' \
+  '.view_results.n3x_roundtrip.payouts = ["294","296","295"]' \
+  '.view_results.n3x_roundtrip.reserves_after[0] = "4"' \
+  '.view_results.n3x_roundtrip.supply_minted = "890"' \
+  '.view_results.n3x_roundtrip.signer_deposited[0] = "1"' \
+  '.view_results.n3x_roundtrip.custody_redeemed[2] = "6"' \
+  '.balances.n3x_after_mint = 891.0000000000000000000000000001' \
+  '.balances.n3x_after_burn = 1' \
+  '.expectations.expected_n3x_mint_fee = 0' \
+  'del(.view_results.n3x_roundtrip)'; do
+  if jq "$invalid_n3x" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "accepted inconsistent n3x round trip: $invalid_n3x" >&2
+    exit 1
+  fi
+done
+
+# Acceptance at expiry is valid. An open, cancelled or refunded escrow cannot
+# substitute for a successful trigger, even with two plausible transactions.
+jq '.view_results.conditional_escrow_state[5] = 419' "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid
+for invalid_escrow in \
+  '.view_results.conditional_escrow_state[0] = 0' \
+  '.view_results.conditional_escrow_state[1] = 1' \
+  '.view_results.conditional_escrow_state[2] = 419.5' \
+  '.view_results.conditional_escrow_state[3] = 8' \
+  '.view_results.conditional_escrow_state = [1,5,419,7,1,0]' \
+  '.view_results.conditional_escrow_state = [1,5,419,7,3,321]' \
+  '.view_results.conditional_escrow_state = [1,5,419,7,4,420]' \
+  '.view_results.conditional_escrow_state[5] = 0' \
+  '.view_results.conditional_escrow_state[5] = 321.5' \
+  '.view_results.conditional_escrow_state[5] = 420' \
+  '.tx_hashes.conditional_escrow_execute_trigger = ("0" * 64)' \
+  '.tx_hashes.conditional_escrow_open = (.tx_hashes.intent_open | ascii_upcase)' \
+  '.tx_hashes.conditional_escrow_execute_trigger = .tx_hashes.conditional_escrow_open'; do
+  if jq "$invalid_escrow" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid; then
+    echo "smoke evidence accepted an unsettled escrow or reused transaction: $invalid_escrow" >&2
+    exit 1
+  fi
+done
+
+for invalid_option in \
+  'del(.tx_hashes.options_fund_shout_collateral)' \
+  'del(.tx_hashes.options_fund_outperformance_collateral)' \
+  '.tx_hashes.options_renew_shout = .tx_hashes.options_buy_shout' \
+  '.tx_hashes.options_publish_shout_final_mark = .tx_hashes.options_publish_shout_mark' \
+  '.view_results.options_factory_shout_position[6] = 1' \
+  '.view_results.options_factory_outperformance_position[5] = 40' \
+  '.view_results.options_factory_outperformance_series[9] = 0' \
+  '.expectations.expected_options_outperformance_payout = 2'; do
+  if jq "$invalid_option" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid; then
+    echo "smoke evidence accepted an incomplete options round: $invalid_option" >&2
+    exit 1
+  fi
+done
+
+for invalid_automation in \
+  'del(.tx_hashes.automation_configure)' \
+  'del(.tx_hashes.automation_configure_cron)' \
+  '.tx_hashes.automation_retry_dispatch = .tx_hashes.automation_dispatch' \
+  '.view_results.automation_mirror_job[0] = 0' \
+  '.view_results.automation_mirror_job[3] = 4' \
+  '.view_results.automation_mirror_job[4] = 1' \
+  '.view_results.automation_schedule.retry_ready = 11' \
+  '.view_results.automation_schedule.initial_run = true' \
+  '.expectations.expected_automation_next_slot = 20 | .view_results.automation_mirror_job[5] = 20'; do
+  if jq "$invalid_automation" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "smoke evidence accepted an invalid automation run: $invalid_automation" >&2
+    exit 1
+  fi
+done
+
+for invalid_farm in \
+  'del(.tx_hashes.farms_sync_unstake_slot)' \
+  '.tx_hashes.farms_sync_claim_slot = .tx_hashes.farms_claim' \
+  '.view_results.farms_mirror_position = [0,0,0,0,0,0,0,0]' \
+  '.view_results.farms_mirror_position[6] = 58' \
+  '.view_results.farm_forecast_inputs.unstake = "4"' \
+  '.view_results.farm_forecast_inputs.claim_elapsed = "38"' \
+  '.expectations.expected_farm_claim = 38 | .view_results.farms_mirror_position[3] = 38'; do
+  if jq "$invalid_farm" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "smoke evidence accepted inconsistent farm rewards $invalid_farm" >&2
+    exit 1
+  fi
+done
+perps_smoke_evidence_valid public < "$TMP_DIR/smoke-baseline.json"
+# The first position earns 20, but only 5 of the pool's 62 are available.
+jq '.view_results.perps_funding_balance_before = [57,5]
+    | .view_results.perps_funding_balance = [57,158]
+    | .view_results.perps_position_state[6] = 5
+    | .expectations.expected_perps_realized_pnl = 5
+    | .expectations.expected_perps_close_payout = 265
+    | .view_results.perps_collateral_pool[1,3] = 215
+    | .expectations.expected_perps_collateral_pool = .view_results.perps_collateral_pool' \
+    "$TMP_DIR/smoke-baseline.json" | perps_smoke_evidence_valid public
+for invalid_trade in \
+  '.tx_hashes.perps_close_position = .tx_hashes.perps_open_position' \
+  '.tx_hashes.perps_add_margin = ("0" * 64)' \
+  'del(.tx_hashes.perps_publish_liquidation_entry_oracle)' \
+  '.tx_hashes.perps_publish_remove_oracle = .tx_hashes.perps_publish_entry_oracle'; do
+  if jq "$invalid_trade" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "smoke evidence accepted invalid trade receipts $invalid_trade" >&2
+    exit 1
+  fi
+done
+for invalid_perps in \
+  '.tx_hashes.perps_restore_trigger_lifecycle = .tx_hashes.perps_pause_trigger_lifecycle' \
+  'del(.view_results.perps_liquidation_execute_state)' \
+  '.view_results.perps_liquidation_recovery_state[5] = 0' \
+  '.view_results.perps_liquidation_position_state[8:10] = [8410,8410]' \
+  '.view_results.perps_recovery_position_state[8:10] = [8421,8421]' \
+  '.view_results.perps_market_state[6] = 400' \
+  '.view_results.perps_collateral_pool_before = ["fixture-perps-account",99999,0,99999]' \
+  '.view_results.perps_position_state[6] = 19' \
+  '.view_results.perps_position_after_add[4] = 299' \
+  '.view_results.perps_position_after_remove[4] = 261' \
+  '.view_results.perps_funding_balance = [41,159]' \
+  '.view_results.perps_funding_balance_before = [57,5] | .view_results.perps_funding_balance = [57,143]' \
+  '.expectations.expected_perps_close_payout = 999' \
+  '.view_results.perps_market_oracle[0] = 8400' \
+  '.view_results.perps_lifecycle[0] = 0' \
+  '.view_results.perps_lifecycle[1] = 5' \
+  '.trigger_evidence.active_trigger_ids = []' \
+  '.view_results.perps_liquidation_position_liquidation_state[1] = 11'; do
+  if jq "$invalid_perps" "$TMP_DIR/smoke-baseline.json" | perps_smoke_evidence_valid public 2>/dev/null; then
+    echo "smoke evidence accepted inconsistent perps state $invalid_perps" >&2
+    exit 1
+  fi
+done
+for invalid_referral in \
+  '.tx_hashes.referral_parent_claim = .tx_hashes.referral_claim' \
+  '.view_results.referral_mirror_member[9] = 1' \
+  '.view_results.referral_mirror_member[6] = 6' \
+  '.expectations.expected_referral_accrual = 11'; do
+  if jq "$invalid_referral" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "smoke evidence accepted inconsistent referral claims $invalid_referral" >&2
+    exit 1
+  fi
+done
+
+for invalid_close in \
+  '.view_results.epoch_auction_state[0] = 2' \
+  '.trigger_evidence.epoch_auction_native_close.after_state[10] = 77 | .view_results.epoch_auction_state[10] = 77' \
+  '.trigger_evidence.epoch_auction_native_close.active_trigger_ids_after_close = ["soraswap_epoch_auction_close"]'; do
+  if jq "$invalid_close" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
+    echo "smoke evidence accepted inconsistent epoch closure $invalid_close" >&2
+    exit 1
+  fi
+done
+
 # Claiming can become possible on the third observation or after another interval.
 first_release_smoke_evidence_valid < "$TMP_DIR/smoke-baseline.json"
-jq '.view_results.cover_policy_state[10] = 3 | .tx_hashes.cover_trigger_4 = null' \
+jq '.view_results.cover_policy_state[10] = 3 | .tx_hashes.cover_trigger_4 = null
+    | .view_results.cover_schedule.oracle_slots = [101,102,105,108]' \
   "$TMP_DIR/smoke-baseline.json" > "$TMP_DIR/smoke-three-observations.json"
 first_release_smoke_evidence_valid < "$TMP_DIR/smoke-three-observations.json"
 if jq 'del(.tx_hashes.cover_trigger_4)' "$TMP_DIR/smoke-three-observations.json" | first_release_smoke_evidence_valid; then
@@ -5449,6 +5708,13 @@ if jq 'del(.tx_hashes.cover_trigger_4)' "$TMP_DIR/smoke-three-observations.json"
   exit 1
 fi
 for invalid_observation in \
+  'del(.tx_hashes.cover_arm)' \
+  '.tx_hashes.cover_trigger_2 = .tx_hashes.cover_arm' \
+  '.view_results.cover_policy_state[9] = 0' \
+  '.view_results.cover_policy_state[11] = 0' \
+  '.view_results.cover_schedule.oracle_slots[4] = 111' \
+  '.view_results.cover_reserve[0] = 98' \
+  '.expectations.expected_cover_claim_payout = 1' \
   '.tx_hashes.cover_trigger_4 = null' \
   '.view_results.cover_policy_state[10] = 3' \
   '.view_results.cover_policy_state[10] = 2' \
@@ -5456,7 +5722,7 @@ for invalid_observation in \
   '.tx_hashes.cover_trigger_4 = (.tx_hashes.cover_trigger_1 | ascii_upcase)' \
   '.view_results.cover_policy_state[10] = 3.5' \
   '.view_results.cover_policy_state[8] = 2'; do
-  if jq "$invalid_observation" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid; then
+  if jq "$invalid_observation" "$TMP_DIR/smoke-baseline.json" | first_release_smoke_evidence_valid 2>/dev/null; then
     echo "smoke evidence accepted inconsistent cover observations: $invalid_observation" >&2
     exit 1
   fi
@@ -5465,8 +5731,10 @@ jq \
   --argjson tx_hashes "$fixture_smoke_tx_hashes_json" \
   '.release_modes.rwa = true
     | .tx_hashes = $tx_hashes
-    | .rejection_evidence.duplicate_rwa_issue = "fixture duplicate RWA issue rejection"
-    | .view_results.rwa_market_state = [1,105,800,1]' \
+    | .rejection_evidence.duplicate_rwa_issue = ("RwaMarket::RwaError::MarketAlreadyExists (3) tx=" + ("7" * 64))
+    | .view_results.rwa_market_state = [1,105,800,1]
+    | .view_results.rwa_redemption_state = [1,100,10500,2]
+    | .view_results.rwa_redemption_terms = [105,10500,7300]' \
   "$TMP_DIR/smoke-baseline.json" \
   > "$TMP_DIR/smoke-rwa-completed-baseline.json"
 fixture_console_bridge_json() {
@@ -5491,6 +5759,21 @@ fixture_console_bridge_json() {
       }'
 }
 
+# TON mainnet and testnet use the same account encoding but distinct native routes.
+fixture_console_bridge_json inbound 1 "$(printf '%064d' 1)" Committed | jq '
+  .route = "taira_ton_testnet_xor"
+  | .registry_route.route_id = .route
+  | .registry_route.network.network = "ton_testnet"
+  | .native_status.detail.record.network = .registry_route.network
+  | {bridge: .}' > "$TMP_DIR/ton-testnet.json"
+release_phase_guard_require_native_bridge_settlement fixture testnet "$TMP_DIR/ton-testnet.json"
+jq '.bridge.route = "taira_ton_xor" | .bridge.registry_route.route_id = .bridge.route' \
+  "$TMP_DIR/ton-testnet.json" > "$TMP_DIR/ton-mismatch.json"
+if release_phase_guard_require_native_bridge_settlement fixture testnet "$TMP_DIR/ton-mismatch.json" 2>/dev/null; then
+  echo "TON testnet evidence accepted a TON mainnet route" >&2
+  exit 1
+fi
+
 cat > "$checklist_contract_fixture_root/deployments/testnet/contract_console_smoke.latest.json" <<EOF
 {
   "generated_at": "20260622T010500Z",
@@ -5509,7 +5792,7 @@ fixture_required_trader_routes_json="$(jq -cn '{
   swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles?authority=fixture&limit=5&bucket_secs=3600", http_code: 200, ok: true},
   trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity?authority=fixture&limit=5", http_code: 200, ok: true},
   trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account?authority=fixture", http_code: 200, ok: true}
-}')"
+} | map_values(. + {curl_status: 0, transport_error: false})')"
 cat > "$checklist_contract_fixture_root/deployments/testnet/trader_readonly.latest.json" <<EOF
 {
   "generated_at": "20260622T010600Z",
@@ -7015,6 +7298,8 @@ jq -n \
 cp "$checklist_contract_fixture_root/deployments/local/contracts.latest.json" \
   "$TMP_DIR/local-contracts-valid.json"
 jq -cn \
+  --argjson redemption "$fixture_vault_redemption_json" \
+  --argjson roundtrip "$fixture_n3x_roundtrip_json" \
   --argjson tx_hashes "$fixture_smoke_tx_hashes_json" \
   '{
 	    generated_at: "20260622T000580Z",
@@ -7029,31 +7314,63 @@ jq -cn \
 	    smoke_scope: "full",
     tx_hashes: $tx_hashes,
     rejection_evidence: {
-      intent_replay: "fixture intent replay rejection",
-      unregistered_operator: "fixture unregistered operator rejection",
-      unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
-      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
-      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
-      duplicate_rwa_issue: "fixture duplicate RWA issue rejection",
-      disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
+      intent_replay: ("IntentSettlementRouter::IntentError::IntentAlreadyExists (3) tx=" + ("1" * 64)),
+      unregistered_operator: ("OperatorRegistry::OperatorError::OperatorMissing (1) tx=" + ("4" * 64)),
+      unhealthy_margin_withdraw: ("PortfolioMargin::MarginError::MarginUnhealthy (13) tx=" + ("5" * 64)),
+      vault_share_asset_already_bound: ("VaultManager::VaultError::ShareAssetAlreadyBound (22) tx=" + ("2" * 64)),
+      vault_share_asset_is_underlying: ("VaultManager::VaultError::ShareAssetIsUnderlying (26) tx=" + ("3" * 64)),
+      duplicate_rwa_issue: ("RwaMarket::RwaError::MarketAlreadyExists (3) tx=" + ("7" * 64)),
+      disabled_dlmm_hook: ("DlmmHookManager::DlmmHookManagerError::HookDisabled (15) tx=" + ("6" * 64))
     },
-	    expectations: {twamm_start_slot: 100},
+	    balances: {n3x_before:0, n3x_after_mint:891, n3x_after_burn:0},
+    expectations: {expected_vault_state: [1,1,1,15,15], expected_n3x_mint_fee:9, expected_n3x_redeem_fees:6,
+                   expected_perps_liquidation_keeper_reward: 10, expected_perps_liquidation_owner_residual: 32,
+                   expected_perps_liquidation_realized_pnl: -158, expected_perps_liquidation_payout: 42,
+                   expected_perps_remove_payout: 40,
+                   expected_perps_realized_pnl: 20, expected_perps_close_payout: 280,
+                   expected_perps_collateral_pool: ["fixture-perps-account",200,0,200],
+                   twamm_start_slot: 100, expected_automation_cron_interval_slots: 5, expected_automation_run_count: 2,
+                   expected_automation_retry_run_slot: 15, expected_automation_next_slot: 21,
+                   expected_options_shout_payout: 3, expected_options_outperformance_payout: 3, expected_cover_claim_payout: 4,
+                   expected_farm_stake: 2, expected_farm_accrued: 20, expected_farm_claim: 39,
+                   expected_referral_accrual: 10, expected_referral_asset_scale: 9,
+                   expected_referral_member_total: 7, expected_referral_parent_total: 3,
+                   expected_cover_reserve: [97,10,87,8,6]},
     view_results: {
+	      perps_liquidation_queue_state: [1,0,1,1,1,0,0],
+	      perps_liquidation_recovery_state: [1,0,0,1,0,1,0],
+	      perps_liquidation_requeue_state: [1,0,1,1,1,0,0],
+	      perps_liquidation_execute_state: [0,0,0,1,0,0,1],
+	      perps_position_after_add: [1,1,1,1000,300,0,0,10000,10000,10000,0],
+	      perps_position_after_remove: [1,1,1,1000,260,0,0,10000,10000,10000,0],
+	      perps_funding_balance_before: [42,20], perps_funding_balance: [42,158],
+	      perps_collateral_pool_before: ["fixture-perps-account",62,0,62],
+	      perps_position_state: [1,2,1,0,0,0,20,10000,10200,10200,0],
+	      perps_market_oracle: [8420,8420,25,165,174],
+	      perps_market_state: [1,1,0,80000,50000,500,500,100,4,120,0,0,6],
+	      perps_recovery_position_state: [1,1,1,1000,200,0,0,10000,10050,10050,0],
+	      perps_recovery_position_liquidation_state: [0,0,0],
 	      perps_liquidation_state: [0,0,0,1,0,0,1],
 	      perps_liquidation_position_state: [1,4,1,0,0,0,-158,10000,8420,8420,0],
 	      perps_liquidation_position_liquidation_state: [0,10,32],
 	      intent_state: [1,2,10,9,30,291,1,1,10,0.03],
-	      vault_state_before: [1,1,1,0,0],
+	      vault_redemption: $redemption, vault_pending_assets: 0,
+      vault_state_before: [1,1,1,0,0],
 	      vault_state: [1,1,1,15,15],
 	      operator_state: [1,100,125,8000,11,0,0],
+	      margin_market_state: [1,8000,1000],
+	      margin_exposure_approval: 2000,
+	      margin_locked_health: [1,100,2000,625,0],
 	      margin_account_health: [1,0,0,10000,1],
 	      rwa_market_state: [1,105,800,1],
+	      rwa_redemption_state: [1,100,10500,2],
+	      rwa_redemption_terms: [105,10500,7300],
 	      twamm_order_state: [1,20,20,0,0,0,100,4,1],
 	      dlmm_hook_quote: [20,18,20,19,1],
-	      n3x_quote_mint: 891,
+	      n3x_roundtrip: $roundtrip, n3x_assert_initialized: 0, n3x_quote_mint: 891,
 	      n3x_quote_redeem: 885,
 	      dlmm_router_quote_bin: 9,
-	      n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
+	      n3x_mirror_state: [1,0,0,0,0,100,100,9,6,3334,3333,3333],
 	      dlmm_router_mirror_state: [1,3000,0],
 	      launchpad_token_creation: {transaction_hash:$tx_hashes.launchpad_create_token_sale,
         sale:"token_smoke_fixture",state:[1,150,100,25],factory_balance:"125",surplus_balance:"25",
@@ -7064,6 +7381,9 @@ jq -cn \
 	      launchpad_mirror_sale_accounting: [4,6,10,0],
 	      launchpad_activation_state: [1,10],
 	      referral_mirror_member: [1,3,7000,3000,0,7,7,1,1,0,3,3,1],
+	      farm_forecast_inputs: {stake:"3",total_stake:"3",stake_index:"0",stake_debt:"0",fund_index:"0",
+	        budget:"100",rate:"1",index_remainder:"0",reward_scale:"9",distributed:"20",unstake:"1",
+	        claim_elapsed:"39",unstake_elapsed:"20"},
 	      farms_mirror_position: [1,2,20,39,2,41,59,1],
 	      options_factory_config: ["usdt#soraswap.universal","fixture-options-factory","fixture-options-oracle",0,3,213,5,8,0],
 	      options_factory_shout_series: [1,1,30000,400,10000,0,0,9500,1500,0],
@@ -7073,9 +7393,14 @@ jq -cn \
 	      options_factory_outperformance_position: [1,2,2,40,2,0,2,3,1],
 	      perps_collateral_pool: ["fixture-perps-account",200,0,200],
 	      cover_policy_state: [1,90,110,4,5,3,40,1,3,6,4,4],
-	      automation_mirror_job: [1,1,123456,1,1,20,5,3,2,15,2],
-	      conditional_escrow_state: [1,5,419,7,1,1],
-	      epoch_auction_state: [1,2,66,78,0,0,0,0,0,0,0]
+	      cover_schedule: {registration:100,term:50,stale:4,oracle_slots:[101,102,104,106,108]},
+	      cover_manager_config: ["usdt","cover","oracle",0,3,301,3,10,4],
+	      cover_reserve_before: [100,10,90,7,2], cover_reserve: [97,10,87,8,6],
+	      automation_schedule: {next_slot: 5, resume_slot: 6, retry_delay: 2, max_retries: 3,
+	                            initial_run: 7, resumed: 10, retry_ready: 13},
+	      automation_mirror_job: [1,1,123456,1,0,21,5,3,2,15,2],
+	      conditional_escrow_state: [1,5,419,7,2,321],
+	      epoch_auction_state: [1,2,66,78,900000,1100000,10000,0,0,0,78]
 	    },
 	    trigger_evidence: {
 	      registered_trigger_ids: [
@@ -7107,7 +7432,10 @@ jq -cn \
 	      ],
 	      missing_expected_trigger_ids: [],
 	      epoch_auction_native_close: {
-	        ok: true,
+	        ok: true, end_slot: 78, waited_for_due_slot: true, close_rounds: 1,
+	        before_state: [1,1,66,78,900000,1100000,10000,0,0,0,0],
+	        after_state: [1,2,66,78,900000,1100000,10000,0,0,0,78],
+	        trigger: {id:"soraswap_epoch_auction_close",registered:true,trigger:{id:"soraswap_epoch_auction_close"}},
 	        active_trigger_ids_after_close: [
 	          "soraswap_range_governor_tick",
 	          "soraswap_twamm_tick",
@@ -8120,6 +8448,7 @@ rg -q "release checklist ok; status-doc closeout completed" "$closeout_success_o
 
 local_acceptance_pin_iroha_root="$TMP_DIR/local-acceptance-pin-iroha"
 mkdir -p \
+  "$local_acceptance_pin_iroha_root/crates/iroha_deploy/src" \
   "$local_acceptance_pin_iroha_root/crates/iroha_kagami/src" \
   "$local_acceptance_pin_iroha_root/crates/iroha_swarm/src" \
   "$local_acceptance_pin_iroha_root/crates/iroha_test_samples/src"
@@ -8133,6 +8462,7 @@ EOF
 cat > "$local_acceptance_pin_iroha_root/Cargo.lock" <<'EOF'
 # fixture lock
 EOF
+printf '%s\n' '// deploy fixture' > "$local_acceptance_pin_iroha_root/crates/iroha_deploy/src/lib.rs"
 printf '%s\n' '// kagami fixture' > "$local_acceptance_pin_iroha_root/crates/iroha_kagami/src/lib.rs"
 printf '%s\n' '// swarm fixture' > "$local_acceptance_pin_iroha_root/crates/iroha_swarm/src/lib.rs"
 printf '%s\n' '// samples fixture' > "$local_acceptance_pin_iroha_root/crates/iroha_test_samples/src/lib.rs"
@@ -8365,7 +8695,8 @@ local_acceptance_pin_checksum_status=0
 rg -Fq 'bundle checksum mismatch for bin/iroha' "$local_acceptance_pin_checksum_output"
 ! rg -q 'release checklist: make' "$local_acceptance_pin_checksum_output"
 
-touch -t 203501010000 "$local_acceptance_pin_iroha_root/Cargo.toml"
+touch -t 203501010000 "$local_acceptance_pin_iroha_root/crates/iroha_deploy/src/lib.rs"
+touch -t 203501010002 "$local_acceptance_pin_iroha_root/target/release/kagami.d"
 local_acceptance_pin_stale_kagami_output="$TMP_DIR/release-checklist-local-acceptance-pin-stale-kagami.out"
 local_acceptance_pin_stale_kagami_status=0
 (
@@ -8378,6 +8709,8 @@ local_acceptance_pin_stale_kagami_status=0
 ) >"$local_acceptance_pin_stale_kagami_output" 2>&1 || local_acceptance_pin_stale_kagami_status="$?"
 [[ "$local_acceptance_pin_stale_kagami_status" != "0" ]]
 rg -Fq 'target/release/kagami is older than candidate sources' "$local_acceptance_pin_stale_kagami_output"
+# Later checks mutate Kagami with the current clock and exercise its digest.
+touch -r "$local_acceptance_pin_iroha_root/Cargo.toml" "$local_acceptance_pin_iroha_root/crates/iroha_deploy/src/lib.rs"
 touch -t 203501010001 "$local_acceptance_pin_iroha_root/target/release/kagami"
 
 cp "$local_acceptance_pin_iroha_root/Cargo.toml" "$TMP_DIR/local-acceptance-pin-Cargo.toml.clean"
@@ -10657,6 +10990,8 @@ release_phase_guard_trader_routes_json="$(jq -cn '
   def route($method; $path): {
     ok: true,
     http_code: 200,
+    curl_status: 0,
+    transport_error: false,
     method: $method,
     path: $path
   };
@@ -11987,7 +12322,11 @@ cp "$TMP_DIR/release-phase-guard-current-smoke-baseline.json" \
 rg -q "fixture-release: evidence guard failed for smoke.latest.json: mutating smoke must prove automatic perps liquidation evidence" "$release_phase_guard_direct_output"
 
 jq -n \
-	  --arg perps_liquidation_queue_pass "$(fixture_tx_hash 42)" \
+	  --arg perps_publish_liquidation_queue_oracle "$(fixture_tx_hash 181)" \
+  --arg perps_publish_liquidation_recovery_oracle "$(fixture_tx_hash 182)" \
+  --arg perps_publish_liquidation_requeue_oracle "$(fixture_tx_hash 183)" \
+  --arg perps_publish_liquidation_execute_oracle "$(fixture_tx_hash 184)" \
+  --arg perps_liquidation_queue_pass "$(fixture_tx_hash 42)" \
 	  --arg perps_liquidation_recovery_pass "$(fixture_tx_hash 43)" \
 	  --arg perps_liquidation_requeue_pass "$(fixture_tx_hash 44)" \
 	  --arg perps_liquidation_execute_pass "$(fixture_tx_hash 45)" \
@@ -12043,17 +12382,42 @@ jq -n \
       }
     },
     tx_hashes: {
-	      perps_liquidation_queue_pass: $perps_liquidation_queue_pass,
+	      perps_publish_liquidation_queue_oracle: $perps_publish_liquidation_queue_oracle,
+    perps_publish_liquidation_recovery_oracle: $perps_publish_liquidation_recovery_oracle,
+    perps_publish_liquidation_requeue_oracle: $perps_publish_liquidation_requeue_oracle,
+    perps_publish_liquidation_execute_oracle: $perps_publish_liquidation_execute_oracle,
+    perps_liquidation_queue_pass: $perps_liquidation_queue_pass,
 	      perps_liquidation_recovery_pass: $perps_liquidation_recovery_pass,
 	      perps_liquidation_requeue_pass: $perps_liquidation_requeue_pass,
 	      perps_liquidation_execute_pass: $perps_liquidation_execute_pass,
 	      perps_pause_trigger_lifecycle: $perps_pause_trigger_lifecycle,
 	      perps_restore_trigger_lifecycle: $perps_restore_trigger_lifecycle
 	    },
+    expectations: {expected_perps_liquidation_keeper_reward: 10, expected_perps_liquidation_owner_residual: 32,
+                   expected_perps_liquidation_realized_pnl: -158, expected_perps_liquidation_payout: 42,
+                   expected_perps_remove_payout: 40,
+                   expected_perps_realized_pnl: 20, expected_perps_close_payout: 280,
+                   expected_perps_collateral_pool: ["fixture-perps-account",200,0,200]},
+    trigger_evidence: {active_trigger_ids:["soraswap_perps_lifecycle_tick"]},
     view_results: {
+      perps_lifecycle_before: [1,4,4], perps_lifecycle_paused: [0,4,4],
+      perps_lifecycle: [1,4,4,168,1,164,0],
+      perps_liquidation_queue_state: [1,0,1,1,1,0,0],
+      perps_liquidation_recovery_state: [1,0,0,1,0,1,0],
+      perps_liquidation_requeue_state: [1,0,1,1,1,0,0],
+      perps_liquidation_execute_state: [0,0,0,1,0,0,1],
+      perps_position_after_add: [1,1,1,1000,300,0,0,10000,10000,10000,0],
+      perps_position_after_remove: [1,1,1,1000,260,0,0,10000,10000,10000,0],
+      perps_funding_balance_before: [42,20], perps_funding_balance: [42,158],
+      perps_collateral_pool_before: ["fixture-perps-account",62,0,62],
+      perps_position_state: [1,2,1,0,0,0,20,10000,10200,10200,0],
+      perps_market_oracle: [8420,8420,25,165,174],
+      perps_market_state: [1,1,0,80000,50000,500,500,100,4,120,0,0,6],
+      perps_recovery_position_state: [1,1,1,1000,200,0,0,10000,10050,10050,0],
+      perps_recovery_position_liquidation_state: [0,0,0],
       perps_liquidation_state: [0,0,0,1,0,0,1],
-      perps_liquidation_position_state: [1,4,1,0,0,0,-1,10000,8420,8420,0],
-      perps_liquidation_position_liquidation_state: [0,1,1],
+      perps_liquidation_position_state: [1,4,1,0,0,0,-158,10000,8420,8420,0],
+      perps_liquidation_position_liquidation_state: [0,10,32],
       perps_collateral_pool: ["fixture-perps-account",200,0,200]
     }
   }' > "$release_phase_guard_direct_dir/smoke.latest.json"
@@ -12076,25 +12440,30 @@ cp "$release_phase_guard_direct_dir/smoke.perps-valid.latest.json" \
 rg -q "fixture-release: evidence guard failed for smoke.latest.json: mutating smoke must prove 2026 primitive mutation and rejection evidence" "$release_phase_guard_direct_output"
 
 jq -cn \
+  --argjson redemption "$fixture_vault_redemption_json" \
   --argjson tx_hashes "$fixture_dex_only_smoke_tx_hashes_json" \
   '{
     release_modes: {rwa: false},
     tx_hashes: $tx_hashes,
     rejection_evidence: {
-      intent_replay: "fixture intent replay rejection",
-      unregistered_operator: "fixture unregistered operator rejection",
-      unhealthy_margin_withdraw: "fixture unhealthy margin withdrawal rejection",
-      vault_share_asset_already_bound: "fixture second vault on the launch vault share asset rejection",
-      vault_share_asset_is_underlying: "fixture vault minting the launch vault underlying asset rejection",
+      intent_replay: ("IntentSettlementRouter::IntentError::IntentAlreadyExists (3) tx=" + ("1" * 64)),
+      unregistered_operator: ("OperatorRegistry::OperatorError::OperatorMissing (1) tx=" + ("4" * 64)),
+      unhealthy_margin_withdraw: ("PortfolioMargin::MarginError::MarginUnhealthy (13) tx=" + ("5" * 64)),
+      vault_share_asset_already_bound: ("VaultManager::VaultError::ShareAssetAlreadyBound (22) tx=" + ("2" * 64)),
+      vault_share_asset_is_underlying: ("VaultManager::VaultError::ShareAssetIsUnderlying (26) tx=" + ("3" * 64)),
       duplicate_rwa_issue: "",
-      disabled_dlmm_hook: "fixture disabled DLMM hook rejection"
+      disabled_dlmm_hook: ("DlmmHookManager::DlmmHookManagerError::HookDisabled (15) tx=" + ("6" * 64))
     },
-    expectations: {twamm_start_slot: 100},
+    expectations: {expected_vault_state: [1,1,1,15,15], twamm_start_slot: 100},
     view_results: {
       intent_state: [1,2,10,9,30,100,1,1,10,0.03],
+      vault_redemption: $redemption, vault_pending_assets: 0,
       vault_state_before: [1,1,1,0,0],
       vault_state: [1,1,1,15,15],
       operator_state: [1,100,125,8000,11,0,0],
+      margin_market_state: [1,8000,1000],
+      margin_exposure_approval: 2000,
+      margin_locked_health: [1,100,2000,625,0],
       margin_account_health: [1,0,0,10000,1],
       rwa_market_state: [0,0,0,0],
       twamm_order_state: [1,20,20,0,0,0,100,4,1],
@@ -12117,7 +12486,17 @@ jq '.view_results.twamm_order_state = [1,20,0,20,19,0,104,4,3]' \
 for invalid_evidence in \
   '.view_results.twamm_order_state[6] = 103' \
   '.view_results.twamm_order_state[4] = 17' \
+  '.view_results.vault_pending_assets = 124' \
+  '.view_results.vault_redemption.funded_state[3] = "24"' \
+  '.view_results.vault_redemption.claimed_request[2] = "3"' \
+  'del(.view_results.vault_redemption)' \
   '.view_results.dlmm_hook_quote = [1,20,18,20,19]' \
+  'del(.tx_hashes.margin_approve_exposure)' \
+  '.tx_hashes.margin_approve_exposure = .tx_hashes.margin_lock_exposure' \
+  '.view_results.margin_market_state[1] = 7999' \
+  '.view_results.margin_market_state[2] = 625' \
+  '.view_results.margin_locked_health[3] = 1000' \
+  '.view_results.margin_exposure_approval = 1999' \
   'del(.tx_hashes.operator_accrue_fees)' \
   'del(.tx_hashes.operator_claim_fees)'; do
   jq "$invalid_evidence" "$release_phase_guard_direct_dir/smoke.twamm-completed.json" \
@@ -12171,8 +12550,10 @@ jq \
   --argjson tx_hashes "$fixture_smoke_tx_hashes_json" \
   '.release_modes.rwa = true
     | .tx_hashes = $tx_hashes
-    | .rejection_evidence.duplicate_rwa_issue = "fixture duplicate RWA issue rejection"
-    | .view_results.rwa_market_state = [1,105,800,1]' \
+    | .rejection_evidence.duplicate_rwa_issue = ("RwaMarket::RwaError::MarketAlreadyExists (3) tx=" + ("7" * 64))
+    | .view_results.rwa_market_state = [1,105,800,1]
+    | .view_results.rwa_redemption_state = [1,100,10500,2]
+    | .view_results.rwa_redemption_terms = [105,10500,7300]' \
   "$release_phase_guard_direct_dir/smoke.primitive-dex-only-valid.json" \
   > "$release_phase_guard_direct_dir/smoke.primitive-rwa-enabled-valid.json"
 export SORASWAP_ENABLE_RWA_RELEASE=1
@@ -12181,6 +12562,22 @@ export SORASWAP_ENABLE_RWA_RELEASE=1
   release_phase_guard_require_smoke_primitive_mutations \
     "fixture-release" testnet "$release_phase_guard_direct_dir/smoke.primitive-rwa-enabled-valid.json"
 ) >"$release_phase_guard_direct_output" 2>&1
+for invalid_settlement in \
+  'del(.view_results.rwa_redemption_terms)' \
+  '.view_results.rwa_redemption_state[3] = 1' \
+  '.view_results.rwa_redemption_terms[1] = 10499' \
+  '.tx_hashes.rwa_settle_redemption = .tx_hashes.rwa_request_redemption'; do
+  jq "$invalid_settlement" "$release_phase_guard_direct_dir/smoke.primitive-rwa-enabled-valid.json" \
+    > "$release_phase_guard_direct_dir/smoke.primitive-rwa-invalid-settlement.json"
+  if (
+    source "$ROOT/scripts/release_phase_guards.sh"
+    release_phase_guard_require_smoke_primitive_mutations \
+      "fixture-release" testnet "$release_phase_guard_direct_dir/smoke.primitive-rwa-invalid-settlement.json"
+  ) >"$release_phase_guard_direct_output" 2>&1; then
+    echo "release accepted invalid RWA settlement evidence: $invalid_settlement" >&2
+    exit 1
+  fi
+done
 jq '.release_modes.rwa = false' \
   "$release_phase_guard_direct_dir/smoke.primitive-rwa-enabled-valid.json" \
   > "$release_phase_guard_direct_dir/smoke.primitive-rwa-enabled-invalid-mode.json"
@@ -12193,14 +12590,24 @@ rg -q "fixture-release: evidence guard failed for smoke.primitive-rwa-enabled-in
 unset SORASWAP_ENABLE_RWA_RELEASE
 
 jq -cn \
+  --argjson roundtrip "$fixture_n3x_roundtrip_json" \
   --argjson tx_hashes "$fixture_smoke_tx_hashes_json" \
   '{
     tx_hashes: $tx_hashes,
+    balances: {n3x_before:0, n3x_after_mint:891, n3x_after_burn:0},
+    expectations: {expected_n3x_mint_fee:9, expected_n3x_redeem_fees:6,
+                   expected_automation_cron_interval_slots: 5, expected_automation_run_count: 2,
+                   expected_automation_retry_run_slot: 15, expected_automation_next_slot: 21,
+                   expected_options_shout_payout: 3, expected_options_outperformance_payout: 3, expected_cover_claim_payout: 4,
+                   expected_farm_stake: 2, expected_farm_accrued: 20, expected_farm_claim: 39,
+                   expected_referral_accrual: 10, expected_referral_asset_scale: 9,
+                   expected_referral_member_total: 7, expected_referral_parent_total: 3,
+                   expected_cover_reserve: [97,10,87,8,6]},
     view_results: {
-      n3x_quote_mint: 891,
+      n3x_roundtrip: $roundtrip, n3x_assert_initialized: 0, n3x_quote_mint: 891,
       n3x_quote_redeem: 885,
       dlmm_router_quote_bin: 9,
-      n3x_mirror_state: [1,0,0,0,0,100,50,6,3,3334,3333,3333],
+      n3x_mirror_state: [1,0,0,0,0,100,100,9,6,3334,3333,3333],
       dlmm_router_mirror_state: [1,3000,0],
       launchpad_token_creation: {transaction_hash:$tx_hashes.launchpad_create_token_sale,
         sale:"token_smoke_fixture",state:[1,150,100,25],factory_balance:"125",surplus_balance:"25",
@@ -12211,6 +12618,9 @@ jq -cn \
       launchpad_mirror_sale_accounting: [4,6,10,0],
       launchpad_activation_state: [1,10],
       referral_mirror_member: [1,3,7000,3000,0,7,7,1,1,0,3,3,1],
+      farm_forecast_inputs: {stake:"3",total_stake:"3",stake_index:"0",stake_debt:"0",fund_index:"0",
+        budget:"100",rate:"1",index_remainder:"0",reward_scale:"9",distributed:"20",unstake:"1",
+        claim_elapsed:"39",unstake_elapsed:"20"},
       farms_mirror_position: [1,2,20,39,2,41,59,1],
       options_factory_config: ["usdt#soraswap.universal","fixture-options-factory","fixture-options-oracle",0,3,213,5,8,0],
       options_factory_shout_series: [1,1,30000,400,10000,0,0,9500,1500,0],
@@ -12219,9 +12629,27 @@ jq -cn \
       options_factory_shout_position: [1,1,1,40,2,0,2,3,1],
       options_factory_outperformance_position: [1,2,2,40,2,0,2,3,1],
       cover_policy_state: [1,90,110,4,5,3,40,1,3,6,4,4],
-      automation_mirror_job: [1,1,123456,1,1,20,5,3,2,15,2],
-      conditional_escrow_state: [1,5,419,7,1,1],
-      epoch_auction_state: [1,2,66,78,0,0,0,0,0,0,0]
+      cover_schedule: {registration:100,term:50,stale:4,oracle_slots:[101,102,104,106,108]},
+      cover_manager_config: ["usdt","cover","oracle",0,3,301,3,10,4],
+      cover_reserve_before: [100,10,90,7,2], cover_reserve: [97,10,87,8,6],
+      automation_schedule: {next_slot: 5, resume_slot: 6, retry_delay: 2, max_retries: 3,
+                            initial_run: 7, resumed: 10, retry_ready: 13},
+      automation_mirror_job: [1,1,123456,1,0,21,5,3,2,15,2],
+      conditional_escrow_state: [1,5,419,7,2,321],
+      epoch_auction_state: [1,2,66,78,900000,1100000,10000,0,0,0,78]
+    },
+    trigger_evidence: {
+      active_trigger_ids: ["soraswap_perps_lifecycle_tick"],
+      expected_trigger_ids: ["soraswap_epoch_auction_close","soraswap_perps_lifecycle_tick"],
+      registered_trigger_ids: ["soraswap_epoch_auction_close","soraswap_perps_lifecycle_tick"],
+      missing_expected_trigger_ids: [],
+      epoch_auction_native_close: {
+        ok: true, end_slot: 78, waited_for_due_slot: true, close_rounds: 1,
+        before_state: [1,1,66,78,900000,1100000,10000,0,0,0,0],
+        after_state: [1,2,66,78,900000,1100000,10000,0,0,0,78],
+        trigger: {id:"soraswap_epoch_auction_close",registered:true,trigger:{id:"soraswap_epoch_auction_close"}},
+        active_trigger_ids_after_close: []
+      }
     }
   }' > "$release_phase_guard_direct_dir/smoke.first-release-valid.json"
 (
@@ -12885,7 +13313,9 @@ rg -q "release-taira: legal_review_ref contains control characters" "$release_ta
 release_production_wrong_config_output="$TMP_DIR/release-production-wrong-config.out"
 release_production_wrong_config_status=0
 (
-  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml"
+  # The production runner checks existence before checking the config path.
+  # Exercise the wrong-path guard on a clean checkout without a Taira signer.
+  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example"
   run_repo_zsh_script "$ROOT/scripts/release_production.sh"
 ) >"$release_production_wrong_config_output" 2>&1 || release_production_wrong_config_status="$?"
 [[ "$release_production_wrong_config_status" != "0" ]]
@@ -12939,7 +13369,7 @@ rg -q "production health issue: status endpoint health snapshot is not JSON-read
 
 cross_env_resolver_output="$TMP_DIR/cross-env-resolver.out"
 (
-  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml"
+  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example"
   ! client_config_or_default production
 ) >"$cross_env_resolver_output" 2>&1
 rg -q "refusing to use a testnet client config for production public action" "$cross_env_resolver_output"
@@ -12950,7 +13380,7 @@ rg -q "refusing to use a testnet client config for production public action" "$c
 rg -q "refusing to use a production client config for testnet public action" "$cross_env_resolver_output"
 (
   unset SORASWAP_CLIENT_CONFIG
-  export SORASWAP_PRODUCTION_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml"
+  export SORASWAP_PRODUCTION_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example"
   ! client_config_or_default production
 ) >"$cross_env_resolver_output" 2>&1
 rg -q "refusing to use a testnet client config for production public action" "$cross_env_resolver_output"
@@ -12960,6 +13390,9 @@ cat > "$public_wrapper_placeholder_cfg" <<EOF
 chain = "$SORASWAP_TESTNET_CHAIN_ID_DEFAULT"
 network_id = "hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94"
 torii_url = "https://node.example/"
+
+[account]
+profile = "taira"
 public_key = "ed0120DEADBEEF"
 private_key = "802620DEADBEEF"
 EOF
@@ -13027,7 +13460,7 @@ rg -q "production client config torii_url must use https" "$production_wrapper_i
 production_preflight_wrong_config_output="$TMP_DIR/production-preflight-wrong-config.out"
 production_preflight_wrong_config_status=0
 (
-  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml"
+  export SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example"
   export SORASWAP_ALLOW_PRODUCTION_MUTATIONS=1
   export SORASWAP_PRODUCTION_PREFLIGHT_REPORT_DIR="$TMP_DIR/production-preflight-wrong-config"
   run_repo_zsh_script "$ROOT/scripts/production_preflight.sh"
@@ -13038,7 +13471,7 @@ production_preflight_wrong_config_report="$TMP_DIR/production-preflight-wrong-co
 [[ -s "$production_preflight_wrong_config_report" ]]
 jq -e \
   '.target_environment == "production"
-    and .config.path == "config/testnet/taira.client.toml"
+    and .config.path == "config/testnet/taira.client.toml.example"
     and .config.path_environment == "testnet"
     and .config.environment_mismatch == true
     and (.blockers | any(contains("refusing to use a testnet client config for production preflight")))' \
@@ -14918,7 +15351,7 @@ rg -Fq 'vault_share_asset_is_underlying: $vault_share_mint_rejection' "$ROOT/scr
 # The launch vault mints its own share token vn3x and is never granted n3x mint authority.
 rg -Fq 'provision_mint_and_burn_effects "$vaults_manager_contract" "$vn3x_id" "$SORASWAP_AUTHORITY"' "$ROOT/scripts/bootstrap_contract_state.sh"
 ! rg -q 'provision_mint_and_burn_effects "\$vaults_manager_contract" "\$n3x_id"' "$ROOT/scripts/bootstrap_contract_state.sh"
-rg -Fq -e '--arg share_asset "$vn3x_id"' "$ROOT/scripts/bootstrap_contract_state.sh"
+rg -Fq -- '--arg share_asset "$vn3x_id"' "$ROOT/scripts/bootstrap_contract_state.sh"
 rg -Fq '"vault_binding" "$launch_vault_view_payload"' "$ROOT/scripts/bootstrap_contract_state.sh"
 rg -Fq 'vn3x#soraswap.universal' "$ROOT/scripts/bootstrap_assets.sh"
 rg -Fq 'VaultError::ShareAssetIsUnderlying' "$ROOT/contracts/vaults/manager.ko"
@@ -15043,23 +15476,14 @@ rg -Fq 'pause_perps_lifecycle_for_manual_liquidation()' "$ROOT/scripts/smoke_pub
 rg -Fq 'restore_paused_perps_lifecycle()' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'perps_lifecycle_pause_tx_hash="$(call_contract_and_wait "$config" "$perps_engine_contract" configure_trigger_lifecycle' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'perps_lifecycle_restore_tx_hash="$(call_contract_and_wait "$config" "$perps_engine_contract" configure_trigger_lifecycle' "$ROOT/scripts/smoke_public_mutating.sh"
-rg -Fq 'write_mutating_smoke_failure_report "$smoke_mutating_exit_status" || true; restore_paused_perps_lifecycle || true' "$ROOT/scripts/smoke_public_mutating.sh"
+python3 -m unittest discover -s "$ROOT/tests" -p 'test_smoke_trigger_cleanup.py'
 awk '
   /^pause_perps_lifecycle_for_manual_liquidation$/ { pause_call = NR }
   /^publish_perps_market_oracle / { oracle_call = NR }
   /^[[:space:]]+perps_entry_oracle_tx_hash / { entry_line = oracle_call }
-  /^[[:space:]]+perps_liquidation_queue_oracle_tx_hash / { queue_line = oracle_call }
-  /^perps_liquidation_execute_tx_hash=/ { execute_line = NR }
+  /^source .*smoke_perps_liquidation.sh/ { passes = NR }
   /^restore_paused_perps_lifecycle$/ { restore_call = NR }
-  /^perps_liquidation_execute_state_view_json=/ { execute_state_line = NR }
-  END {
-    # Paused before the first position: a lifecycle tick would accrue funding on it.
-    ok = (pause_call > 0 && entry_line > pause_call && queue_line > pause_call && execute_line > queue_line && restore_call > execute_line && execute_state_line > restore_call)
-    if (ok) {
-      exit 0
-    }
-    exit 1
-  }
+  END { exit(!(pause_call > 0 && entry_line > pause_call && passes > entry_line && restore_call > passes)) }
 ' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'report_json_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/soraswap-smoke-report-json.XXXXXX")"' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq -- '--slurpfile contracts_snapshot_file "$contracts_snapshot_json_path"' "$ROOT/scripts/smoke_public_mutating.sh"
@@ -15098,10 +15522,8 @@ rg -Fq -- '--arg perps_lifecycle_pause_tx_hash "$perps_lifecycle_pause_tx_hash"'
 rg -Fq -- '--arg perps_lifecycle_restore_tx_hash "$perps_lifecycle_restore_tx_hash"' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'perps_pause_trigger_lifecycle: ($perps_lifecycle_pause_tx_hash | nullable_tx)' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'perps_restore_trigger_lifecycle: ($perps_lifecycle_restore_tx_hash | nullable_tx)' "$ROOT/scripts/smoke_public_mutating.sh"
-rg -Fq 'has_tx("perps_pause_trigger_lifecycle")' "$ROOT/scripts/release_checklist.sh"
-rg -Fq 'has_tx("perps_restore_trigger_lifecycle")' "$ROOT/scripts/release_checklist.sh"
-rg -Fq 'has_tx("perps_pause_trigger_lifecycle")' "$ROOT/scripts/release_phase_guards.sh"
-rg -Fq 'has_tx("perps_restore_trigger_lifecycle")' "$ROOT/scripts/release_phase_guards.sh"
+rg -Fq 'perps_smoke_evidence_valid public' "$ROOT/scripts/release_checklist.sh"
+rg -Fq 'perps_smoke_evidence_valid public' "$ROOT/scripts/release_phase_guards.sh"
 rg -Fq 'submitted_calls: $submitted_calls' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'latest_submitted_call: ($submitted_calls[-1] // null)' "$ROOT/scripts/smoke_public_mutating.sh"
 rg -Fq 'public_write_health: {' "$ROOT/scripts/smoke_public_mutating.sh"
@@ -15109,10 +15531,22 @@ rg -Fq 'trader_contract_trace_file="$(mktemp "${TMPDIR:-/tmp}/soraswap-trader-tx
 rg -Fq 'submitted_calls: $submitted_calls' "$ROOT/scripts/trader_public.sh"
 rg -Fq 'latest_submitted_call: ($submitted_calls[-1] // null)' "$ROOT/scripts/trader_public.sh"
 rg -Fq 'public_write_health: (if $public_write_health == null then null else $public_write_health end)' "$ROOT/scripts/trader_public.sh"
-rg -Fq 'committed tx $(soraswap_redact_sensitive_text "$output")' "$ROOT/scripts/smoke_public_mutating.sh"
-rg -Fq 'printf '\''%s\n'\'' "$(soraswap_redact_sensitive_text "$output")"' "$ROOT/scripts/smoke_public_mutating.sh"
-rg -Fq 'committed tx $(soraswap_redact_sensitive_text "$output")' "$ROOT/scripts/smoke_local.sh"
-rg -Fq 'printf '\''%s\n'\'' "$(soraswap_redact_sensitive_text "$output")"' "$ROOT/scripts/smoke_local.sh"
+# Both lanes must use the committed native error and expose only the
+# expected contract error and hash. Exercise transport and decoder failures too.
+for smoke_script in smoke_public_mutating.sh smoke_local.sh; do
+  for scenario in intent vault operator margin rwa hooks; do
+    rg -Fq 'source "$SORASWAP_ROOT/scripts/smoke_'"$scenario"'.sh"' "$ROOT/scripts/$smoke_script"
+  done
+done
+rg -Fq 'source "$SORASWAP_ROOT/scripts/smoke_disabled_hook.sh"' "$ROOT/scripts/smoke_hooks.sh"
+for scenario in intent vault operator margin rwa disabled_hook; do
+  rg -Fq 'expect_contract_call_rejection "' "$ROOT/scripts/smoke_$scenario.sh"
+done
+if rg -q '^expect_contract_call_rejection\(\)' "$ROOT"/scripts/smoke_*.sh; then
+  echo "smoke scenarios must use the shared committed rejection check" >&2
+  exit 1
+fi
+python3 -m unittest discover -s "$ROOT/tests" -p 'test_settlement_smoke.py'
 rg -Fq 'contract_view_report_result_json()' "$ROOT/scripts/common.sh"
 rg -Fq 'status: "invalid_contract_view_json"' "$ROOT/scripts/common.sh"
 rg -Fq 'contract_view_report_result_json "$@"' "$ROOT/scripts/smoke_public.sh"
@@ -15147,7 +15581,7 @@ rg -Fq 'bootstrap domain and helper assets via $(soraswap_display_path "$config"
 rg -Fq 'bootstrap contract state via $(soraswap_display_path "$config")' "$ROOT/scripts/bootstrap_contract_state.sh"
 rg -Fq 'bootstrap_scope="${SORASWAP_BOOTSTRAP_SCOPE:-${SORASWAP_DEPLOY_SCOPE:-full}}"' "$ROOT/scripts/bootstrap_contract_state.sh"
 rg -Fq 'full bootstrap requires SORASWAP_DEPLOY_SCOPE=full' "$ROOT/scripts/bootstrap_contract_state.sh"
-rg -Fq 'local oracle custody files are missing, unsafe, or invalid' "$ROOT/scripts/common.sh"
+rg -Fq 'local {purpose} custody files are missing, unsafe, or invalid' "$ROOT/scripts/common.sh"
 rg -Fq 'client config still contains example credentials or local endpoints: $(soraswap_display_path "$config_abs")' "$ROOT/scripts/common.sh"
 rg -Fq 'refusing to use a $config_env client config for $public_env public action: $(soraswap_display_path "$config_abs")' "$ROOT/scripts/common.sh"
 rg -Fq 'soraswap_regex_match_i "$SORASWAP_PLACEHOLDER_VALUE_PATTERN" "$value"' "$ROOT/scripts/common.sh"
@@ -15260,15 +15694,15 @@ assert_rejects_cross_env_public_config() {
 
 assert_rejects_cross_env_public_config deploy-production \
   "refusing to use a testnet client config for production public action" \
-  env SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml" \
+  env SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example" \
   run_repo_zsh_script "$ROOT/scripts/deploy_production.sh"
 assert_rejects_cross_env_public_config smoke-production-readonly \
   "refusing to use a testnet client config for production public action" \
-  env SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml" \
+  env SORASWAP_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example" \
   run_repo_zsh_script "$ROOT/scripts/smoke_production_readonly.sh"
 assert_rejects_cross_env_public_config smoke-production-production-config-env \
   "refusing to use a testnet client config for production public action" \
-  env -u SORASWAP_CLIENT_CONFIG SORASWAP_PRODUCTION_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml" \
+  env -u SORASWAP_CLIENT_CONFIG SORASWAP_PRODUCTION_CLIENT_CONFIG="$ROOT/config/testnet/taira.client.toml.example" \
   run_repo_zsh_script "$ROOT/scripts/smoke_production_readonly.sh"
 assert_rejects_cross_env_public_config deploy-production-taira-chain \
   "production client config must not select the canonical Taira chain" \
@@ -15285,6 +15719,9 @@ cat > "$default_testnet_placeholder_root/config/testnet/taira.client.toml" <<EOF
 chain = "$SORASWAP_TESTNET_CHAIN_ID_DEFAULT"
 network_id = "hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94"
 torii_url = "https://example.invalid/"
+
+[account]
+profile = "taira"
 public_key = "ed0120DEADBEEF"
 private_key = "802620DEADBEEF"
 EOF
@@ -15481,6 +15918,83 @@ rg -q "next setup:" "$refresh_testnet_wrong_chain_output"
 rg -q "make refresh-testnet-chain" "$refresh_testnet_wrong_chain_output"
 ! rg -Fq "$TMP_DIR" "$refresh_testnet_wrong_chain_output"
 
+# A Taira reset can retain the UUID while changing the genesis hash. Refresh
+# must reject that client before any request. Preflight may still read the
+# default public endpoints anonymously, without using the client's signer.
+(
+  foreign_network_root="$TMP_DIR/testnet-foreign-network"
+  mkdir -p "$foreign_network_root/config/testnet"
+  export SORASWAP_ROOT="$foreign_network_root"
+  export SORASWAP_CLIENT_CONFIG="$foreign_network_root/config/testnet/taira.client.toml"
+  sed -e "s/wrong-testnet-chain/$SORASWAP_TESTNET_CHAIN_ID_DEFAULT/" \
+      -e 's|https://taira.sora.org/|https://public.soraswap.dev/|' \
+      "$refresh_testnet_wrong_chain_root/config/testnet/taira.client.toml" > "$SORASWAP_CLIENT_CONFIG"
+  chmod 600 "$SORASWAP_CLIENT_CONFIG"
+  unset SORASWAP_PUBLIC_ENV SORASWAP_TORII_URL SORASWAP_ORACLE_CLIENT_CONFIG
+  unset SORASWAP_TAIRA_DIRECT_TORII_HOST SORASWAP_TAIRA_DIRECT_TORII_PORTS
+  export SORASWAP_TAIRA_DIRECT_VALIDATOR_HEALTH=0 SORASWAP_CHAIN_FINGERPRINT_ATTEMPTS=1
+  export SORASWAP_CHAIN_FINGERPRINT_SLEEP_SECS=0
+  export SORASWAP_CURL_BIN=foreign_network_curl
+  served_genesis="$SORASWAP_TESTNET_NETWORK_ID_DEFAULT"
+  foreign_network_curl() {
+    if (( ${argv[(I)--config]} )); then
+      touch "$foreign_network_root/auth-sent"
+      return 1
+    fi
+    print -r -- "$argv[-1]" >> "$foreign_network_root/requests"
+    case "$argv[-1]" in
+      https://taira.sora.org/v1/explorer/blocks/1)
+        printf '{"height":1,"hash":"%s"}\n' "$served_genesis" ;;
+      https://taira.sora.org/status/blocks) printf '42\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  refresh_status=0
+  run_repo_zsh_script "$ROOT/scripts/refresh_testnet_chain_snapshot.sh" \
+    > "$foreign_network_root/refresh.out" 2>&1 || refresh_status="$?"
+  [[ "$refresh_status" != 0 && ! -e "$foreign_network_root/requests" ]]
+  [[ ! -e "$foreign_network_root/deployments/testnet/chain.latest.json" ]]
+  rg -Fq 'testnet client config must select the canonical Taira network' "$foreign_network_root/refresh.out"
+
+  export SORASWAP_ALLOW_TESTNET_MUTATIONS=1 SORASWAP_AUTHORITY=ignored-testnet-authority
+  export SORASWAP_PUBLIC_PREFLIGHT_REPORT_DIR="$foreign_network_root/reports"
+  preflight_status=0
+  run_repo_zsh_script "$ROOT/scripts/taira_preflight.sh" \
+    > "$foreign_network_root/preflight.out" 2>&1 || preflight_status="$?"
+  [[ "$preflight_status" != 0 ]]
+  jq -e '.status == "blocked" and .target_environment == "testnet"
+    and .config.exists and .config.security_valid == false
+    and .signer.authority == null and .signer.authority_derivable == false
+    and .signer.assets_query_available == false and .signer.fee_asset_id == null
+    and .endpoint.torii_root == "https://taira.sora.org" and .endpoint.current_block_height == 42
+    and .chain.fingerprint_available
+    and (.blockers | any(contains("testnet client config must select the canonical Taira network")))' \
+    "$SORASWAP_PUBLIC_PREFLIGHT_REPORT_DIR/preflight.latest.json" >/dev/null
+
+  # Even a valid client must stay anonymous when the ingress serves a different ledger.
+  served_genesis="hash:32C903E5B3497E34C2B844EBFE8A39C19E6CF8F95D44C1FFB8BA9DCB42F91149#A2F0"
+  sed -e "s/wrong-testnet-chain/$SORASWAP_TESTNET_CHAIN_ID_DEFAULT/" \
+      -e "s/$served_genesis/$SORASWAP_TESTNET_NETWORK_ID_DEFAULT/" \
+      "$refresh_testnet_wrong_chain_root/config/testnet/taira.client.toml" > "$SORASWAP_CLIENT_CONFIG"
+  printf '\n[basic_auth]\nweb_login = "operator"\npassword = "fixture-password"\n' >> "$SORASWAP_CLIENT_CONFIG"
+  : > "$foreign_network_root/requests"
+  refresh_status=0
+  run_repo_zsh_script "$ROOT/scripts/refresh_testnet_chain_snapshot.sh" \
+    > "$foreign_network_root/refresh.out" 2>&1 || refresh_status="$?"
+  [[ "$refresh_status" != 0 && ! -e "$foreign_network_root/deployments/testnet/chain.latest.json" ]]
+  [[ "$(<"$foreign_network_root/requests")" == "https://taira.sora.org/v1/explorer/blocks/1" ]]
+  preflight_status=0
+  run_repo_zsh_script "$ROOT/scripts/taira_preflight.sh" \
+    > "$foreign_network_root/preflight.out" 2>&1 || preflight_status="$?"
+  [[ "$preflight_status" != 0 && ! -e "$foreign_network_root/auth-sent" ]]
+  jq -e --arg observed "$served_genesis" '.status == "blocked" and .config.security_valid
+    and .endpoint.observed_network_id == $observed
+    and .chain.fingerprint == null and .chain.fingerprint_available == false
+    and .signer.authority == null and .signer.authority_derivable == false
+    and (.blockers | any(contains("live Taira block 1 does not match the selected NetworkId")))' \
+    "$SORASWAP_PUBLIC_PREFLIGHT_REPORT_DIR/preflight.latest.json" >/dev/null
+)
+
 refresh_production_placeholder_root="$TMP_DIR/refresh-production-placeholder-root"
 mkdir -p "$refresh_production_placeholder_root/config/production"
 cat > "$refresh_production_placeholder_root/config/production/production.client.toml" <<'EOF'
@@ -15491,7 +16005,7 @@ torii_url = "https://example.invalid/"
 [account]
 chain_discriminant = 753
 public_key = "CHANGE_ME"
-private_key = "CHANGE_ME"
+private_key = "CHANGE_ME_PRIVATE"
 EOF
 refresh_production_placeholder_output="$TMP_DIR/refresh-production-placeholder.out"
 refresh_production_placeholder_status=0
@@ -16450,6 +16964,8 @@ public_wait_health_block_status=0
   export SORASWAP_PUBLIC_WRITE_HEALTH_RETRY_COUNT=0
   pipeline_transaction_status_json() { return 2; }
   committed_transaction_result_json() { return 1; }
+  # The fixture chain is not Taira, so its config cannot be sampled as testnet.
+  soraswap_public_chain_health_snapshot_json() { printf '%s\n' "$health_snapshot_json"; }
   wait_for_transaction_terminal_or_committed "$health_cfg" fixturetx 1 0 global fixturetx
 ) >"$public_wait_health_block_output" 2>&1 || public_wait_health_block_status="$?"
 [[ "$public_wait_health_block_status" == "75" ]]
@@ -16463,6 +16979,7 @@ public_wait_queued_stall_status=0
   export SORASWAP_PUBLIC_ENV=testnet
   pipeline_transaction_status_json() { return 2; }
   committed_transaction_result_json() { return 1; }
+  soraswap_public_chain_health_snapshot_json() { printf '%s\n' "$health_snapshot_json"; }
   wait_for_transaction_terminal_or_committed "$health_cfg" fixturetx 15 0 global fixturetx 1
 ) >"$public_wait_queued_stall_output" 2>&1 || public_wait_queued_stall_status="$?"
 [[ "$public_wait_queued_stall_status" == "75" ]]

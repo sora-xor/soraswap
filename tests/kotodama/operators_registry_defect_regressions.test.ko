@@ -1,42 +1,31 @@
 module OperatorsRegistryDefectRegressions {
     koto_test { target: "../../contracts/operators/registry.ko" }
 
-    // Accounts are spelled out because exact transfer permissions name the
-    // source bucket as `asset#account`.
     fixture registry_actors {
-        actor("admin", AccountId::parse("sorauﾛ1PｱｺbFdｱVﾌf7ﾜsYｽﾍ11jﾁsg2ﾓﾔｻヰQX6GJSScxxｦTBBHTV5"));
-        actor("operator", AccountId::parse("sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL"));
-        actor("vault", AccountId::parse("sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR"));
-        actor("stranger", AccountId::parse("sorauﾛ1PJｲﾋﾇﾅSHﾚﾓｸkﾛaKUMｹLLｹﾓ9WﾐKxｼdAｺｸjAhﾎｴｼnT2THVL"));
-        actor("treasury", AccountId::parse("sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN"));
+        actor("admin");
+        actor("operator");
+        actor("vault");
+        actor("stranger");
+        actor("treasury");
         caller("admin");
         grant_seiyaku_permission("admin", "Admin");
         grant_seiyaku_permission("operator", "AssetOps");
         grant_seiyaku_permission("operator", "Entry");
         grant_seiyaku_permission("stranger", "AssetOps");
         grant_seiyaku_permission("treasury", "AssetOps");
-        grant_permission(
-            "admin",
-            "read_assets:sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL",
+        grant_permission("admin", "read_assets:operator");
+        grant_permission("admin", "read_assets:vault");
+        grant_seiyaku_transfer_effect_permission(
+            "operator",
+            AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
         );
-        grant_permission(
-            "admin",
-            "read_assets:sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR",
+        grant_seiyaku_transfer_effect_permission(
+            "vault",
+            AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
         );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1Nf9tQqcqﾅ53ｺｷﾑPﾊfｦjPﾈMUKﾔQsﾘfﾆLiｾYｳｵｷｸWE5WUEL\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1PA9htj4ｱｱMﾀﾛｿgoVY1ｾヰqY9mﾑﾄﾚYqﾉcPﾉﾛﾑmfﾁﾎDC3VMR\"}",
-            ),
-        );
-        grant_seiyaku_effect_permission(
-            Json::parse(
-                "{\"type\":\"CanTransferAsset\",\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1P8aaPfcｲﾅFﾀ8GｺraﾏH9eﾓaTﾇｵｸzaNbｽﾅﾊpHﾙﾏsﾗQ3XQNN\"}",
-            ),
+        grant_seiyaku_transfer_effect_permission(
+            "treasury",
+            AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
         );
         set_balance("operator", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
         set_balance("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 0);
@@ -89,6 +78,76 @@ module OperatorsRegistryDefectRegressions {
 
     fn pending() -> quantity {
         return OperatorUnbonding.get(key: solver()).unwrap_or(default: 0);
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn slot_zero_probe_cannot_change_a_newly_registered_operator() {
+        test::set_block_height(height: 11);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "heartbeat",
+            arguments: {
+                service: solver(),
+                slot: 0,
+                health_bps: 8000,
+            },
+            expected: OperatorError::OperatorMissing,
+        );
+        register_solver();
+        bond_solver(amount: 125);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "heartbeat",
+            arguments: {
+                service: solver(),
+                slot: 0,
+                health_bps: 8000,
+            },
+            expected: OperatorError::InvalidHeartbeatSlot,
+        );
+        test::assert_eq(
+            actual: OperatorHealthBps.get(key: solver()).unwrap_or(default: 0),
+            expected: 10_000,
+        );
+        test::assert_eq(
+            actual: OperatorLastHeartbeatSlot.get(key: solver()).unwrap_or(default: -1),
+            expected: 0,
+        );
+    }
+
+    #[test(fixture = "registry_actors")]
+    fn fractional_unbond_cannot_spoil_an_existing_whole_unit_withdrawal() {
+        register_solver();
+        bond_solver(amount: 150);
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 50,
+            },
+        );
+        test::set_block_height(height: 11);
+        test::expect_reject_as(
+            actor: "operator",
+            kotoage: "request_unbond",
+            arguments: {
+                service: solver(),
+                amount: 0.5,
+            },
+            expected: OperatorError::InvalidAssetPrecision,
+        );
+        test::assert(bonded() == 100 && pending() == 50);
+        test::assert(OperatorJailed.get(key: solver()).unwrap_or(default: 1) == 0);
+        test::set_block_height(height: 10 + DEFAULT_UNBOND_DELAY_SLOTS);
+        let quantity paid = test::invoke_kotoage_as(
+            actor: "operator",
+            kotoage: "withdraw_bond",
+            arguments: { service: solver() },
+        );
+        test::assert(paid == 50 && pending() == 0);
+        test::assert(held(account: test::actor_account("vault")) == 100);
     }
 
     // Audit finding 16: a bond could never leave the registry.

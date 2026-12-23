@@ -19,6 +19,7 @@ seiyaku RwaMarket {
         RedemptionBelowMinimumUnit = 14,
         SettlementDeadlinePassed = 15,
         InvalidSettlementWindow = 16,
+        PayoutBelowMinimum = 17,
     }
 
     // Slots a controller has to settle a redemption while its market sets none.
@@ -30,6 +31,7 @@ seiyaku RwaMarket {
     state StateMap<Name, AssetDefinitionId> MarketNavAsset;
     state StateMap<Name, decimal> MarketNavPerShare;
     state StateMap<Name, quantity> MarketTotalShares;
+    state StateMap<Name, quantity> MarketReservedShares;
     state StateMap<Name, int> MarketStatus;
     state StateMap<Name, int> MarketSettlementWindowSlots;
     state StateMap<Name, AccountId> RedemptionOwner;
@@ -72,6 +74,12 @@ seiyaku RwaMarket {
             .unwrap_or(default: DEFAULT_SETTLEMENT_WINDOW_SLOTS);
     }
 
+    // Open requests are still outstanding until settlement. Their shares
+    // remain in custody until the controller settles or the holder cancels.
+    fn reserved_shares(Name market_id) -> quantity {
+        return MarketReservedShares.get(key: market_id).expect(RwaError::IncompleteMarketConfiguration);
+    }
+
     view fn main() authorize(anyone) -> int {
         return 1;
     }
@@ -96,6 +104,7 @@ seiyaku RwaMarket {
         MarketNavAsset[market_id] = nav_asset;
         MarketNavPerShare[market_id] = initial_nav_per_share;
         MarketTotalShares[market_id] = total_shares;
+        MarketReservedShares[market_id] = 0;
         MarketStatus[market_id] = 1;
     }
 
@@ -108,6 +117,7 @@ seiyaku RwaMarket {
         assert_controller(market_id: market_id);
         require(nav_per_share > 0, RwaError::InvalidNav);
         require(status >= 1 && status <= 3, RwaError::InvalidMarketStatus);
+        require(total_shares >= reserved_shares(market_id: market_id), RwaError::InsufficientOutstandingShares);
         MarketNavPerShare[market_id] = nav_per_share;
         MarketTotalShares[market_id] = total_shares;
         MarketStatus[market_id] = status;
@@ -127,7 +137,31 @@ seiyaku RwaMarket {
         Name market_id,
         Name redemption_id,
         quantity shares,
-    ) authorize(AssetOps) {
+        quantity min_payout,
+    ) authorize(AssetOps)
+        ensures(RedemptionPayout.get(key: redemption_id).unwrap_or(default: 0) >= min_payout)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0) == 1)
+        ensures(match RedemptionOwner.get(key: redemption_id) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(RedemptionShares.get(key: redemption_id).unwrap_or(default: 0) == shares)
+        ensures(
+            MarketReservedShares.get(key: market_id).unwrap_or(default: 0) ==
+                old(MarketReservedShares.get(key: market_id).unwrap_or(default: 0)) + shares
+        )
+        ensures(
+            match old(MarketShareAsset.get(key: market_id)) {
+                Option::some(share_asset) => forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::authority() && coin == share_asset ? shares : 0)
+                        + (who == context::seiyaku_subject() && coin == share_asset ? shares : 0)),
+                Option::none => false,
+            }
+        )
+    {
         assert_market_exists(market_id: market_id);
         require(
             MarketStatus.get(key: market_id).unwrap_or(default: 0) == 1,
@@ -135,8 +169,10 @@ seiyaku RwaMarket {
         );
         require(!RedemptionOwner.contains(key: redemption_id), RwaError::RedemptionAlreadyExists);
         require(shares > 0, RwaError::InvalidShares);
+        let reserved = reserved_shares(market_id: market_id);
+        let outstanding = MarketTotalShares.get(key: market_id).unwrap_or(default: 0);
         require(
-            shares <= MarketTotalShares.get(key: market_id).unwrap_or(default: 0),
+            reserved <= outstanding && shares <= outstanding - reserved,
             RwaError::InsufficientOutstandingShares,
         );
         let share_asset = MarketShareAsset
@@ -159,6 +195,9 @@ seiyaku RwaMarket {
             mode: Rounding::floor,
         );
         require(payout > 0, RwaError::RedemptionBelowMinimumUnit);
+        // The controller sets the NAV, and its report can be ordered before this
+        // request, so the holder states the least payout they accept.
+        require(payout >= min_payout, RwaError::PayoutBelowMinimum);
         // The shares wait in the contract's own account, out of the controller's reach.
         ledger::asset::transfer(
             source: context::authority(),
@@ -166,6 +205,15 @@ seiyaku RwaMarket {
             asset_definition: share_asset,
             amount: shares,
         );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: share_asset)) - (context::authority() != context::seiyaku_subject() ? shares : 0)
+        );
+        prove(
+            ledger::asset::balance(account: context::seiyaku_subject(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::seiyaku_subject(), asset_definition: share_asset)) + (context::authority() != context::seiyaku_subject() ? shares : 0)
+        );
+        MarketReservedShares[market_id] = reserved + shares;
         RedemptionOwner[redemption_id] = context::authority();
         RedemptionMarket[redemption_id] = market_id;
         RedemptionShareAsset[redemption_id] = share_asset;
@@ -177,7 +225,44 @@ seiyaku RwaMarket {
         RedemptionStatus[redemption_id] = 1;
     }
 
-    kotoage fn settle_redemption(Name redemption_id) authorize(AssetOps) -> quantity {
+    kotoage fn settle_redemption(Name redemption_id) authorize(AssetOps) -> quantity
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0) == 2)
+        ensures(context::block_height() <= old(RedemptionDeadlineSlot.get(key: redemption_id).unwrap_or(default: 0)))
+        ensures(match old(RedemptionMarket.get(key: redemption_id)) { Option::some(market_id) =>
+            match old(MarketController.get(key: market_id)) { Option::some(controller) => controller == context::authority(), Option::none => false, },
+            Option::none => false, })
+        ensures(old(RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0)) == 1)
+        ensures(
+            result == old(RedemptionPayout.get(key: redemption_id).unwrap_or(default: 0))
+        )
+        ensures(
+            match old(RedemptionMarket.get(key: redemption_id)) {
+                Option::some(market_id) => match old(RedemptionOwner.get(key: redemption_id)) {
+                    Option::some(owner) => match old(MarketNavAsset.get(key: market_id)) {
+                        Option::some(nav_asset) => match old(RedemptionShareAsset.get(key: redemption_id)) {
+                            Option::some(share_asset) => forall(AccountId who, AssetDefinitionId coin:
+                                ledger::asset::balance(account: who, asset_definition: coin) ==
+                                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                                    - (who == context::authority() && coin == nav_asset ? result : 0)
+                                    + (who == owner && coin == nav_asset ? result : 0)
+                                    - (who == context::seiyaku_subject() && coin == share_asset ?
+                                        old(RedemptionShares.get(key: redemption_id).unwrap_or(default: 0)) : 0)
+                                    + (who == context::authority() && coin == share_asset ?
+                                        old(RedemptionShares.get(key: redemption_id).unwrap_or(default: 0)) : 0)),
+                            Option::none => false,
+                        },
+                        Option::none => false,
+                    },
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+    {
         let market_id = redemption_market(redemption_id: redemption_id);
         assert_controller(market_id: market_id);
         require(
@@ -191,7 +276,8 @@ seiyaku RwaMarket {
         );
         let shares = RedemptionShares.get(key: redemption_id).unwrap_or(default: 0);
         let outstanding = MarketTotalShares.get(key: market_id).unwrap_or(default: 0);
-        require(outstanding >= shares, RwaError::InsufficientOutstandingShares);
+        let reserved = reserved_shares(market_id: market_id);
+        require(outstanding >= reserved && reserved >= shares, RwaError::InsufficientOutstandingShares);
         let owner = RedemptionOwner
             .get(key: redemption_id)
             .expect(RwaError::IncompleteMarketConfiguration);
@@ -210,19 +296,57 @@ seiyaku RwaMarket {
             asset_definition: nav_asset,
             amount: payout,
         );
+        prove(
+            ledger::asset::balance(account: context::authority(), asset_definition: nav_asset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: nav_asset)) - (context::authority() != owner ? payout : 0)
+        );
+        prove(
+            ledger::asset::balance(account: owner, asset_definition: nav_asset) ==
+                old(ledger::asset::balance(account: owner, asset_definition: nav_asset)) + (context::authority() != owner ? payout : 0)
+        );
         ledger::asset::transfer(
             source: context::seiyaku_subject(),
             destination: context::authority(),
             asset_definition: share_asset,
             amount: shares,
         );
+        prove(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                old(ledger::asset::balance(account: who, asset_definition: coin))
+                - (who == context::authority() && coin == nav_asset ? payout : 0)
+                + (who == owner && coin == nav_asset ? payout : 0)
+                - (who == context::seiyaku_subject() && coin == share_asset ? shares : 0)
+                + (who == context::authority() && coin == share_asset ? shares : 0))
+        );
         MarketTotalShares[market_id] = outstanding - shares;
+        MarketReservedShares[market_id] = reserved - shares;
         RedemptionStatus[redemption_id] = 2;
         return payout;
     }
 
-    kotoage fn cancel_redemption(Name redemption_id) authorize(AssetOps) {
-        assert_redemption_exists(redemption_id: redemption_id);
+    kotoage fn cancel_redemption(Name redemption_id) authorize(AssetOps)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0) == 3)
+        ensures(match old(RedemptionOwner.get(key: redemption_id)) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(old(RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0)) == 1)
+        ensures(
+            match old(RedemptionShareAsset.get(key: redemption_id)) {
+                Option::some(share_asset) => forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::seiyaku_subject() && coin == share_asset ?
+                            old(RedemptionShares.get(key: redemption_id).unwrap_or(default: 0)) : 0)
+                        + (who == context::authority() && coin == share_asset ?
+                            old(RedemptionShares.get(key: redemption_id).unwrap_or(default: 0)) : 0)),
+                Option::none => false,
+            }
+        )
+    {
+        let market_id = redemption_market(redemption_id: redemption_id);
         require(
             RedemptionStatus.get(key: redemption_id).unwrap_or(default: 0) == 1,
             RwaError::RedemptionNotOpen,
@@ -234,12 +358,24 @@ seiyaku RwaMarket {
         let share_asset = RedemptionShareAsset
             .get(key: redemption_id)
             .expect(RwaError::IncompleteMarketConfiguration);
+        let shares = RedemptionShares.get(key: redemption_id).expect(RwaError::IncompleteMarketConfiguration);
+        let reserved = reserved_shares(market_id: market_id);
+        require(reserved >= shares, RwaError::InsufficientOutstandingShares);
         ledger::asset::transfer(
             source: context::seiyaku_subject(),
             destination: owner,
             asset_definition: share_asset,
-            amount: RedemptionShares.get(key: redemption_id).unwrap_or(default: 0),
+            amount: shares,
         );
+        prove(
+            ledger::asset::balance(account: context::seiyaku_subject(), asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: context::seiyaku_subject(), asset_definition: share_asset)) - (context::seiyaku_subject() != owner ? shares : 0)
+        );
+        prove(
+            ledger::asset::balance(account: owner, asset_definition: share_asset) ==
+                old(ledger::asset::balance(account: owner, asset_definition: share_asset)) + (context::seiyaku_subject() != owner ? shares : 0)
+        );
+        MarketReservedShares[market_id] = reserved - shares;
         RedemptionStatus[redemption_id] = 3;
     }
 

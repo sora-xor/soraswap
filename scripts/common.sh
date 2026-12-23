@@ -55,7 +55,7 @@ SORASWAP_KUSD_ASSET_DEFINITION_ID="${SORASWAP_KUSD_ASSET_DEFINITION_ID:-6Fjwa298
 SORASWAP_N3X_ASSET_DEFINITION_ID="${SORASWAP_N3X_ASSET_DEFINITION_ID:-5N3DQmQr8sx9bKRU87WVkqQR6D2j}"
 # Share token of the launch vault: the vault mints only this asset, never n3x.
 SORASWAP_VN3X_ASSET_DEFINITION_ID="${SORASWAP_VN3X_ASSET_DEFINITION_ID:-6HgSXPEdtzcYGgJz3ej3o4W5Cqc8}"
-SORASWAP_TREASURY_ACCOUNT_DEFAULT="${SORASWAP_TREASURY_ACCOUNT_DEFAULT:-6cmzPVPX94geMqaWMCxbiapYWDHgqvTDmrJvsMZab7asaSfntxyMza6}"
+SORASWAP_TREASURY_PUBLIC_KEY_DEFAULT="ed0120CEF83A365F125EF1CB8F040290A4C5D23561A24CC4C6782AC07506C77003AF00"
 DEFAULT_LOCALNET_DIR="${SORASWAP_LOCALNET_DIR:-$SORASWAP_ROOT/tmp/iroha-localnet}"
 DEFAULT_LOCAL_CLIENT="$DEFAULT_LOCALNET_DIR/client.toml"
 DEFAULT_TESTNET_CLIENT="$SORASWAP_ROOT/config/testnet/taira.client.toml"
@@ -406,6 +406,20 @@ soraswap_secure_unlink_owned_file() {
   soraswap_secure_client_config_tool "$SORASWAP_ROOT" unlink-owned --path "$owned_path"
 }
 
+# Retry here, including in command substitutions whose locals the EXIT trap
+# cannot see. Reopen and validate the original owned path on every attempt.
+# A retry can reclaim the file but cannot turn a failed operation into success.
+soraswap_cleanup_owned_file() {
+  local owned_file="$1"
+  if soraswap_secure_unlink_owned_file "$owned_file"; then
+    return 0
+  fi
+  if ! soraswap_secure_unlink_owned_file "$owned_file"; then
+    echo "could not confirm private file cleanup" >&2
+  fi
+  return 1
+}
+
 soraswap_secure_unlink_owned_files() {
   local owned_path
   local cleanup_status=0
@@ -468,6 +482,18 @@ soraswap_assert_client_output_clean() {
       --config "$config" \
       "${production_args[@]}" \
       "${secret_args[@]}"
+}
+
+soraswap_release_curl_output() {
+  local config="$1" public_env
+  shift
+  local -a production_args
+  public_env="$(public_env_for_config "$config" 2>/dev/null || true)"
+  production_args=()
+  [[ "$public_env" != "production" ]] || production_args=(--production)
+  SORASWAP_PUBLIC_ENV="$public_env" \
+    soraswap_secure_client_config_tool "$SORASWAP_ROOT" release-curl-output \
+      --config "$config" "${production_args[@]}" "$@"
 }
 
 soraswap_url_origin() {
@@ -573,69 +599,29 @@ soraswap_invoke_accepted_submission_callback() {
 }
 
 soraswap_require_complete_torii_fanout_headers() {
-  local header_file="$1"
-
-  python3 - "$header_file" <<'PY'
-import re
+  python3 - "${SORASWAP_SECURE_CLIENT_CONFIG_TOOL:h}" "$1" <<'FANOUT'
 import sys
 from pathlib import Path
 
-failure_headers = {
-    "x-iroha-fanout-routes-failed",
-    "x-iroha-fanout-routes-denied",
-    "x-iroha-fanout-routes-unavailable",
-    "x-iroha-fanout-routes-not-found",
-}
+sys.path.insert(0, sys.argv[1])
+from secure_client_config import complete_fanout
 
-blocks: list[tuple[int, dict[str, list[str]]]] = []
-status: int | None = None
-headers: dict[str, list[str]] = {}
-
-for raw_line in Path(sys.argv[1]).read_text(encoding="iso-8859-1").splitlines():
-    if raw_line.startswith("HTTP/"):
-        if status is not None:
-            blocks.append((status, headers))
-        parts = raw_line.split()
-        status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
-        headers = {}
-        continue
-    if status is None or ":" not in raw_line:
-        continue
-    name, value = raw_line.split(":", 1)
-    headers.setdefault(name.strip().lower(), []).append(value.strip())
-
-if status is not None:
-    blocks.append((status, headers))
-
-incomplete: list[str] = []
-for response_status, response_headers in blocks:
-    if not 200 <= response_status < 300:
-        continue
-    for name in sorted(failure_headers):
-        for value in response_headers.get(name, []):
-            if re.fullmatch(r"0|[1-9][0-9]*", value) is None:
-                incomplete.append(f"{name}=invalid")
-            elif int(value) != 0:
-                incomplete.append(f"{name}={value}")
-
-if incomplete:
-    print(
-        "incomplete Torii routed response: " + ", ".join(incomplete),
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-PY
+if not complete_fanout(Path(sys.argv[2]).read_bytes()):
+    raise SystemExit("incomplete Torii routed response")
+FANOUT
 }
 
 soraswap_curl_for_config() {
+  # Keep inspection and the saved Basic line private even under zsh -ax.
+  setopt localoptions noxtrace noallexport
+  local +x inspected auth_line
   local config="$1"
   shift
   local curl_bin="${SORASWAP_CURL_BIN:-curl}"
-  local inspected configured_origin auth_line request_url request_origin arg header header_name public_env output_target
-  local stdout_file="" stderr_file="" header_file="" curl_status=1 copy_status=0 cleanup_status=0 gate_status=0
-  local -a curl_args output_arg_indices output_arg_styles output_targets output_temp_files
+  local configured_origin request_url="" request_origin arg value public_env
+  local stdout_file="" stderr_file="" header_file="" curl_status=1 release_status=0 cleanup_status=0 gate_status=0
+  local -a curl_args output_arg_indices output_targets output_temp_files
   local idx output_index
-  local authenticated_url_seen=0
   local protected_request=0
 
   curl_args=("$@")
@@ -652,271 +638,152 @@ soraswap_curl_for_config() {
   configured_origin="${inspected%%$'\n'*}"
   auth_line="${inspected#*$'\n'}"
   [[ "$auth_line" != "-" ]] || auth_line=""
+  readonly auth_line
+  unset inspected
   public_env="$(public_env_for_config "$config" 2>/dev/null || true)"
   if [[ -n "$auth_line" || "$public_env" == "testnet" || "$public_env" == "production" ]]; then
     protected_request=1
   fi
 
   if (( protected_request == 1 )); then
+    # Consume each option with its value before admitting a single URL.
+    curl_args=()
     output_arg_indices=()
-    output_arg_styles=()
     output_targets=()
     output_temp_files=()
-    idx=1
-    while (( idx <= ${#curl_args[@]} )); do
-      arg="${curl_args[$idx]}"
+    while (( $# )); do
+      arg="$1"
+      shift
       case "$arg" in
-        -[sSfFgGiINORvq]*L*|-[sSfFgGiINORvq]*k*)
-          echo "authenticated Torii requests must not use combined redirect or insecure curl flags" >&2
-          return 1
-          ;;
-        -[sSfFgGiINORvq]*H*|-[sSfFgGiINORvq]*u*|-[sSfFgGiINORvq]*K*)
-          echo "authenticated Torii requests must not hide header, authentication, or config options in combined curl flags" >&2
-          return 1
-          ;;
-        -L|--location|--location-trusted|--location-trusted=*)
-          echo "authenticated Torii requests must not follow redirects" >&2
-          return 1
-          ;;
-        -u|-u*|--user|--user=*|--oauth2-bearer|--oauth2-bearer=*|--netrc|--netrc-optional|--netrc-file|--netrc-file=*|--anyauth|--basic|--digest|--negotiate|--ntlm|--ntlm-wb|--aws-sigv4|--aws-sigv4=*)
-          echo "caller-supplied curl authentication is not permitted for authenticated Torii requests" >&2
-          return 1
-          ;;
-        --connect-to|--connect-to=*|--resolve|--resolve=*|--unix-socket|--unix-socket=*|--abstract-unix-socket|--abstract-unix-socket=*|--request-target|--request-target=*)
-          echo "authenticated Torii requests must not remap the configured origin" >&2
-          return 1
-          ;;
-        -k|--insecure)
-          echo "authenticated Torii requests must verify TLS certificates" >&2
-          return 1
-          ;;
-        -K|-K*|--config|--config=*|--variable|--variable=*|--expand-*)
-          echo "caller-supplied curl config is not permitted for authenticated Torii requests" >&2
-          return 1
-          ;;
-        -o|--output)
-          (( idx < ${#curl_args[@]} )) || {
-            echo "curl output option is missing its value" >&2
-            return 1
-          }
-          idx=$(( idx + 1 ))
-          output_target="${curl_args[$idx]}"
-          if [[ "$output_target" != "/dev/null" && "$output_target" != "-" ]]; then
-            [[ "$output_target" != *'#'* ]] || {
-              echo "authenticated Torii requests do not permit dynamic curl output paths" >&2
-              return 1
-            }
-            output_arg_indices+=("$idx")
-            output_arg_styles+=(value)
-            output_targets+=("$output_target")
-          fi
-          ;;
-        --output=*)
-          output_target="${arg#*=}"
-          [[ -n "$output_target" ]] || {
-            echo "curl output option is missing its value" >&2
-            return 1
-          }
-          if [[ "$output_target" != "/dev/null" && "$output_target" != "-" ]]; then
-            [[ "$output_target" != *'#'* ]] || {
-              echo "authenticated Torii requests do not permit dynamic curl output paths" >&2
-              return 1
-            }
-            output_arg_indices+=("$idx")
-            output_arg_styles+=(equals)
-            output_targets+=("$output_target")
-          fi
-          ;;
-        -o?*|-[sSfFgGiINORvq]*o*)
-          echo "authenticated Torii requests require a separate -o/--output path argument" >&2
-          return 1
-          ;;
-        -O|--remote-name|--remote-name-all|--remote-header-name|--output-dir|--output-dir=*)
-          echo "authenticated Torii requests must use an explicit local output path" >&2
-          return 1
-          ;;
-        -D|--dump-header|--dump-header=*|--stderr|--stderr=*|--trace|--trace=*|--trace-ascii|--trace-ascii=*|--trace-config|--trace-config=*|--trace-time)
-          echo "authenticated Torii requests must not write credential-bearing diagnostics outside the protected response channel" >&2
-          return 1
-          ;;
-        -H|--header|--proxy-header)
-          (( idx < ${#curl_args[@]} )) || {
-            echo "curl header option is missing its value" >&2
-            return 1
-          }
-          idx=$(( idx + 1 ))
-          header="${curl_args[$idx]}"
-          if [[ "$header" == @* ]]; then
-            echo "file-backed caller headers are not permitted for authenticated Torii requests" >&2
-            return 1
-          fi
-          header_name="${${header%%:*}:l}"
-          header_name="${header_name//[[:space:]]/}"
-          if [[ "$header_name" == "authorization" || "$header_name" == "proxy-authorization" ]]; then
-            echo "caller-supplied authorization headers are not permitted" >&2
-            return 1
-          fi
-          ;;
-        --header=*|--proxy-header=*)
-          header="${arg#*=}"
-          if [[ "$header" == @* ]]; then
-            echo "file-backed caller headers are not permitted for authenticated Torii requests" >&2
-            return 1
-          fi
-          header_name="${${header%%:*}:l}"
-          header_name="${header_name//[[:space:]]/}"
-          if [[ "$header_name" == "authorization" || "$header_name" == "proxy-authorization" ]]; then
-            echo "caller-supplied authorization headers are not permitted" >&2
-            return 1
-          fi
-          ;;
-        --url)
-          (( idx < ${#curl_args[@]} )) || {
-            echo "request option --url is missing its value" >&2
-            return 1
-          }
-          idx=$(( idx + 1 ))
-          request_url="${curl_args[$idx]}"
-          authenticated_url_seen=1
-          request_origin="$(soraswap_url_origin "$request_url")" || {
-            echo "authenticated request URL is invalid" >&2
-            return 1
-          }
-          [[ "$request_origin" == "$configured_origin" ]] || {
-            echo "refusing to send client authentication to a different Torii origin" >&2
-            return 1
-          }
-          ;;
-        --url=*)
-          request_url="${arg#*=}"
-          authenticated_url_seen=1
-          request_origin="$(soraswap_url_origin "$request_url")" || {
-            echo "authenticated request URL is invalid" >&2
-            return 1
-          }
-          [[ "$request_origin" == "$configured_origin" ]] || {
-            echo "refusing to send client authentication to a different Torii origin" >&2
-            return 1
-          }
+        -s|-S|-f|-sS|-fsS|--silent|--show-error|--fail|--fail-with-body)
+          curl_args+=("$arg")
+          continue
           ;;
         http://*|https://*)
-          request_url="$arg"
-          authenticated_url_seen=1
-          request_origin="$(soraswap_url_origin "$request_url")" || {
-            echo "authenticated request URL is invalid" >&2
-            return 1
-          }
-          if [[ "$request_origin" != "$configured_origin" ]]; then
-            echo "refusing to send client authentication to a different Torii origin" >&2
-            return 1
-          fi
+          value="$arg"
+          arg=--url
+          ;;
+        --output=*|--url=*|--header=*)
+          value="${arg#*=}"
+          arg="${arg%%=*}"
+          ;;
+        -o|--output|-H|--header|-X|--request|-w|--write-out|--url|--max-time|--data-binary)
+          (( $# )) || return 1
+          value="$1"
+          shift
+          ;;
+        *)
+          echo "unsupported argument for a protected Torii request" >&2
+          return 1
           ;;
       esac
-      idx=$(( idx + 1 ))
+
+      case "$arg" in
+        --url)
+          [[ -z "$request_url" && ( "$value" == http://* || "$value" == https://* ) ]] || return 1
+          request_url="$value"
+          continue
+          ;;
+        -o|--output)
+          [[ -n "$value" && "$value" != *'#'* ]] || return 1
+          if [[ "$value" != /dev/null && "$value" != - ]]; then
+            arg=-o
+            output_arg_indices+=("$(( ${#curl_args[@]} + 2 ))")
+            output_targets+=("$value")
+          fi
+          ;;
+        -H|--header)
+          case "$value" in
+            'Accept: application/json'|'Content-Type: application/json'|'MCP-Protocol-Version: 2026-07-28'|'Mcp-Method: tools/list') ;;
+            *) return 1 ;;
+          esac
+          ;;
+        -X|--request)
+          [[ "$value" == GET || "$value" == POST ]] || return 1
+          ;;
+        -w|--write-out)
+          case "$value" in
+            '%{http_code}'|'\n%{http_code}'|$'\n%{http_code}') ;;
+            *) return 1 ;;
+          esac
+          ;;
+        --max-time)
+          [[ "$value" =~ '^[0-9]+([.][0-9]+)?$' ]] || return 1
+          ;;
+        --data-binary)
+          [[ "$value" != @* || "$value" == @- ]] || return 1
+          ;;
+        *) return 1 ;;
+      esac
+      curl_args+=("$arg" "$value")
     done
-    if (( authenticated_url_seen == 0 )); then
-      echo "authenticated curl invocation must include an explicit request URL" >&2
+    [[ -n "$request_url" ]] || return 1
+    request_origin="$(soraswap_url_origin "$request_url")" || return 1
+    if [[ "$request_origin" != "$configured_origin" ]]; then
+      echo "refusing to send client authentication to a different Torii origin" >&2
       return 1
     fi
-    if [[ -n "$auth_line" || -n "$public_env" ]]; then
-      for (( output_index = 1; output_index <= ${#output_targets[@]}; output_index++ )); do
-        output_temp_files+=("$(soraswap_secure_temp_file curl-response)") || {
-          soraswap_secure_unlink_owned_files "${output_temp_files[@]}" || true
-          return 1
-        }
-        idx="${output_arg_indices[$output_index]}"
-        if [[ "${output_arg_styles[$output_index]}" == "equals" ]]; then
-          curl_args[$idx]="--output=${output_temp_files[$output_index]}"
-        else
-          curl_args[$idx]="${output_temp_files[$output_index]}"
-        fi
-      done
-      stdout_file="$(soraswap_secure_temp_file curl-stdout)" || {
+    curl_args+=(-- "$request_url")
+    for (( output_index = 1; output_index <= ${#output_targets[@]}; output_index++ )); do
+      output_temp_files+=("$(soraswap_secure_temp_file curl-response)") || {
         soraswap_secure_unlink_owned_files "${output_temp_files[@]}" || true
         return 1
       }
-      stderr_file="$(soraswap_secure_temp_file curl-stderr)" || {
-        soraswap_secure_unlink_owned_files "$stdout_file" "${output_temp_files[@]}" || true
-        return 1
-      }
-      header_file="$(soraswap_secure_temp_file curl-headers)" || {
-        soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "${output_temp_files[@]}" || true
-        return 1
-      }
-      if [[ -n "$auth_line" ]]; then
-        soraswap_invoke_immediate_submit_gate \
-          "${SORASWAP_IMMEDIATE_CURL_GATE_FUNCTION:-}" \
-          "$config" \
-          "${SORASWAP_IMMEDIATE_CURL_GATE_LABEL:-curl submission}" || {
-          gate_status=$?
-          soraswap_secure_unlink_owned_files \
-            "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" || true
-          return "$gate_status"
-        }
-        if "$curl_bin" -q --compressed --dump-header "$header_file" --config <(printf '%s\n' "$auth_line") "${curl_args[@]}" \
-          >"$stdout_file" 2>"$stderr_file"; then
-          curl_status=0
-        else
-          curl_status=$?
-        fi
-      else
-        soraswap_invoke_immediate_submit_gate \
-          "${SORASWAP_IMMEDIATE_CURL_GATE_FUNCTION:-}" \
-          "$config" \
-          "${SORASWAP_IMMEDIATE_CURL_GATE_LABEL:-curl submission}" || {
-          gate_status=$?
-          soraswap_secure_unlink_owned_files \
-            "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" || true
-          return "$gate_status"
-        }
-        if "$curl_bin" -q --compressed --dump-header "$header_file" "${curl_args[@]}" >"$stdout_file" 2>"$stderr_file"; then
-          curl_status=0
-        else
-          curl_status=$?
-        fi
-      fi
-      if ! {
-        command cat "$stdout_file"
-        command cat "$stderr_file"
-        command cat "$header_file"
-        for output_target in "${output_temp_files[@]}"; do
-          command cat "$output_target"
-        done
-      } | soraswap_assert_client_output_clean "$config"; then
-        soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" || true
-        echo "authenticated Torii response credential echo was suppressed" >&2
-        return 1
-      fi
-      if (( curl_status == 0 )) \
-        && ! soraswap_require_complete_torii_fanout_headers "$header_file"; then
-        soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" || true
-        return 1
-      fi
-      for (( output_index = 1; output_index <= ${#output_targets[@]}; output_index++ )); do
-        if ! command cp "${output_temp_files[$output_index]}" "${output_targets[$output_index]}"; then
-          copy_status=1
-        fi
-      done
-      if ! command cat "$stdout_file"; then
-        copy_status=1
-      fi
-      if ! command cat "$stderr_file" >&2; then
-        copy_status=1
-      fi
-      if ! soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}"; then
-        cleanup_status=1
-      fi
-      if (( copy_status != 0 || cleanup_status != 0 )); then
-        return 1
-      fi
-      return "$curl_status"
-    fi
+      idx="${output_arg_indices[$output_index]}"
+      curl_args[$idx]="${output_temp_files[$output_index]}"
+    done
+    stdout_file="$(soraswap_secure_temp_file curl-stdout)" || {
+      soraswap_secure_unlink_owned_files "${output_temp_files[@]}" || true
+      return 1
+    }
+    stderr_file="$(soraswap_secure_temp_file curl-stderr)" || {
+      soraswap_secure_unlink_owned_files "$stdout_file" "${output_temp_files[@]}" || true
+      return 1
+    }
+    header_file="$(soraswap_secure_temp_file curl-headers)" || {
+      soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "${output_temp_files[@]}" || true
+      return 1
+    }
     soraswap_invoke_immediate_submit_gate \
       "${SORASWAP_IMMEDIATE_CURL_GATE_FUNCTION:-}" \
       "$config" \
-      "${SORASWAP_IMMEDIATE_CURL_GATE_LABEL:-curl submission}" || return $?
-    "$curl_bin" -q "${curl_args[@]}"
-    return $?
+      "${SORASWAP_IMMEDIATE_CURL_GATE_LABEL:-curl submission}" || {
+      gate_status=$?
+      soraswap_secure_unlink_owned_files \
+        "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" || true
+      return "$gate_status"
+    }
+    if [[ -n "$auth_line" ]]; then
+      if "$curl_bin" -q --globoff --compressed --dump-header "$header_file" --config <(builtin printf '%s\n' "$auth_line") "${curl_args[@]}" \
+        >"$stdout_file" 2>"$stderr_file"; then
+        curl_status=0
+      else
+        curl_status=$?
+      fi
+    else
+      if "$curl_bin" -q --globoff --compressed --dump-header "$header_file" "${curl_args[@]}" >"$stdout_file" 2>"$stderr_file"; then
+        curl_status=0
+      else
+        curl_status=$?
+      fi
+    fi
+    # Validation and delivery share a single capture, even on a failed request.
+    soraswap_release_curl_output "$config" --status "$curl_status" \
+      --staged "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}" \
+      -- "${output_targets[@]}" 3< <(builtin printf '%s\n' "$auth_line") || release_status=$?
+    case "$release_status" in
+      0) ;;
+      3) echo "incomplete Torii routed response" >&2 ;;
+      4) echo "could not write protected curl output" >&2 ;;
+      *) echo "authenticated Torii response credential echo was suppressed" >&2 ;;
+    esac
+    if ! soraswap_secure_unlink_owned_files "$stdout_file" "$stderr_file" "$header_file" "${output_temp_files[@]}"; then
+      cleanup_status=1
+    fi
+    if (( release_status != 0 || cleanup_status != 0 )); then
+      return 1
+    fi
+    return "$curl_status"
   fi
   soraswap_invoke_immediate_submit_gate \
     "${SORASWAP_IMMEDIATE_CURL_GATE_FUNCTION:-}" \
@@ -1515,7 +1382,7 @@ soraswap_require_json_number_setting() {
 
 soraswap_local_oracle_keypair_json_for_config() {
   local config="$1"
-  local chain torii_base seed_material seed_hex cache_key keypair_json kagami_bin
+  local chain torii_base seed_material seed_hex cache_key keypair_json
 
   if public_env_for_config "$config" >/dev/null 2>&1; then
     return 1
@@ -1536,11 +1403,20 @@ soraswap_local_oracle_keypair_json_for_config() {
     return 1
   fi
 
+  keypair_json="$(soraswap_local_keypair_json "$seed_hex")" || return 1
+  SORASWAP_LOCAL_ORACLE_KEYPAIR_CACHE[$cache_key]="$keypair_json"
+  printf '%s\n' "${SORASWAP_LOCAL_ORACLE_KEYPAIR_CACHE[$cache_key]}"
+}
+
+# Only the local oracle uses a deterministic seed. The treasury gets a fresh
+# key for each generated network and retains only its completed client config.
+soraswap_local_keypair_json() {
+  local seed_hex="${1:-}" kagami_bin
   ensure_kagami_bin >/dev/null || return 1
   kagami_bin="${KAGAMI_BIN:-$SORASWAP_IROHA_ROOT/target/debug/kagami}"
   # Kagami requires a fresh child directory and publishes both keys atomically.
   # Keep cleanup within the same process that owns the private custody files.
-  keypair_json="$(/usr/bin/python3 - "$kagami_bin" "$seed_hex" <<'PY'
+  /usr/bin/python3 - "$kagami_bin" "$seed_hex" <<'PY'
 import json
 import os
 import re
@@ -1549,11 +1425,15 @@ import subprocess
 import sys
 import tempfile
 
+seed = sys.argv[2]
+purpose = 'oracle' if seed else 'treasury'
 try:
-    with tempfile.TemporaryDirectory(prefix='soraswap-oracle.') as owned_root:
+    with tempfile.TemporaryDirectory(prefix=f'soraswap-{purpose}.') as owned_root:
         custody = os.path.join(owned_root, 'keypair')
-        subprocess.run([sys.argv[1], 'keys', '--algorithm', 'ed25519', '--seed-hex',
-                        sys.argv[2], '--out-dir', custody], check=True,
+        args = [sys.argv[1], 'keys', '--algorithm', 'ed25519']
+        if seed:
+            args.extend(['--seed-hex', seed])
+        subprocess.run([*args, '--out-dir', custody], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         directory = os.open(custody, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1581,13 +1461,9 @@ try:
             os.close(directory)
     print(json.dumps(pair, separators=(',', ':')))
 except (OSError, UnicodeError, ValueError, subprocess.CalledProcessError):
-    print('local oracle custody files are missing, unsafe, or invalid', file=sys.stderr)
+    print(f'local {purpose} custody files are missing, unsafe, or invalid', file=sys.stderr)
     sys.exit(1)
 PY
-  )" || return 1
-
-  SORASWAP_LOCAL_ORACLE_KEYPAIR_CACHE[$cache_key]="$keypair_json"
-  printf '%s\n' "${SORASWAP_LOCAL_ORACLE_KEYPAIR_CACHE[$cache_key]}"
 }
 
 soraswap_require_secure_oracle_client_config() {
@@ -1713,14 +1589,51 @@ soraswap_prepare_oracle_client_config() {
   typeset -g SORASWAP_ACTIVE_ORACLE_ACCOUNT="$oracle_account"
 }
 
+# Work in exact units of 10^-28. Shell arithmetic can truncate large quantities,
+# and the default Decimal precision can round a fractional shortfall up.
+soraswap_asset_shortfall() {
+  python3 - "$1" "$2" <<'PY'
+from decimal import Decimal, DecimalException, Inexact, localcontext
+import sys
+
+MAX_MANTISSA = 2**511 - 1
+
+def checked(q):
+    # Match Iroha.representable, including exact lower-scale encodings.
+    for places in range(29):
+        mantissa, remainder = divmod(q, 10**places)
+        if not remainder and mantissa <= MAX_MANTISSA:
+            return q
+    raise ValueError
+
+def units(text):
+    value = Decimal(text)
+    if not value.is_finite() or value < 0 or value > MAX_MANTISSA:
+        raise ValueError
+    return checked(int(value.scaleb(28).to_integral_exact())) if value else 0
+
+try:
+    with localcontext() as context:
+        context.prec = 400
+        context.traps[Inexact] = True
+        minimum, current = map(units, sys.argv[1:])
+        delta = checked(max(0, minimum - current))
+        whole, fraction = divmod(delta, 10**28)
+        print(f"{whole}.{fraction:028d}".rstrip("0").rstrip("."))
+except (DecimalException, ValueError, OverflowError):
+    raise SystemExit("asset amounts and their shortfall must be representable nonnegative quantities")
+PY
+}
+
 transfer_asset_balance_between_accounts() {
   local signer_config="$1"
   local source_account="$2"
   local destination_account="$3"
   local asset_id="$4"
-  local quantity="$5"
+  local quantity
+  quantity="$(soraswap_asset_shortfall "$5" 0)" || return 1
 
-  if (( quantity <= 0 )); then
+  if [[ "$quantity" == 0 ]]; then
     return 0
   fi
 
@@ -1746,43 +1659,198 @@ soraswap_ensure_oracle_account_ready() {
   else
     fee_asset="$(fee_asset_definition_id_for_config "$source_config")" || return 1
     balance="$(asset_value_for_account_id "$source_config" "$fee_asset" "$SORASWAP_ACTIVE_ORACLE_ACCOUNT")" || return 1
-    if ! numeric_gte "$balance" 1000; then
-      topup="$(python3 -c 'from decimal import Decimal; import sys; print(format(Decimal(1000) - Decimal(sys.argv[1]), "f"))' "$balance")" || return 1
+    topup="$(soraswap_asset_shortfall 1000 "$balance")" || return 1
+    if [[ "$topup" != 0 ]]; then
       source_account="$(authority_from_config "$source_config")" || return 1
       transfer_asset_balance_between_accounts "$source_config" "$source_account" \
         "$SORASWAP_ACTIVE_ORACLE_ACCOUNT" "$fee_asset" "$topup" || return 1
       balance="$(asset_value_for_account_id "$source_config" "$fee_asset" "$SORASWAP_ACTIVE_ORACLE_ACCOUNT")" || return 1
-      numeric_gte "$balance" 1000 || { echo "local oracle fee top-up did not reach its target" >&2; return 1; }
+      topup="$(soraswap_asset_shortfall 1000 "$balance")" || return 1
+      [[ "$topup" == 0 ]] || { echo "local oracle fee top-up did not reach its target" >&2; return 1; }
     fi
   fi
 }
 
-# Checks a cover policy against the manager's product_terms view
-# (configured, min premium rate bps, min term, max term, min breach duration,
-# min observations, min payout, min range width bps) before register_policy,
-# so a refused purchase fails here with the terms instead of an error code.
-soraswap_require_cover_policy_terms() {
-  local label="$1" terms_json="$2" lower="$3" upper="$4" payout="$5" premium="$6"
-  local term_slots="$7" breach_duration_slots="$8" required_observations="$9"
+# Use the current manager views both for the initial spending plan and again
+# just before registration. Other policies can change the free reserve.
+soraswap_cover_read() {
+  submit_contract_view "$config" "$cover_policy_manager_contract" "$1" "$SORASWAP_SMOKE_GAS_LIMIT" "${2:-null}" |
+    jq -ce 'select(.ok == true) | .result'
+}
 
-  if ! jq -e \
-    --argjson lower "$lower" \
-    --argjson upper "$upper" \
-    --argjson payout "$payout" \
-    --argjson premium "$premium" \
-    --argjson term "$term_slots" \
-    --argjson breach "$breach_duration_slots" \
-    --argjson observations "$required_observations" \
-    'length == 8 and (map(tonumber) as $t
-      | $t[0] == 1
-      and $premium * 10000 >= $payout * $t[1]
-      and $term >= $t[2] and $term <= $t[3]
-      and $breach >= $t[4] and $breach <= $term
-      and $observations >= $t[5] and $observations <= 64
-      and $payout >= $t[6]
-      and ($upper - $lower) * 10000 >= $upper * $t[7])' \
-    <<<"$terms_json" >/dev/null; then
-    echo "$label: cover policy [$lower,$upper] payout $payout premium $premium term $term_slots breach $breach_duration_slots observations $required_observations does not meet the manager's product terms $terms_json" >&2
+soraswap_prepare_cover_smoke() {
+  local manager automation live terms
+  if [[ "$SORASWAP_AUTHORITY" == "$cover_policy_manager_contract_subject" ]]; then
+    echo "cover requires a separate reserve account" >&2
+    return 1
+  fi
+  manager="$(soraswap_cover_read manager_config)" || return 1
+  automation="$(soraswap_cover_read automation_state)" || return 1
+  live="$(soraswap_cover_read live_policy_count)" || return 1
+  if ! jq -en --argjson manager "$manager" --argjson automation "$automation" --argjson live "$live" \
+    --arg asset "$usdt_id" --arg vault "$cover_policy_manager_contract_subject" --arg oracle "$SORASWAP_ACTIVE_ORACLE_ACCOUNT" \
+    --arg required "$cover_required_observations" --arg stale "$cover_oracle_stale_slots" '
+      $manager == [$asset,$vault,$oracle,"0",$required,"301","3","10",$stale]
+      and $automation == ["1","301","3","10","0","0","0"]
+      and ($live | tonumber | . >= 0 and . < 64)' >/dev/null; then
+    echo "cover smoke needs the configured manager, active automation and an available policy slot" >&2
+    return 1
+  fi
+  terms="$(soraswap_cover_read product_terms)" || return 1
+  cover_reserve_before_result="$(soraswap_cover_read reserve_state)" || return 1
+  cover_oracle_lag="$(soraswap_oracle_slot_lag_for_config "$config")" || return 1
+  cover_policy_payload="$(jq -cn \
+    --arg lower "$cover_lower_bound" --arg upper "$cover_upper_bound" --arg payout "$cover_payout_amount" \
+    --arg term "$cover_term_slots" --arg duration "$cover_breach_duration_slots" \
+    --arg required "$cover_policy_required_observations" --arg notional "$cover_notional" --arg premium "$cover_premium_paid" \
+    '{lower_bound:$lower,upper_bound:$upper,payout_amount:$payout,term_slots:$term,breach_duration_slots:$duration,
+      required_observations:$required,covered_notional:$notional,premium_paid:$premium}')" || return 1
+  cover_plan="$(python3 "$SORASWAP_ROOT/scripts/smoke_cover.py" plan --policy "$cover_policy_payload" \
+    --prices "$cover_arm_price" "$cover_trigger_price" --scale "$usdt_scale" --terms "$terms" \
+    --reserve "$cover_reserve_before_result" --window "$cover_oracle_stale_slots" "$cover_oracle_lag" \
+      "$cover_claimable_observation_max_attempts")" || return 1
+  cover_reserve_topup="$(jq -er '.topup' <<<"$cover_plan")" || return 1
+}
+
+soraswap_validate_automation_smoke() {
+  [[ "$smoke_scope" != "foundation" ]] || return 0
+  if [[ "$automation_executor" != "$SORASWAP_AUTHORITY" ]]; then
+    echo "SORASWAP_AUTOMATION_SMOKE_EXECUTOR must match the signer for dispatch and completion" >&2
+    return 1
+  fi
+  python3 "$SORASWAP_ROOT/scripts/smoke_automation.py" --settings \
+    "$automation_next_slot" "$automation_resume_slot" "$automation_retry_delay_slots" \
+    "$automation_max_retries" "$automation_cron_interval_slots" "$@"
+}
+
+soraswap_hook_amounts() {
+  python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" hook \
+    --amount "$dlmm_hook_amount_in" --minimum "$dlmm_hook_min_out" --output "$dlmm_hook_amount_out" \
+    --interval "$dlmm_hook_interval_slots" --scale "$reward_asset_scale" "$@"
+}
+
+soraswap_prepare_rwa_smoke() {
+  local share_scale plan
+  share_scale="$(soraswap_asset_scale_for_definition "$config" "$n3x_id")" || return 1
+  plan="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" rwa \
+    --initial-nav "$rwa_initial_nav_per_share" --initial-shares "$rwa_initial_total_shares" \
+    --nav "$rwa_report_nav_per_share" --shares "$rwa_report_total_shares" \
+    --redeemed "$rwa_redeem_shares" --scales "$share_scale" "$usdt_scale")" || return 1
+  read -r rwa_expected_payout rwa_expected_outstanding <<<"$plan"
+}
+
+# Equal deposits are inside the default target tolerance. A skewed basket
+# may also admit a deposit of only its underweight coins.
+soraswap_prepare_n3x_smoke() {
+  n3x_usdt_in="${SORASWAP_N3X_SMOKE_USDT_IN:-300}"
+  n3x_usdc_in="${SORASWAP_N3X_SMOKE_USDC_IN:-300}"
+  n3x_kusd_in="${SORASWAP_N3X_SMOKE_KUSD_IN:-300}"
+  n3x_target_usdt_bps="${SORASWAP_N3X_TARGET_USDT_BPS:-3334}"
+  n3x_target_usdc_bps="${SORASWAP_N3X_TARGET_USDC_BPS:-3333}"
+  n3x_target_kusd_bps="${SORASWAP_N3X_TARGET_KUSD_BPS:-3333}"
+  n3x_mint_fee_bps="${SORASWAP_N3X_MINT_FEE_BPS:-100}"
+  n3x_redeem_fee_bps="${SORASWAP_N3X_REDEEM_FEE_BPS:-100}"
+  python3 "$SORASWAP_ROOT/scripts/smoke_n3x.py" inputs \
+    "$n3x_usdt_in" "$n3x_usdc_in" "$n3x_kusd_in" \
+    "$n3x_target_usdt_bps" "$n3x_target_usdc_bps" "$n3x_target_kusd_bps" \
+    "$n3x_mint_fee_bps" "$n3x_redeem_fee_bps"
+}
+
+soraswap_n3x_deposit_payload() {
+  jq -cn --arg usdt "$n3x_usdt_in" --arg usdc "$n3x_usdc_in" --arg kusd "$n3x_kusd_in" \
+    '{usdt_in:$usdt, usdc_in:$usdc, kusd_in:$kusd}'
+}
+
+soraswap_validate_operator_smoke() {
+  python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" operator \
+    --scale "$reward_asset_scale" --minimum "$operator_min_bond" --bond "$operator_bond_amount" \
+    --health "$operator_health_bps" --slot "$operator_heartbeat_slot" "$@"
+}
+
+soraswap_intent_amounts() {
+  python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" intent \
+    --amount "$intent_amount_in" --minimum "$intent_min_out" --output "$intent_amount_out" \
+    --scales "$reward_asset_scale" "$usdt_scale" --bps "$intent_solver_fee_bps" --nonce "$intent_nonce" \
+    --offset "$intent_deadline_offset_slots" --deadline "$intent_deadline_slot" "$@"
+}
+
+soraswap_validate_farm_smoke() {
+  local stake_scale farm_config
+  stake_scale="$(soraswap_asset_scale_for_definition "$config" "$n3x_id")" || return 1
+  python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" farm-preflight \
+    --stake "$farm_stake_amount" --unstake "$farm_unstake_amount" --fund "$farm_reward_fund_amount" \
+    --stake-scale "$stake_scale" --reward-scale "$reward_asset_scale" \
+    --claim-slot "$farm_claim_slot" --unstake-slot "$farm_unstake_slot" || return 1
+  farm_config="$(submit_contract_view "$config" "$farms_farm_contract" farm_config "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  if ! jq -e --arg stake "$n3x_id" --arg reward "$xor_id" --arg treasury "$vault_account" \
+    '.ok == true and .result[:3] == [$stake, $reward, $treasury] and (.result[3] | type == "string" and . != "0")' \
+    <<<"$farm_config" >/dev/null; then
+    echo "farm config must match the stake asset, reward asset and treasury with a positive reward rate" >&2
+    return 1
+  fi
+}
+
+soraswap_prepare_referral_smoke() {
+  local shares registry
+  shares="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" referral \
+    --amount "$referral_accrual_amount" --scale "$reward_asset_scale" --claim-threshold "$referral_claim_threshold" \
+    --direct-bps "$referral_direct_share_bps" --parent-bps "$referral_parent_share_bps")" || return 1
+  read -r referral_expected_member_share referral_expected_parent_share <<<"$shares"
+
+  # The registry is immutable. Check its actual terms before binding or funding members.
+  registry="$(submit_contract_view "$config" "$referral_registry_contract" registry_config "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  if ! jq -e --arg asset "$xor_id" --arg treasury "$vault_account" --arg threshold "$referral_claim_threshold" \
+      --arg direct "$referral_direct_share_bps" --arg parent "$referral_parent_share_bps" \
+      '.ok == true and .result == [$asset, $treasury, $threshold, $direct, $parent]' <<<"$registry" >/dev/null; then
+    echo "referral registry config does not match the reward asset, treasury or smoke settings" >&2
+    return 1
+  fi
+}
+
+soraswap_assert_referral_settlement() {
+  # Normalized JSON numbers can hide a one-unit error in either claim.
+  if ! jq -e --arg threshold "$referral_claim_threshold" \
+      --arg direct "$referral_direct_share_bps" --arg parent "$referral_parent_share_bps" \
+      --arg child_amount "$referral_expected_member_share" --arg parent_amount "$referral_expected_parent_share" \
+      '.ok == true and .result == ["1", $threshold, $direct, $parent, "0", $child_amount, $child_amount, "1",
+                                   "1", "0", $parent_amount, $parent_amount, "1"]' <<<"$referral_mirror_view_json" >/dev/null; then
+    echo "referral settlement mismatch: expected child $referral_expected_member_share and parent $referral_expected_parent_share" >&2
+    return 1
+  fi
+}
+
+# The full smoke waits for complete vesting, then refunds a second sale.
+soraswap_prepare_launchpad_smoke() {
+  local sale_scale="$usdt_scale" amounts
+  local -a inventory=()
+  if [[ "$launchpad_sale_asset_id" != "$usdt_id" ]]; then
+    sale_scale="$(soraswap_asset_scale_for_definition "$config" "$launchpad_sale_asset_id")" || return 1
+  fi
+  if [[ -n "${SORASWAP_LAUNCHPAD_CLAIM_INVENTORY_AMOUNT:-}" ]]; then
+    inventory=(--claim-inventory "$SORASWAP_LAUNCHPAD_CLAIM_INVENTORY_AMOUNT")
+  fi
+  amounts="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" launchpad \
+    --sale-scale "$sale_scale" --payment-scale "$reward_asset_scale" \
+    --payment "$launchpad_payment_amount" --seed-payment "$launchpad_seed_payment_amount" \
+    --seed-sale "$launchpad_seed_sale_amount" --refund-payment "$refund_payment_amount" \
+    --refund-soft-cap "$refund_soft_cap" "${inventory[@]}")" || return 1
+  read -r launchpad_claim_inventory_amount launchpad_expected_sale launchpad_expected_remaining_inventory \
+    launchpad_expected_treasury launchpad_expected_refund_sale <<<"$amounts"
+}
+
+soraswap_assert_launchpad_settlement() {
+  if ! jq -en --argjson sale "$launchpad_mirror_view_json" \
+      --argjson accounting "$launchpad_mirror_accounting_view_json" --argjson refund "$refund_allocation_mirror_view_json" \
+      --arg payment "$launchpad_payment_amount" --arg sold "$launchpad_expected_sale" \
+      --arg remaining "$launchpad_expected_remaining_inventory" --arg treasury "$launchpad_expected_treasury" \
+      --arg seed "$launchpad_seed_payment_amount" --arg refunded "$refund_payment_amount" \
+      --arg refund_sale "$launchpad_expected_refund_sale" '
+        $sale.ok and $accounting.ok and $refund.ok
+        and $sale.result[1:3] == [$payment, $sold]
+        and $sale.result[7:10] == [$remaining, $sold, "0"]
+        and $accounting.result == [$payment, $treasury, "0", $seed]
+        and $refund.result == ["1", $refunded, $refund_sale, "0", "1"]' >/dev/null; then
+    echo "launchpad settlement mismatch: expected sold $launchpad_expected_sale, remaining inventory $launchpad_expected_remaining_inventory, treasury $launchpad_expected_treasury, refund $refund_payment_amount on $launchpad_expected_refund_sale units" >&2
     return 1
   fi
 }
@@ -1790,49 +1858,309 @@ soraswap_require_cover_policy_terms() {
 # init_sale refuses a claim start more than max_sale_duration_slots after the
 # current block (SaleTooLong); check it first so a long delay fails with the limit.
 soraswap_require_launchpad_sale_window() {
-  local config="$1" contract="$2" label="$3" claim_start_slot="$4" current_slot="$5" max_slots
+  local config="$1" contract="$2" label="$3" claim_start_slot="$4" current_slot="$5" max_slots duration
   max_slots="$(contract_view_result_json "$(
     submit_contract_view "$config" "$contract" max_sale_duration_slots "$SORASWAP_SMOKE_GAS_LIMIT"
   )" | jq -er 'tonumber')" || {
     echo "$label: unable to read the sale factory's max_sale_duration_slots" >&2
     return 1
   }
-  if (( claim_start_slot - current_slot > max_slots )); then
-    echo "$label: claim start $claim_start_slot is $(( claim_start_slot - current_slot )) slots after block $current_slot; the sale factory allows at most $max_slots" >&2
+  duration="$(soraswap_offset_block_height "$claim_start_slot" "-$current_slot")" || return 1
+  if ! soraswap_block_height_gte "$max_slots" "$duration"; then
+    echo "$label: claim start $claim_start_slot is $duration slots after block $current_slot, exceeding the maximum of $max_slots" >&2
     return 1
   fi
 }
 
-# The perps engine's trader_gain: scaled / 10000 rounded toward minus infinity,
-# so a fractional loss is charged as a whole unit.
-soraswap_perps_trader_gain() {
-  local scaled="$1"
-  if (( scaled >= 0 )); then
-    print -r -- $(( scaled / 10000 ))
-  else
-    print -r -- $(( 0 - ((9999 - scaled) / 10000) ))
+# Validate the deterministic trade sequence before sending it. With pool data,
+# also quote the payouts. Every trade runs at a mark equal to the index price,
+# where funding accrues at a zero rate.
+soraswap_perps_smoke_amounts() {
+  python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" perps \
+    --trade "$perps_size" "$perps_entry_price_bps" "$perps_exit_mark_price_bps" \
+    --margin "$perps_initial_collateral" "$perps_add_collateral" "$perps_remove_collateral" \
+    --leverage "$perps_requested_leverage_bps" "$perps_liquidation_requested_leverage_bps" "$perps_max_leverage_bps" \
+    --risk "$perps_maintenance_margin_bps" "$perps_liquidation_fee_bps" "$perps_open_interest_cap" "$perps_utilisation_clamp_bps" \
+    --funding "$perps_funding_bps" "$perps_funding_mark_price_bps" "$perps_funding_index_price_bps" \
+    --liquidation "$perps_liquidation_collateral" "$perps_liquidation_stress_mark_price_bps" \
+      "$perps_liquidation_healthy_mark_price_bps" "$perps_liquidation_scan_limit" "$@"
+}
+
+soraswap_prepare_perps_smoke() {
+  local balance funding amounts reserved general expected_balance liquidation balances final_general
+  liquidation="$(submit_contract_view "$config" "$perps_engine_contract" liquidation_state \
+    "$SORASWAP_SMOKE_GAS_LIMIT" '{"market_id":"1"}')" || return 1
+  perps_liquidation_state_before_result="$(contract_view_result_json "$liquidation")" || return 1
+  if ! jq -e '.[0] == 0 and .[2] == 0' <<<"$perps_liquidation_state_before_result" >/dev/null; then
+    echo "smoke refuses to change the perps market while live positions or queued liquidations exist" >&2
+    return 1
+  fi
+  perps_collateral_pool_before_view_json="$(submit_contract_view "$config" "$perps_engine_contract" \
+    collateral_pool_state "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  balance="$(jq -er --arg custody "$perps_engine_contract_subject" '
+    select(.ok == true and .result == [$custody, .result[1], "0", .result[1]]) | .result[1]
+  ' <<<"$perps_collateral_pool_before_view_json")" || {
+    echo "smoke requires a reconciled perps collateral pool with no pre-existing reserved margin" >&2
+    return 1
+  }
+  # An idle market can retain funding for receipts on closed positions.
+  perps_funding_balance_before_view_json="$(submit_contract_view "$config" "$perps_engine_contract" funding_balance_state "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  funding="$(jq -er 'select(.ok == true and (.result | length) == 2) | .result | @tsv' <<<"$perps_funding_balance_before_view_json")" || return 1
+  read -r reserved general <<<"$funding"
+  amounts="$(soraswap_perps_smoke_amounts --pool "$balance" "$reserved" "$general")" || return 1
+  read -r perps_expected_funding_sync perps_expected_close_payout perps_expected_realized_pnl \
+    perps_liquidation_keeper_reward perps_liquidation_owner_residual perps_liquidation_realized_pnl \
+    perps_liquidation_payouts expected_balance <<<"$amounts"
+  perps_expected_remove_payout="$perps_remove_collateral"
+  balances="$(python3 "$SORASWAP_ROOT/scripts/smoke_perps.py" balances "$perps_initial_collateral" \
+    "$perps_add_collateral" "$perps_remove_collateral" "$reserved" "$expected_balance")" || return 1
+  read -r perps_margin_after_add perps_margin_after_remove final_general <<<"$balances"
+  perps_funding_balance_expected="$(jq -cn --args '$ARGS.positional' "$reserved" "$final_general")" || return 1
+  perps_collateral_pool_expected_json="$(jq -cn --arg custody "$perps_engine_contract_subject" \
+    --argjson balance "$expected_balance" '[$custody, $balance, 0, $balance]')" || return 1
+}
+
+# Tightening market terms is delayed. A successful update alone cannot
+# establish the leverage, maintenance and funding terms used for these trades.
+soraswap_check_perps_market() {
+  local market
+  market="$(submit_contract_view "$config" "$perps_engine_contract" market_state \
+    "$SORASWAP_SMOKE_GAS_LIMIT" '{"market_id":"1"}')" || return 1
+  if ! jq -e --arg cap "$perps_open_interest_cap" --arg leverage "$perps_max_leverage_bps" \
+    --arg maintenance "$perps_maintenance_margin_bps" --arg fee "$perps_liquidation_fee_bps" \
+    --arg funding "$perps_funding_bps" --arg interval "$perps_funding_interval_slots" \
+    --arg stale "$perps_oracle_stale_slots" --arg backlog "$perps_backlog_limit" \
+    '.ok == true and .result == ["1","1","0",$cap,$leverage,$maintenance,$fee,$funding,$interval,$stale,"0","0",$backlog]' \
+    <<<"$market" >/dev/null; then
+    echo "perps smoke needs an empty active market with the configured terms already in force" >&2
+    return 1
+  fi
+  perps_market_state_before_result="$(contract_view_result_json "$market")" || return 1
+}
+
+# Compare the wire tuple so adjacent counters stay distinct even past the
+# precision of the local jq build.
+soraswap_perps_engine_settings() {
+  jq -cn --arg asset "$usdt_id" --arg custody "$perps_engine_contract_subject" \
+    --arg oracle "$SORASWAP_ACTIVE_ORACLE_ACCOUNT" --arg next "$1" \
+    '[$asset, $custody, $oracle, "0", "2", $next, "201", "202", "6"]'
+}
+
+soraswap_prepare_perps_positions() {
+  local engine next positions
+  # Other modules can take many blocks to finish. Refresh the market and
+  # payout budget just before the first price change.
+  soraswap_prepare_perps_smoke || return 1
+  soraswap_check_perps_market || return 1
+  engine="$(submit_contract_view "$config" "$perps_engine_contract" engine_config "$SORASWAP_SMOKE_GAS_LIMIT")" || return 1
+  next="$(jq -er 'select(.ok == true) | .result[5] | select(type == "string")' <<<"$engine")" || return 1
+  positions="$(python3 "$SORASWAP_ROOT/scripts/smoke_perps.py" positions "$next")" || return 1
+  if ! jq -e --argjson expected "$(soraswap_perps_engine_settings "$next")" '.result == $expected' <<<"$engine" >/dev/null; then
+    echo "perps smoke requires the configured engine, custody and oracle before opening positions" >&2
+    return 1
+  fi
+  read -r perps_position_id perps_liquidation_position_id perps_next_position_id <<<"$positions"
+}
+
+soraswap_expect_perps_next_id() {
+  local expected
+  expected="$(soraswap_perps_engine_settings "$1")" || return 1
+  submit_contract_view_expect "$config" "$perps_engine_contract" engine_config "$SORASWAP_SMOKE_GAS_LIMIT" null \
+    ".ok and .wire_result == $expected" "perps engine next position $1"
+}
+
+soraswap_confirm_perps_open() {
+  soraswap_expect_perps_next_id "$3" >/dev/null || return 1
+  soraswap_expect_perps_margin "$1" "$2" "opened" >/dev/null
+}
+
+soraswap_expect_perps_margin() {
+  local id="$1" margin="$2" payload expected
+  payload="$(jq -cn --arg id "$id" '{position_id:$id}')" || return 1
+  expected="$(jq -cn --arg size "$perps_size" --arg price "$perps_entry_price_bps" --arg margin "$margin" \
+    '["1","1","1",$size,$margin,"0","0",$price,$price,$price,"0"]')" || return 1
+  submit_contract_view_expect "$config" "$perps_engine_contract" position_state "$SORASWAP_SMOKE_GAS_LIMIT" "$payload" \
+    ".ok and .wire_result == $expected" "perps $3 position $id"
+}
+
+# Each checked position_state has the same mark and index, but its entry
+# price remains the mark recorded at open_position, even after liquidation.
+soraswap_perps_expected_position_state() {
+  jq -cn --argjson state "$1" --argjson entry "$2" --argjson mark "$3" \
+    --argjson size "$4" --argjson margin "$5" --argjson realized_pnl "$6" \
+    '[1, $state, 1, $size, $margin, 0, $realized_pnl, $entry, $mark, $mark, 0]'
+}
+
+# A series can still charge the bump after utilisation drops below activation.
+soraswap_options_active_bump() {
+  local series="$1" response
+  response="$(submit_contract_view "$config" "$options_factory_contract" series_guard "$SORASWAP_SMOKE_GAS_LIMIT" "$(
+    jq -cn --arg id "$series" '{series_id: $id}'
+  )")" || return 1
+  jq -er --arg activate "$options_factory_bump_activate_bps" --arg deactivate "$options_factory_bump_deactivate_bps" \
+    --arg pause "$options_factory_pause_threshold_bps" --arg bump "$options_factory_bump_percent_bps" '
+      select(.ok == true) | .result
+      | select(length == 5 and .[:4] == [$activate, $deactivate, $pause, $bump])
+      | if .[4] == "1" then $bump elif .[4] == "0" then "0" else empty end
+    ' <<<"$response" || {
+      echo "options series $series utilisation guard does not match smoke settings" >&2
+      return 1
+    }
+}
+
+# Both smoke runners fund and exercise the same pair of USDT-settled positions.
+soraswap_quote_smoke_options() {
+  local amounts shout_bump=0 outperformance_bump=0
+  if [[ "$smoke_scope" != "foundation" ]]; then
+    shout_bump="$(soraswap_options_active_bump 1)" || return 1
+    outperformance_bump="$(soraswap_options_active_bump 2)" || return 1
+  fi
+  amounts="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" options \
+    --scale "$usdt_scale" --multiplier-bps "$options_collateral_multiplier_bps" \
+    --premium-bps "$options_shout_base_premium_bps" "$options_outperformance_base_premium_bps" \
+    --bump-bps "$shout_bump" "$outperformance_bump" \
+    --shout "$options_shout_notional" "$options_shout_strike_bps" \
+      "$options_shout_record_mark_bps" "$options_shout_exercise_mark_bps" \
+    --outperformance "$options_outperformance_notional" \
+      "$options_outperformance_final_mark_bps" "$options_outperformance_final_quote_mark_bps")" || return 1
+  read -r options_shout_collateral_locked options_outperformance_collateral_locked \
+    options_shout_settled_payout options_outperformance_settled_payout \
+    options_shout_premium_paid options_outperformance_premium_paid <<<"$amounts"
+}
+
+soraswap_options_expected_treasury() {
+  local baseline="$1" expected
+  shift
+  expected="$(python3 "$SORASWAP_ROOT/scripts/smoke_amounts.py" options-treasury \
+    --baseline "$baseline" "$@" \
+    --shout "$options_shout_premium_paid" "$options_shout_collateral_locked" "$options_shout_settled_payout" \
+    --outperformance "$options_outperformance_premium_paid" "$options_outperformance_collateral_locked" "$options_outperformance_settled_payout")" || return 1
+  jq -Rc 'split(" ")' <<<"$expected"
+}
+
+# Fractional normalized results can be rounded to double precision. Check
+# the canonical wire quantities and use those same literals in the report.
+soraswap_assert_options_result() {
+  local label="$1" response="$2" expected="$3"
+  if ! jq -e --argjson expected "$expected" \
+      '.ok == true and .result == $expected and (.normalized_result | type == "array"
+        and length == ($expected | length) and all(.[]; type == "number"))' \
+      <<<"$response" >/dev/null; then
+    echo "options factory $label mismatch" >&2
+    jq -cn --argjson expected "$expected" --argjson response "$response" \
+      '{expected: $expected, actual: $response.result}' >&2
+    return 1
   fi
 }
 
-# The perps engine's maintenance requirement: the notional at the mark,
-# ceil(|size| * mark / 10000), times the maintenance rate, rounded up.
-soraswap_perps_maintenance_margin() {
-  local size="$1" mark_price_bps="$2" maintenance_margin_bps="$3" notional
-  (( size < 0 )) && size=$(( 0 - size ))
-  notional=$(( (size * mark_price_bps + 9999) / 10000 ))
-  print -r -- $(( (notional * maintenance_margin_bps + 9999) / 10000 ))
+soraswap_numeric_tuple_json() {
+  jq -c 'if .ok != true then error("failed numeric tuple view")
+         elif .result == null then null else .result | map(tonumber) end' <<<"$1"
 }
 
-# Prints an option series' writer free collateral (series_collateral[3]): the
-# writer's funded collateral no open position reserves, plus premiums and
-# released collateral. A series renewal (sync_series) pays it to the writer.
-soraswap_options_series_free_collateral() {
-  local config="$1" contract="$2" series_id="$3"
-  contract_view_result_json "$(
-    submit_contract_view "$config" "$contract" series_collateral "$SORASWAP_SMOKE_GAS_LIMIT" "$(
-      jq -cn --arg series_id "$series_id" '{ series_id: $series_id }'
-    )"
-  )" | jq -er '.[3] | tonumber'
+soraswap_numeric_scalar_json() {
+  jq -c 'if .ok != true then error("failed numeric scalar view")
+         elif .result == null then null else .result | tonumber end' <<<"$1"
+}
+
+# Use only on numeric view schemas. Keep application failures intact for
+# read-only diagnostics and reuse exact literals for decoded report fields.
+soraswap_exact_numeric_view() {
+  jq -c 'if .ok == true and has("normalized_result") then
+           .normalized_result = (.result | if type == "array" then map(tonumber) else tonumber end)
+         else . end' <<<"$1"
+}
+
+# Both runners check both rounds without writing, then recheck immediately
+# before funding. Only an idle round without a foreign writer can be renewed.
+soraswap_prepare_smoke_series() {
+  local series="$1" mode="$2" product tenor fixed strike premium maximum notional writes
+  local lookup terms state collateral expiry height deadline free phase payload expected renewal="" bump
+  case "$series" in
+    1)
+      product=shout
+      tenor="$options_shout_tenor_slots" fixed="${SORASWAP_OPTIONS_SHOUT_EXPIRY_SLOT:-}"
+      strike="$options_shout_strike_bps" premium="$options_shout_base_premium_bps"
+      maximum="$options_shout_max_notional" notional="$options_shout_notional"
+      writes=5  # fund, buy, two marks, exercise
+      ;;
+    2)
+      product=outperformance
+      tenor="$options_outperformance_tenor_slots" fixed="${SORASWAP_OPTIONS_OUTPERFORMANCE_EXPIRY_SLOT:-}"
+      strike="$options_outperformance_strike_bps" premium="$options_outperformance_base_premium_bps"
+      maximum="$options_outperformance_max_notional" notional="$options_outperformance_notional"
+      writes=2  # fund and buy before expiry
+      ;;
+    *) return 1 ;;
+  esac
+  [[ "$mode" == check || "$mode" == prepare ]] || return 1
+  lookup="$(jq -cn --arg series "$series" '{series_id:$series}')" || return 1
+  terms="$(submit_contract_view "$config" "$options_factory_contract" series_terms "$SORASWAP_SMOKE_GAS_LIMIT" "$lookup")" || return 1
+  expiry="$(jq -er --arg strike "$strike" --arg fixed "$fixed" '
+    select(.ok and .result[1] == $strike and ($fixed == "" or .result[0] == $fixed)) | .result[0]
+  ' <<<"$terms")" || {
+    echo "option series $series strike or fixed expiry differs from the smoke configuration" >&2
+    return 1
+  }
+  state="$(submit_contract_view "$config" "$options_factory_contract" series_state "$SORASWAP_SMOKE_GAS_LIMIT" "$lookup")" || return 1
+  expected="$(jq -cn --args '$ARGS.positional' 1 "$series" "$maximum" "$premium" "$options_collateral_multiplier_bps" \
+    0 0 "$options_factory_pause_threshold_bps" "$options_factory_bump_percent_bps")" || return 1
+  if ! jq -e --argjson expected "$expected" '.ok and .result[:9] == $expected' <<<"$state" >/dev/null; then
+    echo "option series $series must match the smoke terms and have no open positions" >&2
+    return 1
+  fi
+  bump="$(soraswap_options_active_bump "$series")" || return 1
+  # With no open notional the bump must have cleared. Compare cross products
+  # to respect the factory's upward rounding of utilisation.
+  if [[ "$bump" != 0 ]] || ! python3 -c '
+import sys
+size, maximum, pause = map(int, sys.argv[1:])
+sys.exit(0 if 0 < size <= maximum and size * 10000 <= maximum * pause else 1)
+' "$notional" "$maximum" "$options_factory_pause_threshold_bps"; then
+    echo "option series $series cannot admit the smoke notional under its utilisation guard" >&2
+    return 1
+  fi
+  collateral="$(submit_contract_view "$config" "$options_factory_contract" series_collateral "$SORASWAP_SMOKE_GAS_LIMIT" "$lookup")" || return 1
+  free="$(jq -er --arg owner "$SORASWAP_AUTHORITY" --arg factory "$options_factory_contract_subject" '
+    select(.ok) | .result
+    | select(.[1:4] == ["0",$factory,"0"] or .[1:3] == ["1",$owner]) | .[3]
+  ' <<<"$collateral")" || {
+    echo "option series $series has another writer, refusing to fund or refund it" >&2
+    return 1
+  }
+  phase="$(jq -er '.result[0]' <<<"$collateral")" || return 1
+  height="$(soraswap_current_block_height "$config")" || return 1
+  soraswap_block_height_gte "$height" 1 && soraswap_block_height_gte 18446744073709551615 "$expiry" || return 1
+  deadline="$(soraswap_offset_block_height "$height" "$writes" 1)" || return 1
+  if [[ "$phase" != 1 ]] || ! soraswap_block_height_gte "$expiry" "$deadline"; then
+    if [[ -n "$fixed" ]] || ! soraswap_block_height_gte "$tenor" "$(( writes + 2 ))"; then
+      echo "option series $series cannot finish before its fixed expiry or within its renewal tenor" >&2
+      return 1
+    fi
+    expiry="$(soraswap_offset_block_height "$height" "$tenor")" || return 1
+    [[ "$mode" == prepare ]] || return 0
+    payload="$(jq -cn --argjson terms "$expected" --arg expiry "$expiry" --arg strike "$strike" '
+      {series_id:$terms[1], option_kind:$terms[1], max_notional:$terms[2], premium_bps:$terms[3],
+       collateral_multiplier_bps:$terms[4], expiry_slot:$expiry, strike_bps:$strike}')" || return 1
+    renewal="$(call_contract_and_wait "$config" "$options_factory_contract" sync_series "$payload")" || return 1
+    submit_contract_view_expect "$config" "$options_factory_contract" series_terms "$SORASWAP_SMOKE_GAS_LIMIT" \
+      "$lookup" ".ok and .wire_result == [\"$expiry\",\"$strike\"]" "renewed option series $series" >/dev/null || return 1
+    expected="$(jq -cn --args '$ARGS.positional' 1 0 "$options_factory_contract_subject" 0 0)" || return 1
+    submit_contract_view_expect "$config" "$options_factory_contract" series_collateral "$SORASWAP_SMOKE_GAS_LIMIT" \
+      "$lookup" ".ok and .wire_result == $expected" "refunded writer for option series $series" >/dev/null || return 1
+    height="$(soraswap_current_block_height "$config")" || return 1
+    soraswap_block_height_gte "$height" 1 || return 1
+    deadline="$(soraswap_offset_block_height "$height" "$writes" 1)" || return 1
+    if ! soraswap_block_height_gte "$expiry" "$deadline"; then
+      echo "option series $series has too little time left after renewal" >&2
+      return 1
+    fi
+  fi
+  [[ "$mode" == prepare ]] || return 0
+  typeset -g "options_${product}_expiry_slot=$expiry" "options_${product}_renew_tx_hash=$renewal"
+  typeset -g "options_${product}_free_before_renewal=$free"
+  [[ -z "$renewal" ]] || free=0
+  typeset -g "options_${product}_free_after_renewal=$free"
 }
 
 soraswap_call_contract_as_oracle_and_wait() {
@@ -1871,9 +2199,27 @@ soraswap_cleanup_oracle_client_config() {
   return "$cleanup_status"
 }
 
+# A committed height is an unsigned 64-bit value. Shell arithmetic can
+# truncate two adjacent heights to the same value before comparing them.
+soraswap_block_height_gte() {
+  local LC_ALL=C left="$1" right="$2"
+  [[ "$left" == <-> && "$right" == <-> ]] || return 1
+  left="${left#"${left%%[!0]*}"}"
+  right="${right#"${right%%[!0]*}"}"
+  (( ${#left} > ${#right} )) || {
+    (( ${#left} == ${#right} )) && [[ "$left" == "$right" || "$left" > "$right" ]]
+  }
+}
+
+soraswap_offset_block_height() {
+  local height="$1"
+  shift
+  python3 "${SORASWAP_COMMON_SOURCE_FILE:h}/block_height.py" "$height" --offset "$@"
+}
+
 soraswap_current_block_height() {
   local config="$1"
-  local torii_base response height best_height attempt sample_attempts
+  local torii_base blocks status_json operator_json best_height attempt sample_attempts
 
   soraswap_validate_torii_read_max_time || return 1
   sample_attempts="${SORASWAP_BLOCK_HEIGHT_SAMPLE_ATTEMPTS:-}"
@@ -1892,32 +2238,15 @@ soraswap_current_block_height() {
 
   best_height=0
   for (( attempt = 1; attempt <= sample_attempts; attempt++ )); do
-    response="$(soraswap_curl_for_config "$config" -sS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status/blocks" 2>/dev/null || true)"
-    if [[ -n "$response" ]]; then
-      height="$(jq -r 'if type == "number" then . else empty end' <<<"$response" 2>/dev/null || true)"
-      if [[ -n "$height" && "$height" == <-> && "$height" -gt "$best_height" ]]; then
-        best_height="$height"
-      fi
+    blocks="$(soraswap_curl_for_config "$config" -fsS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status/blocks" 2>/dev/null)" || blocks=""
+    status_json="$(soraswap_curl_for_config "$config" -fsS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status" 2>/dev/null)" || status_json=""
+    operator_json=""
+    if [[ -n "${SORASWAP_OPERATOR_PRIVATE_KEY_FILE:-}" ]]; then
+      operator_json="$(soraswap_operator_cli_json "$config" ops sumeragi status 2>/dev/null)" || operator_json=""
     fi
-
-    response="$(soraswap_curl_for_config "$config" -sS --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" "$torii_base/status" 2>/dev/null || true)"
-    if [[ -n "$response" ]]; then
-      height="$(jq -r 'if (.blocks | type) == "number" then .blocks else empty end' <<<"$response" 2>/dev/null || true)"
-      if [[ -n "$height" && "$height" == <-> && "$height" -gt "$best_height" ]]; then
-        best_height="$height"
-      fi
-    fi
-
-    if [[ -z "${SORASWAP_OPERATOR_PRIVATE_KEY_FILE:-}" ]]; then
-      continue
-    fi
-    response="$(soraswap_operator_cli_json "$config" ops sumeragi status 2>/dev/null || true)"
-    if [[ -n "$response" ]]; then
-      height="$(jq -r 'if (.committed_height | type) == "number" then .committed_height else empty end' <<<"$response" 2>/dev/null || true)"
-      if [[ -n "$height" && "$height" == <-> && "$height" -gt "$best_height" ]]; then
-        best_height="$height"
-      fi
-    fi
+    # Keep the responses separate so a malformed sample cannot consume another.
+    best_height="$(python3 "${SORASWAP_COMMON_SOURCE_FILE:h}/block_height.py" "$best_height" \
+      <<<"$blocks" 3<<<"$status_json" 4<<<"$operator_json")" || return 1
   done
 
   echo "$best_height"
@@ -1947,7 +2276,7 @@ soraswap_wait_for_block_height_at_least() {
   local queued_stall_max_ms="${6:-${SORASWAP_BLOCK_WAIT_QUEUED_STALL_MAX_MS:-0}}"
   local height last_tick_height health_snapshot health_summary iteration
 
-  if [[ -z "$target_height" || "$target_height" == "null" || "$target_height" != <-> ]]; then
+  if ! soraswap_block_height_gte 18446744073709551615 "$target_height"; then
     echo "invalid target block height for $label: $target_height" >&2
     return 1
   fi
@@ -1967,10 +2296,8 @@ soraswap_wait_for_block_height_at_least() {
   while (( attempts > 0 )); do
     iteration=$(( iteration + 1 ))
     height="$(soraswap_current_block_height "$config")"
-    if [[ -n "$height" && "$height" != "null" && "$height" == <-> ]]; then
-      if (( height >= target_height )); then
-        return 0
-      fi
+    if soraswap_block_height_gte "$height" "$target_height"; then
+      return 0
     fi
     if [[ "$tick_blocks" == "1" || "$tick_blocks" == "true" || "$tick_blocks" == "yes" || "$tick_blocks" == "on" ]]; then
       if [[ -z "$height" || "$height" == "null" || "$height" != <-> || "$height" != "$last_tick_height" ]]; then
@@ -2025,40 +2352,34 @@ soraswap_observe_oracle_slot() {
   local slot="${1:-}"
 
   typeset -g SORASWAP_LAST_ORACLE_SLOT="${SORASWAP_LAST_ORACLE_SLOT:-0}"
-  if [[ "$slot" == <-> && "$slot" != "" && "$slot" != "null" ]]; then
-    if (( slot > SORASWAP_LAST_ORACLE_SLOT )); then
-      SORASWAP_LAST_ORACLE_SLOT="$slot"
-    fi
+  if ! soraswap_block_height_gte 18446744073709551615 "$slot"; then
+    echo "invalid observed oracle slot: $slot" >&2
+    return 1
+  fi
+  if ! soraswap_block_height_gte "$SORASWAP_LAST_ORACLE_SLOT" "$slot"; then
+    SORASWAP_LAST_ORACLE_SLOT="$slot"
   fi
 }
 
+# Call directly with a result variable so the last slot survives the next read.
 soraswap_next_oracle_slot() {
   local config="$1"
+  local result_variable="$2"
   local height attempts lag candidate
 
   typeset -g SORASWAP_LAST_ORACLE_SLOT="${SORASWAP_LAST_ORACLE_SLOT:-0}"
+  soraswap_block_height_gte 18446744073709551615 "$SORASWAP_LAST_ORACLE_SLOT" || return 1
   lag="$(soraswap_oracle_slot_lag_for_config "$config")" || return 1
   attempts=0
   while true; do
-    height="$(soraswap_current_block_height "$config")"
-    if [[ -z "$height" || "$height" == "null" || "$height" != <-> ]]; then
-      height=0
-    fi
-    if (( height < 1 )); then
-      if (( SORASWAP_LAST_ORACLE_SLOT < 1 )); then
-        SORASWAP_LAST_ORACLE_SLOT=1
+    height="$(soraswap_current_block_height "$config")" || return 1
+    if soraswap_block_height_gte "$height" 1; then
+      candidate="$(soraswap_offset_block_height "$height" "-$lag")" || return 1
+      if ! soraswap_block_height_gte "$SORASWAP_LAST_ORACLE_SLOT" "$candidate"; then
+        printf -v "$result_variable" '%s' "$candidate" || return 1
+        SORASWAP_LAST_ORACLE_SLOT="$candidate"
+        return 0
       fi
-      echo "$SORASWAP_LAST_ORACLE_SLOT"
-      return 0
-    fi
-    candidate=$(( height - lag ))
-    if (( candidate < 1 )); then
-      candidate=1
-    fi
-    if (( candidate > SORASWAP_LAST_ORACLE_SLOT )); then
-      SORASWAP_LAST_ORACLE_SLOT="$candidate"
-      echo "$candidate"
-      return 0
     fi
     if (( attempts >= 12 )); then
       echo "oracle block height did not advance past $SORASWAP_LAST_ORACLE_SLOT with lag $lag" >&2
@@ -2163,6 +2484,19 @@ try:
 except (InvalidOperation, IndexError):
     raise SystemExit(1)
 raise SystemExit(0 if value >= minimum else 1)
+PY
+}
+
+numeric_equal() {
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+from decimal import Decimal, InvalidOperation
+import sys
+
+try:
+    left, right = map(Decimal, sys.argv[1:])
+except InvalidOperation:
+    raise SystemExit(1)
+raise SystemExit(0 if left.is_finite() and left == right else 1)
 PY
 }
 
@@ -2273,6 +2607,42 @@ path_is_newer_than() {
   return 1
 }
 
+# The account wire format is shared by the compiler, client and node. A
+# change in a dependency can precede a Cargo.lock or version change.
+soraswap_iroha_sources_newer_than() {
+  local bin="$1" crate
+  shift
+  # Cargo refreshes dep-info after a successful build even when only tests
+  # changed and the executable did not need to be relinked.
+  if [[ -x "$bin" && -f "$bin.d" && "$bin.d" -nt "$bin" ]]; then
+    bin="$bin.d"
+  fi
+  local -a sources=("$SORASWAP_IROHA_ROOT/Cargo.toml" "$SORASWAP_IROHA_ROOT/Cargo.lock")
+  for crate in iroha_data_model iroha_crypto iroha_model_base norito "$@"; do
+    sources+=("$SORASWAP_IROHA_ROOT/crates/$crate")
+  done
+  path_is_newer_than "$bin" "${sources[@]}"
+}
+
+soraswap_cli_sources_newer_than() {
+  soraswap_iroha_sources_newer_than "$1" iroha_cli iroha iroha_torii_shared iroha_sccp \
+    iroha_core iroha_config iroha_deploy iroha_genesis ivm ivm_abi kotodama_lang
+}
+
+soraswap_kagami_sources_newer_than() {
+  soraswap_iroha_sources_newer_than "$1" iroha_kagami iroha_swarm iroha_test_samples iroha \
+    iroha_contract_deploy iroha_core iroha_config iroha_deploy iroha_genesis ivm ivm_abi
+}
+
+soraswap_localnet_tools_current() {
+  local node="$1" cli="$2" kagami="$3"
+  [[ -f "$node" && -x "$node" && -f "$cli" && -x "$cli" && -f "$kagami" && -x "$kagami" ]] || return 1
+  ! soraswap_iroha_sources_newer_than "$node" irohad iroha_core iroha_config iroha_genesis \
+    iroha_sccp iroha_torii_shared ivm ivm_abi iroha_torii || return 1
+  ! soraswap_cli_sources_newer_than "$cli" || return 1
+  ! soraswap_kagami_sources_newer_than "$kagami"
+}
+
 ensure_iroha_cli_bin() {
   local debug_bin="$SORASWAP_IROHA_ROOT/target/debug/iroha"
   local release_bin="$SORASWAP_IROHA_ROOT/target/release/iroha"
@@ -2319,14 +2689,7 @@ ensure_iroha_cli_bin() {
     bin="$fallback_bin"
   fi
 
-  if [[ -n "$fallback_bin" ]] && path_is_newer_than "$fallback_bin" \
-    "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-    "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_cli" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_data_model" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_crypto" \
-    "$SORASWAP_IROHA_ROOT/crates/ivm" \
-    "$SORASWAP_IROHA_ROOT/crates/kotodama_lang"; then
+  if [[ -n "$fallback_bin" ]] && soraswap_cli_sources_newer_than "$fallback_bin"; then
     rebuild=1
     rebuild_reason="cli tool: rebuilding iroha binary because sibling iroha sources are newer"
   fi
@@ -2375,16 +2738,12 @@ ensure_account_literal_reencode_bin() {
     SORASWAP_ACTIVE_ACCOUNT_LITERAL_REENCODE_BIN="$bin"
     return 0
   fi
-  if [[ ! -x "$bin" ]] || path_is_newer_than "$bin" \
-    "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-    "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_cli/bins/src/bin/account_literal_reencode.rs" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_data_model" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_crypto"; then
+  if [[ ! -x "$bin" ]] || soraswap_iroha_sources_newer_than "$bin" \
+    iroha_cli/bins/src/bin/account_literal_reencode.rs iroha/src/account_address.rs; then
     (
       cd "$SORASWAP_IROHA_ROOT"
       NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p iroha_cli --features dev-tools --bin account_literal_reencode
-    )
+    ) || return 1
   fi
   SORASWAP_ACTIVE_ACCOUNT_LITERAL_REENCODE_BIN="$bin"
 }
@@ -2426,32 +2785,13 @@ ensure_localnet_tool_bins() {
     return 1
   fi
 
-  if [[ ! -x "$iroha3d_bin" || ! -x "$iroha_bin" || ! -x "$kagami_bin" ]] || \
-    path_is_newer_than "$iroha3d_bin" \
-      "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-      "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-      "$SORASWAP_IROHA_ROOT/crates/irohad" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_core" \
-      "$SORASWAP_IROHA_ROOT/crates/ivm" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_torii" || \
-    path_is_newer_than "$iroha_bin" \
-      "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-      "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_cli" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_data_model" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_crypto" || \
-    path_is_newer_than "$kagami_bin" \
-      "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-      "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_kagami" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_swarm" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_test_samples"; then
+  if ! soraswap_localnet_tools_current "$iroha3d_bin" "$iroha_bin" "$kagami_bin"; then
     (
       cd "$SORASWAP_IROHA_ROOT"
-      NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p iroha_kagami --bin kagami
-      NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p irohad --bin iroha3d
+      NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p iroha_kagami --bin kagami || exit 1
+      NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p irohad --bin iroha3d || exit 1
       NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p iroha_cli --bin iroha
-    )
+    ) || return 1
   fi
   SORASWAP_ACTIVE_IROHA3D_BIN="$iroha3d_bin"
   SORASWAP_ACTIVE_LOCALNET_IROHA_BIN="$iroha_bin"
@@ -2480,12 +2820,7 @@ ensure_kagami_bin() {
     echo "missing kagami binary at $(soraswap_display_path "$bin") and SORASWAP_SKIP_IROHA_CLI_BUILD=1" >&2
     return 1
   fi
-  if [[ ! -x "$bin" ]] || path_is_newer_than "$bin" \
-    "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-    "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-    "$SORASWAP_IROHA_ROOT/crates/iroha_kagami" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_swarm" \
-      "$SORASWAP_IROHA_ROOT/crates/iroha_test_samples"; then
+  if [[ ! -x "$bin" ]] || soraswap_kagami_sources_newer_than "$bin"; then
     (
       cd "$SORASWAP_IROHA_ROOT"
       NORITO_SKIP_BINDINGS_SYNC=1 CARGO_INCREMENTAL=0 cargo build --locked -p iroha_kagami --bin kagami
@@ -2524,14 +2859,7 @@ ensure_koto_bin() {
     rebuild_reason="koto tool: building unified koto binary"
   elif \
     [[ -z "${SORASWAP_KOTO_BIN:-}" ]] && \
-    path_is_newer_than "$bin" \
-      "$SORASWAP_IROHA_ROOT/Cargo.toml" \
-      "$SORASWAP_IROHA_ROOT/Cargo.lock" \
-      "$SORASWAP_IROHA_ROOT/crates/ivm" \
-      "$SORASWAP_IROHA_ROOT/crates/ivm_abi" \
-      "$SORASWAP_IROHA_ROOT/crates/norito" \
-      "$SORASWAP_IROHA_ROOT/crates/kotodama_lang" \
-      "$SORASWAP_IROHA_ROOT/crates/kotodama_toolchain"; then
+    soraswap_iroha_sources_newer_than "$bin" ivm ivm_abi kotodama_lang kotodama_surface kotodama_toolchain kotodama_verify; then
     rebuild=1
     rebuild_reason="koto tool: rebuilding unified koto binary because sibling iroha sources are newer"
   fi
@@ -2584,7 +2912,7 @@ iroha_cli() {
       idx=$?
     fi
   } always {
-    if [[ -n "$tmp_config" ]] && ! soraswap_secure_unlink_owned_file "$tmp_config"; then
+    if [[ -n "$tmp_config" ]] && ! soraswap_cleanup_owned_file "$tmp_config"; then
       idx=1
     fi
   }
@@ -2672,7 +3000,7 @@ iroha_cli_json_with_config_timeout() {
       exit_code=$?
     fi
   } always {
-    if ! soraswap_secure_unlink_owned_file "$tmp_config"; then
+    if ! soraswap_cleanup_owned_file "$tmp_config"; then
       exit_code=1
     fi
   }
@@ -2748,7 +3076,7 @@ iroha_cli_with_authority_fee() {
       exit_code=$?
     fi
   } always {
-    if ! soraswap_secure_unlink_owned_file "$tmp_config"; then
+    if ! soraswap_cleanup_owned_file "$tmp_config"; then
       exit_code=1
     fi
   }
@@ -2805,7 +3133,7 @@ iroha_taira_write_canary_with_config_signer() {
       command_status=$?
     fi
   } always {
-    if ! soraswap_secure_unlink_owned_file "$tmp_config"; then
+    if ! soraswap_cleanup_owned_file "$tmp_config"; then
       command_status=1
     fi
   }
@@ -3054,9 +3382,6 @@ require_public_client_config_matches_env() {
       soraswap_require_secure_production_client_config "$config" || return 1
     fi
     case "$public_env" in
-      testnet)
-        blocker_message="$(testnet_client_config_unexpected_chain_blocker_message "$config" 2>/dev/null || true)"
-        ;;
       production)
         blocker_message="$(production_client_config_taira_chain_blocker_message "$config" 2>/dev/null || true)"
         ;;
@@ -3077,6 +3402,9 @@ require_public_client_config_matches_env() {
       echo "$public_label client config still contains example credentials or local endpoints: $(soraswap_display_path "$config_abs")" >&2
       return 1
     fi
+    if [[ "$public_env" == "testnet" && -f "$config" ]]; then
+      soraswap_require_taira_client_config "$config" || return 1
+    fi
     return 0
   fi
 
@@ -3084,19 +3412,8 @@ require_public_client_config_matches_env() {
   return 1
 }
 
-testnet_client_config_unexpected_chain_blocker_message() {
-  local config="$1"
-  local config_chain
-
-  if [[ -f "$config" ]]; then
-    config_chain="$(config_chain_literal_from_config "$config" 2>/dev/null || true)"
-  else
-    return 1
-  fi
-  [[ -n "$config_chain" ]] || return 1
-  [[ "$config_chain" != "$SORASWAP_TESTNET_CHAIN_ID_DEFAULT" ]] || return 1
-
-  echo "Taira client config chain $config_chain does not match the canonical Taira chain $SORASWAP_TESTNET_CHAIN_ID_DEFAULT"
+soraswap_require_taira_client_config() {
+  SORASWAP_PUBLIC_ENV=testnet soraswap_inspect_client_config "$1" metadata >/dev/null
 }
 
 production_client_config_taira_chain_blocker_message() {
@@ -3775,25 +4092,36 @@ public_current_deploy_snapshot_check_json() {
   jq -cn --arg status degraded --arg output "$output" '{status: $status, output: $output}'
 }
 
-# NetworkId is the genesis block-header hash. Bind the explorer result to the
-# selected network before projecting its canonical hash into release evidence.
-soraswap_genesis_hash_hex() {
-  local network_id="$1"
+# A canonical public observation alone is not a release fingerprint.
+soraswap_genesis_network_id() {
   python3 -c '
 import binascii, json, re, sys
 row = json.load(sys.stdin)
-expected = sys.argv[1]
-match = re.fullmatch(r"hash:([0-9A-F]{64})#([0-9A-F]{4})", expected)
+if not isinstance(row, dict) or type(row.get("height")) is not int or row["height"] != 1:
+    sys.exit("expected genesis block height 1")
+observed = row.get("hash")
+match = re.fullmatch(r"hash:([0-9A-F]{64})#([0-9A-F]{4})", observed) if isinstance(observed, str) else None
 if (not match or int(match[1][-1], 16) & 1 == 0
-        or binascii.crc_hqx(expected.split("#")[0].encode("ascii"), 65535) != int(match[2], 16)
-        or not isinstance(row, dict) or type(row.get("height")) is not int or row["height"] != 1
-        or row.get("hash") != expected):
-    sys.exit("genesis block does not match the selected NetworkId")
-print(match[1].lower())' "$network_id"
+        or binascii.crc_hqx(observed.split("#")[0].encode("ascii"), 65535) != int(match[2], 16)):
+    sys.exit("invalid genesis block hash")
+print(observed)'
+}
+
+# Only project block 1 into evidence after an exact NetworkId match.
+soraswap_genesis_hash_hex() {
+  local expected="$1" observed digest
+  observed="$(soraswap_genesis_network_id)" || return 1
+  if [[ "$observed" != "$expected" ]]; then
+    echo "genesis block does not match the selected NetworkId" >&2
+    return 1
+  fi
+  digest="${observed#hash:}"
+  printf '%s\n' "${(L)${digest%%\#*}}"
 }
 
 current_chain_fingerprint_json() {
   local config="$1"
+  local request_config="$config"
   local torii_base torii_base_report chain_id network_id block_hash response
   local attempt=1
   local attempts="${SORASWAP_CHAIN_FINGERPRINT_ATTEMPTS:-15}"
@@ -3802,12 +4130,17 @@ current_chain_fingerprint_json() {
   soraswap_validate_torii_read_max_time || return 1
   soraswap_validate_poll_window "chain fingerprint" "$attempts" "$sleep_seconds" || return 1
 
-  torii_base="$(torii_base_from_config "$config")"
+  if [[ "$(public_env_for_config "$config" 2>/dev/null || true)" == testnet ]]; then
+    soraswap_require_taira_client_config "$config" || return 1
+    # Taira exposes block 1 publicly. Verify it before sending credentials.
+    request_config=""
+  fi
+  torii_base="$(torii_base_from_config "$config")" || return 1
   torii_base_report="$(soraswap_redact_sensitive_text "$torii_base")"
-  chain_id="$(config_chain_id_from_config "$config")"
+  chain_id="$(config_chain_id_from_config "$config")" || return 1
   network_id="$(network_id_from_config "$config")" || return 1
   while (( attempt <= attempts )); do
-    if response="$(soraswap_curl_for_config "$config" -fsS \
+    if response="$(soraswap_curl_for_config "$request_config" -fsS \
       --max-time "$SORASWAP_TORII_READ_MAX_TIME_SECS" \
       "$torii_base/v1/explorer/blocks/1" \
       2>/dev/null)"; then
@@ -5292,7 +5625,7 @@ run_nested_call_probe() {
   local probe_name probe_chain_discriminant
   probe_chain_discriminant="$(chain_discriminant_for_env_config "$env" "$config")" || return 1
   for probe_name in bytes_probe callee caller asset_callee asset_middle asset_caller; do
-    "$compiler_bin" build "$probe_dir/$probe_name.ko" --host-profile abi-v1 \
+    "$compiler_bin" build "$probe_dir/$probe_name.ko" --host-profile iroha.ivm.c10.v1 \
       --source-root "$probe_dir" --chain-discriminant "$probe_chain_discriminant" \
       --out "$probe_dir/$probe_name.to" --manifest-out "$probe_dir/$probe_name.manifest.json" >/dev/null
   done
@@ -5875,12 +6208,8 @@ account_public_key_from_config() {
   local config="$1"
   local metadata
 
-  if public_env_for_config "$config" >/dev/null 2>&1; then
-    metadata="$(soraswap_inspect_client_config "$config" metadata)" || return 1
-    jq -r '.account_public_key // empty' <<<"$metadata"
-    return 0
-  fi
-  account_toml_string_value "$config" public_key
+  metadata="$(soraswap_inspect_client_config "$config" metadata)" || return 1
+  jq -r '.account_public_key // empty' <<<"$metadata"
 }
 
 network_prefix_for_config() {
@@ -5891,21 +6220,23 @@ network_prefix_for_config() {
   chain_discriminant_for_env_config "${public_env:-local}" "$config"
 }
 
-authority_from_config() {
+account_for_public_key() {
   local config="$1"
-  local public_key network_prefix
-  public_key="$(account_public_key_from_config "$config")"
-  if [[ -z "$public_key" ]]; then
-    return 1
-  fi
-
-  network_prefix="$(network_prefix_for_config "$config")"
+  local public_key="$2" network_prefix
+  [[ -n "$public_key" ]] || return 1
+  network_prefix="$(network_prefix_for_config "$config")" || return 1
 
   iroha_cli --config "$config" --output-format text tools address convert \
     --network-prefix "$network_prefix" \
     "$public_key" 2>/dev/null \
     | tail -n 1 \
     | tr -d '\r\n'
+}
+
+authority_from_config() {
+  local config="$1" public_key
+  public_key="$(account_public_key_from_config "$config")" || return 1
+  account_for_public_key "$config" "$public_key"
 }
 
 ensure_authority() {
@@ -5927,14 +6258,53 @@ EOF
   exit 1
 }
 
-# The treasury receives farm stakes and rewards, referral accruals, launchpad
-# proceeds and bridge locks from the signing authority and pays them back out.
-# The contracts refuse a transfer from an account to itself (`SelfTransfer`),
-# so the treasury is never the signer. The mode argument is accepted for the
-# callers' uniform signature; every mode uses the same rule.
-treasury_account_for_mode() {
-  local mode="$1"
-  local treasury="${SORASWAP_TREASURY_ACCOUNT:-$SORASWAP_TREASURY_ACCOUNT_DEFAULT}"
+# Sign treasury balance grants with a separate local key. The operator cannot
+# authorize transfers from another account, even for contracts it deployed.
+soraswap_prepare_local_treasury() {
+  local config="$1" treasury_config="$DEFAULT_LOCALNET_DIR/treasury.client.toml"
+  if [[ -z "${SORASWAP_TREASURY_ACCOUNT:-}${SORASWAP_LOCAL_TREASURY_CLIENT_CONFIG:-}" ]] &&
+     is_generated_local_client "$config"; then
+    if [[ ! -e "$treasury_config" && ! -L "$treasury_config" ]]; then
+      soraswap_local_keypair_json |
+        soraswap_secure_client_config_tool "$SORASWAP_ROOT" local-treasury --config "$config" --create || return 1
+    fi
+    export SORASWAP_LOCAL_TREASURY_CLIENT_CONFIG="$treasury_config"
+  fi
+  # Check explicit overrides too, before issuing the first permission grant.
+  soraswap_select_treasury local
+}
+
+# Resolve the owner and its grant signer together, including when bootstrap
+# runs separately from deploy. Account-only overrides keep operator grants.
+soraswap_select_treasury() {
+  local mode="$1" config public_key owner
+  local treasury="${SORASWAP_TREASURY_ACCOUNT:-}" grant_config=""
+  local signer="${SORASWAP_LOCAL_TREASURY_CLIENT_CONFIG:-}"
+  local generated="$DEFAULT_LOCALNET_DIR/treasury.client.toml"
+
+  if [[ "$mode" == local || -z "$treasury" ]]; then
+    config="$(client_config_or_default "$mode")" || return 1
+  fi
+  if [[ "$mode" == local && -z "$signer$treasury" && "$config" == "$DEFAULT_LOCAL_CLIENT" &&
+        ( -e "$generated" || -L "$generated" ) ]]; then
+    signer="$generated"
+  fi
+  if [[ "$mode" == local && -n "$signer" ]]; then
+    if [[ "$signer" != "$generated" ]] || ! is_generated_local_client "$config"; then
+      echo "local treasury signer must use the generated loopback network's treasury.client.toml" >&2
+      return 1
+    fi
+    public_key="$(soraswap_secure_client_config_tool "$SORASWAP_ROOT" local-treasury --config "$config")" || return 1
+    grant_config="$generated"
+    owner="$(account_for_public_key "$grant_config" "$public_key")" || return 1
+    if [[ -n "$treasury" && "$treasury" != "$owner" ]]; then
+      echo "local treasury signer must own the selected treasury" >&2
+      return 1
+    fi
+    treasury="$owner"
+  elif [[ -z "$treasury" ]]; then
+    treasury="$(account_for_public_key "$config" "$SORASWAP_TREASURY_PUBLIC_KEY_DEFAULT")" || return 1
+  fi
 
   if [[ -z "$treasury" ]]; then
     echo "no treasury account for $mode: set SORASWAP_TREASURY_ACCOUNT" >&2
@@ -5944,7 +6314,13 @@ treasury_account_for_mode() {
     echo "SORASWAP_TREASURY_ACCOUNT must differ from the signing authority for $mode: farms, referral and the bridge vault refuse transfers from an account to itself" >&2
     return 1
   fi
-  echo "$treasury"
+  typeset -g SORASWAP_ACTIVE_TREASURY_ACCOUNT="$treasury"
+  typeset -g SORASWAP_ACTIVE_TREASURY_GRANT_CONFIG="$grant_config"
+}
+
+treasury_account_for_mode() {
+  soraswap_select_treasury "$1" || return 1
+  print -r -- "$SORASWAP_ACTIVE_TREASURY_ACCOUNT"
 }
 
 account_exists() {
@@ -6472,7 +6848,8 @@ wait_for_asset_balance() {
 
   while (( attempt <= attempts )); do
     current="$(asset_value_for_account "$config" "$alias" "$account")"
-    if [[ "$current" == "$expected" ]]; then
+    # The account endpoint can preserve trailing fractional zeroes.
+    if [[ "$current" == "$expected" ]] || numeric_equal "$current" "$expected"; then
       echo "$current"
       return 0
     fi
@@ -6484,42 +6861,66 @@ wait_for_asset_balance() {
   return 1
 }
 
+is_generated_local_client() {
+  local config="$1"
+  [[ "$config" == "$DEFAULT_LOCAL_CLIENT" && -z "${SORASWAP_TORII_URL:-}${TORII_URL:-}" ]] || return 1
+  [[ -z "${CHAIN:-}${NETWORK_ID:-}${ACCOUNT_PROFILE:-}${ACCOUNT_CHAIN_DISCRIMINANT:-}${IROHA_ACCOUNT_CHAIN_DISCRIMINANT:-}" &&
+     -z "${ACCOUNT_PUBLIC_KEY:-}${ACCOUNT_PRIVATE_KEY:-}${ACCOUNT_PRIVATE_KEY_FILE:-}" &&
+     -z "${SORASWAP_ADDRESS_NETWORK_PREFIX:-}${SORASWAP_CHAIN_DISCRIMINANT:-}" ]] || return 1
+  if public_env_for_config "$config" >/dev/null; then
+    return 1
+  fi
+  [[ "$(config_toml_string_value "$config" chain)" == "00000000-0000-0000-0000-000000000000" \
+    && "$(config_toml_string_value "$config" torii_url)" =~ '^http://127\.0\.0\.1:[0-9]+/?$' ]]
+}
+
 ensure_asset_balance_min() {
   local config="$1"
   local alias="$2"
   local account="$3"
   local minimum="$4"
+  local treasury_mode="${5:-}"
   local current delta asset_id
 
-  asset_id="$(asset_definition_id_for_alias "$config" "$alias" 2>/dev/null || true)"
-  if [[ -n "$asset_id" ]]; then
-    current="$(asset_value_for_account_id "$config" "$asset_id" "$account")" || return 1
-  else
-    current="$(asset_value_for_account "$config" "$alias" "$account")" || return 1
+  # Use one resolved ID for the read and the write. An unresolved alias
+  # cannot establish that the mint target is distinct from the base asset.
+  asset_id="$(asset_definition_id_for_alias "$config" "$alias")" || return 1
+  [[ -n "$asset_id" ]] || return 1
+  if [[ "$alias" == "$SORASWAP_BASE_ASSET_ALIAS" && "$asset_id" != "$SORASWAP_XOR_ASSET_DEFINITION_ID" ]]; then
+    echo "base asset alias resolved to an unexpected definition" >&2
+    return 1
   fi
-  if (( current >= minimum )); then
+  current="$(asset_value_for_account_id "$config" "$asset_id" "$account")" || return 1
+  delta="$(soraswap_asset_shortfall "$minimum" "$current")" || return 1
+  if [[ "$delta" == 0 ]]; then
     echo "asset balance already sufficient: $alias -> $current"
     return 0
   fi
 
   if [[ "$alias" == "$SORASWAP_BASE_ASSET_ALIAS" ]]; then
+    # Kagami funds the client and grants the default treasury only a small
+    # genesis fee balance. Seed any shortfall from the generated local client.
+    if [[ "$treasury_mode" == local && "$account" != "$SORASWAP_AUTHORITY" \
+      && "$asset_id" == "$SORASWAP_XOR_ASSET_DEFINITION_ID" ]] && is_generated_local_client "$config"; then
+      transfer_asset_balance_between_accounts "$config" "$SORASWAP_AUTHORITY" "$account" "$asset_id" "$delta" || return 1
+      current="$(asset_value_for_account_id "$config" "$asset_id" "$account")" || return 1
+      delta="$(soraswap_asset_shortfall "$minimum" "$current")" || return 1
+      [[ "$delta" == 0 ]] && return 0
+    fi
     echo "$account requires at least $minimum funded $alias; its current balance is $current" >&2
     return 1
   fi
 
-  delta=$(( minimum - current ))
-  echo "mint asset balance: $alias +$delta -> $account"
-  if [[ -n "$asset_id" ]]; then
-    iroha_cli_with_authority_fee "$config" ledger asset mint \
-      --definition "$asset_id" \
-      --account "$account" \
-      --quantity "$delta"
-  else
-    iroha_cli_with_authority_fee "$config" ledger asset mint \
-      --definition-alias "$alias" \
-      --account "$account" \
-      --quantity "$delta"
+  if [[ "$asset_id" == "$SORASWAP_XOR_ASSET_DEFINITION_ID" \
+    || "$asset_id" == "$SORASWAP_TAIRA_XOR_ASSET_DEFINITION_ID" || "$alias" == "$SORASWAP_TAIRA_XOR_ASSET_ALIAS" ]]; then
+    echo "refusing to mint the DEX base asset" >&2
+    return 1
   fi
+  echo "mint asset balance: $alias +$delta -> $account"
+  iroha_cli_with_authority_fee "$config" ledger asset mint \
+    --definition "$asset_id" \
+    --account "$account" \
+    --quantity "$delta"
 }
 
 
@@ -6979,7 +7380,7 @@ submit_contract_view_expect() {
       latest_response="$response"
       expectation_response="$(jq -ce '
         if .ok == true and has("normalized_result") then
-          .result = .normalized_result
+          .wire_result = .result | .result = .normalized_result
         else
           error("current normalized contract view result is missing")
         end
@@ -7060,6 +7461,37 @@ normalize_contract_deploy_response_json() {
     return 1
   }
   jq -c . <<<"$response_json"
+}
+
+# Build contract inputs from the validated wire strings. normalized_result
+# rounds fractional reserves and LP shares to floating-point numbers.
+soraswap_dlmm_base_bin_quote_payload() {
+  local pool_view="$1" amount_in="$2"
+  jq -ce --arg amount_in "$amount_in" '
+    select(.ok == true) | .result
+    | select(length == 13 and .[0] == "1" and all(.[]; type == "string"))
+    | {
+        reserve_base: .[4], reserve_quote: .[5], amount_in: $amount_in,
+        fee_pips: .[2], bin_id: .[1], bin_step: .[3], input_is_base: "1",
+        min_reserve_base: .[9], min_reserve_quote: .[10], bin_liquidity_cap: .[12]
+      }
+  ' <<<"$pool_view"
+}
+
+soraswap_require_dlmm_position() {
+  local position_view="$1" position_id="$2" bin="$3" shares="$4"
+  if ! jq -e --arg bin "$bin" --arg shares "$shares" '
+    .ok == true and (.result | length == 7) and $shares != "0"
+    and .result[:3] == ["1", $bin, $shares]
+  ' <<<"$position_view" >/dev/null; then
+    echo "DLMM position $position_id does not match the expected $shares shares in bin $bin" >&2
+    return 1
+  fi
+}
+
+soraswap_dlmm_full_removal_payload() {
+  soraswap_require_dlmm_position "$@" || return 1
+  jq -cn --arg position_id "$2" --arg shares "$4" '{position_id: $position_id, shares: $shares}'
 }
 
 # Read the complete sparse index from a known registered bin. Numeric fields
@@ -7523,14 +7955,15 @@ committed_transaction_result_json() {
   local sleep_seconds="${4:-1}"
   local attempt=1
   local response tx_result
+  local projection="${5:-result}"
 
   soraswap_validate_poll_window "committed transaction result wait" "$attempts" "$sleep_seconds" || return 1
   while (( attempt <= attempts )); do
     if response="$(committed_transaction_lookup_json "$config" "$tx_hash" 2>/dev/null)"; then
-      tx_result="$(jq -sce '
+      tx_result="$(jq -sce --arg projection "$projection" '
         def input_index: type == "number" and floor == . and . >= 0 and . <= 4294967295;
         select(length == 1) | .[0]
-        | .output
+        | .output | .kind as $kind
         | if .kind == "network" and (.detail.input_index | input_index) then .detail.result
           elif .kind == "network_with_lifecycle" and (.detail.execution.input_index | input_index)
           then .detail.execution.result
@@ -7540,6 +7973,7 @@ committed_transaction_result_json() {
         | select(type == "object"
             and (keys == ["Ok", "batch_transfer_outcomes", "contract_events", "nexus_fee_receipt"]
               or keys == ["Err", "batch_transfer_outcomes", "contract_events", "nexus_fee_receipt"]))
+        | if $projection == "envelope" then {kind: $kind, result: .} else . end
       ' <<<"$response" 2>/dev/null || true)"
       if [[ -n "$tx_result" && "$tx_result" != "null" ]]; then
         printf '%s\n' "$tx_result"
@@ -7642,11 +8076,17 @@ soraswap_record_contract_call_trace() {
   printf '%s\n' "$trace_json" >> "$trace_file" 2>/dev/null || true
 }
 
+soraswap_nested_call_gas_ceiling() {
+  local ceiling="${SORASWAP_NESTED_CALL_GAS_CEILING:-50000000}"
+  soraswap_require_positive_integer_setting "SORASWAP_NESTED_CALL_GAS_CEILING" "$ceiling" || return 1
+  print -r -- "$ceiling"
+}
+
 soraswap_nested_call_gas_limit() {
   local config="$1" contract="$2" entrypoint="$3" payload="$4"
-  local ceiling="${SORASWAP_NESTED_CALL_GAS_CEILING:-50000000}" args simulation measured limit estimate=""
+  local ceiling args simulation measured limit estimate=""
   local -a payload_args=()
-  soraswap_require_positive_integer_setting "SORASWAP_NESTED_CALL_GAS_CEILING" "$ceiling" || return 1
+  ceiling="$(soraswap_nested_call_gas_ceiling)" || return 1
   if [[ "$payload" != "null" ]]; then
     args="$(jq -cSe . <<<"$payload")" || return 1
     payload_args=(--args "$args")
@@ -7689,12 +8129,46 @@ soraswap_nested_call_gas_limit() {
   done
 }
 
+# A negative probe needs the declared error from the committed entrypoint.
+# Transport failures, transaction expiry and unrelated ledger errors all fail it.
+expect_contract_call_rejection() {
+  local expected="$1" contract_id="$2" entrypoint="$3" payload_json="${4:-null}"
+  [[ -n "$expected" ]] || return 1
+  call_contract_and_wait "$config" "$contract_id" "$entrypoint" "$payload_json" "" "" "$expected"
+}
+
+soraswap_verify_committed_rejection() {
+  local config="$1" hash="$2" attempts="$3" expected="$4" envelope reason decoded
+  envelope="$(committed_transaction_result_json "$config" "$hash" "$attempts" 1 envelope)" || return 1
+  if ! reason="$(jq -ce '
+      select((.result.Err | type == "string" and length > 0)
+        and (.result.batch_transfer_outcomes | type == "array")
+        and (.result.contract_events | type == "array")
+        and (.result.nexus_fee_receipt == null or (.result.nexus_fee_receipt | type == "object")))
+      | {kind, reason: .result.Err}
+    ' <<<"$envelope")"; then
+    echo "expected $expected but transaction $hash has no committed rejection" >&2
+    return 1
+  fi
+  ensure_soraswap_contract_deploy_bin || return 1
+  decoded="$("$SORASWAP_ACTIVE_CONTRACT_DEPLOY_BIN" contract-rejection --config "$config" <<<"$reason")" || return 1
+  if ! jq -e --arg expected "$expected" '
+    .contract == ($expected | split("::")[0]) and (.code | type == "number")
+    and "\(.error_type)::\(.name) (\(.code))" == $expected
+  ' <<<"$decoded" >/dev/null; then
+    echo "transaction $hash did not reject with $expected" >&2
+    return 1
+  fi
+  print -r -- "$expected tx=$hash"
+}
+
 call_contract_and_wait() {
   local config="$1"
   local contract_id="$2"
   local entrypoint="$3"
   local payload_json="${4:-null}"
   local gas_limit="${5:-$SORASWAP_SMOKE_GAS_LIMIT}"
+  local expected_rejection="${7:-}"
   local response redacted_response tx_hash committed_hash terminal_json terminal_status terminal_source tx_result pipeline_json pipeline_kind
   local status_retry_count status_attempt tx_committed_wait_secs queued_stall_max_ms health_status
 
@@ -7770,6 +8244,26 @@ call_contract_and_wait() {
   done
 
   terminal_source="$(jq -r '.source' <<<"$terminal_json")"
+  if [[ -n "$expected_rejection" ]]; then
+    case "$terminal_source" in
+      committed)
+        if ! jq -e '.transaction_result.Err != null' <<<"$terminal_json" >/dev/null; then
+          echo "$contract_id.$entrypoint expected $expected_rejection but committed without a rejection ($tx_hash)" >&2
+          return 1
+        fi
+        ;;
+      pipeline)
+        pipeline_kind="$(pipeline_status_kind_from_json "$(jq -c '.status' <<<"$terminal_json")")" || return 1
+        case "$pipeline_kind" in
+          Rejected|Applied|Committed) ;;
+          *) echo "cannot confirm $expected_rejection from pipeline status $pipeline_kind" >&2; return 1 ;;
+        esac
+        ;;
+      *) echo "unexpected transaction wait source for $tx_hash" >&2; return 1 ;;
+    esac
+    soraswap_verify_committed_rejection "$config" "$committed_hash" "$tx_committed_wait_secs" "$expected_rejection"
+    return $?
+  fi
   case "$terminal_source" in
     pipeline)
       pipeline_json="$(jq -c '.status' <<<"$terminal_json")"
@@ -8892,15 +9386,24 @@ canonical_permission_json() {
 }
 
 encode_local_bootstrap_operator_grants() (
-  local config="$1" account_id="$2" missing="$3" tmp_config iroha_bin permission
+  local config="$1" account_id="$2" missing="$3" tmp_config iroha_bin permission exit_code=0
   ensure_iroha_cli_bin || return 1
   iroha_bin="${SORASWAP_ACTIVE_IROHA_CLI_BIN:-$SORASWAP_IROHA_ROOT/target/debug/iroha}"
   tmp_config="$(materialize_cli_compatible_config "$config")" || return 1
-  trap 'unlink "$tmp_config"' EXIT
-  for permission in "${(@f)missing}"; do
-    "$iroha_bin" --machine --config "$tmp_config" --emit-instructions account permission grant \
-      --id "$account_id" <<<"$permission" || return 1
-  done
+  {
+    for permission in "${(@f)missing}"; do
+      if ! "$iroha_bin" --machine --config "$tmp_config" --emit-instructions account permission grant \
+        --id "$account_id" <<<"$permission"; then
+        exit_code=1
+        break
+      fi
+    done
+  } always {
+    if ! soraswap_cleanup_owned_file "$tmp_config"; then
+      exit_code=1
+    fi
+  }
+  return "$exit_code"
 )
 
 ensure_local_bootstrap_operator_permissions() {
@@ -9284,6 +9787,31 @@ soraswap_disable_trigger() {
   soraswap_set_trigger_enabled "$1" "$2" false
 }
 
+# Trigger edits and the active list can become visible at different times.
+# Wait for the requested IDs only, without resubmitting a state change.
+soraswap_wait_for_trigger_activity() {
+  local config="$1" expected="$2" active attempt=1
+  local attempts="${SORASWAP_TRIGGER_LIST_RETRY_ATTEMPTS:-5}"
+  local delay="${SORASWAP_TRIGGER_LIST_RETRY_DELAY_SECS:-1}"
+  shift 2
+  (( $# )) || return 0
+  soraswap_require_positive_integer_setting SORASWAP_TRIGGER_LIST_RETRY_ATTEMPTS "$attempts" || return 1
+  soraswap_require_nonnegative_number_setting SORASWAP_TRIGGER_LIST_RETRY_DELAY_SECS "$delay" || return 1
+  while (( attempt <= attempts )); do
+    if active="$(soraswap_iroha_trigger_list_array_json "$config" 1)" \
+      && jq -e --argjson expected "$expected" --args '
+        . as $active | all($ARGS.positional[]; . as $id | (($active | index($id)) != null) == $expected)
+      ' "$@" <<<"$active" >/dev/null; then
+      return 0
+    fi
+    (( attempt == attempts )) && break
+    sleep "$delay"
+    attempt=$(( attempt + 1 ))
+  done
+  echo "could not confirm active=$expected for trigger(s) $*" >&2
+  return 1
+}
+
 soraswap_expected_trigger_ids_json() {
   local trigger_scope="${1:-${SORASWAP_EXPECTED_TRIGGER_SCOPE:-${SORASWAP_DEPLOY_SCOPE:-${SORASWAP_SMOKE_SCOPE:-full}}}}"
 
@@ -9431,67 +9959,86 @@ soraswap_prove_epoch_auction_native_close() {
   local contract_id="$2"
   local gas_limit="${3:-${SORASWAP_SMOKE_GAS_LIMIT:-50000000}}"
   local initial_view initial_result final_view final_result trigger_detail active_triggers_json
-  local epoch_status end_slot last_close enabled_ok waited ticked
+  local epoch_status start_slot end_slot last_close waited close_rounds due_slot committed_slot
 
   if ! initial_view="$(submit_contract_view "$config" "$contract_id" epoch_state "$gas_limit")"; then
     echo "failed to query epoch auction state before native close proof" >&2
     return 1
   fi
-  initial_result="$(contract_view_result_json "$initial_view")"
-  epoch_status="$(jq -r 'if type == "array" then (.[1] // 0) else 0 end' <<<"$initial_result")"
-  end_slot="$(jq -r 'if type == "array" then (.[3] // 0) else 0 end' <<<"$initial_result")"
-  if [[ -z "$epoch_status" || "$epoch_status" == "null" || "$epoch_status" != <-> ]]; then
-    epoch_status=0
-  fi
-  if [[ -z "$end_slot" || "$end_slot" == "null" || "$end_slot" != <-> ]]; then
-    end_slot=0
+  initial_result="$(soraswap_numeric_tuple_json "$initial_view")" || return 1
+  # Use the canonical wire integers for comparisons, including at u64 heights.
+  epoch_status="$(jq -er '.result
+    | select(length == 11 and (.[0] | test("^[1-9][0-9]*$")))
+    | select((.[1] == "1" and .[10] == "0") or .[1] == "2") | .[1]' <<<"$initial_view")" || {
+    echo "epoch auction native close requires a configured epoch" >&2
+    return 1
+  }
+  start_slot="$(jq -er '.result[2]' <<<"$initial_view")" || return 1
+  end_slot="$(jq -er '.result[3]' <<<"$initial_view")" || return 1
+  if ! soraswap_block_height_gte 18446744073709551615 "$end_slot" \
+    || ! soraswap_block_height_gte "$start_slot" 0 || soraswap_block_height_gte "$start_slot" "$end_slot"; then
+    echo "epoch auction native close requires a valid interval" >&2
+    return 1
   fi
 
   waited=0
-  ticked=0
-  if (( epoch_status == 1 && end_slot > 0 )); then
-    soraswap_wait_for_block_height_at_least \
-      "$config" \
-      "$end_slot" \
-      "epoch auction native close" \
-      "${SORASWAP_EPOCH_AUCTION_CLOSE_WAIT_ATTEMPTS:-120}" \
-      1
+  close_rounds=0
+  due_slot="$end_slot"
+  if [[ "$epoch_status" == 1 ]]; then
     waited=1
-    soraswap_submit_block_height_tick "$config" "epoch-auction-native-close" || true
-    ticked=1
   fi
+  # The trigger evaluates part of the price grid in each block, and the epoch
+  # stays active until the block after the last price. The largest book on the
+  # largest grid needs 65 blocks.
+  while true; do
+    if (( waited == 1 )); then
+      soraswap_wait_for_block_height_at_least \
+        "$config" \
+        "$due_slot" \
+        "epoch auction native close" \
+        "${SORASWAP_EPOCH_AUCTION_CLOSE_WAIT_ATTEMPTS:-120}" \
+        1 || return $?
+      close_rounds=$(( close_rounds + 1 ))
+    fi
+    if ! final_view="$(submit_contract_view "$config" "$contract_id" epoch_state "$gas_limit")"; then
+      echo "failed to query epoch auction state after native close proof" >&2
+      return 1
+    fi
+    # Anything but the same open epoch goes to the terminal checks below.
+    jq -e --argjson initial "$initial_view" \
+      '.result[1] == "1" and .result[0:7] == $initial.result[0:7]' \
+      >/dev/null 2>&1 <<<"$final_view" || break
+    if (( close_rounds >= 65 )); then
+      echo "epoch auction is still open after $close_rounds native close blocks from end slot $end_slot" >&2
+      return 1
+    fi
+    committed_slot="$(soraswap_current_block_height "$config")" || return 1
+    soraswap_block_height_gte "$committed_slot" "$due_slot" || committed_slot="$due_slot"
+    due_slot="$(soraswap_offset_block_height "$committed_slot" 1)" || return 1
+  done
 
-  if ! final_view="$(submit_contract_view "$config" "$contract_id" epoch_state "$gas_limit")"; then
-    echo "failed to query epoch auction state after native close proof" >&2
+  final_result="$(soraswap_numeric_tuple_json "$final_view")" || return 1
+  last_close="$(jq -er --argjson initial "$initial_view" '
+    $initial.result as $before | .result
+    | select(length == 11 and .[1] == "2" and .[0] == $before[0] and .[2:7] == $before[2:7])
+    | select($before[1] == "1" or . == $before) | .[10]' <<<"$final_view")" || {
+    echo "epoch auction native trigger did not close the same configured epoch" >&2
+    return 1
+  }
+  if ! soraswap_block_height_gte 18446744073709551615 "$last_close" \
+    || ! soraswap_block_height_gte "$last_close" "$end_slot"; then
+    echo "invalid epoch auction close slot $last_close for end slot $end_slot" >&2
     return 1
   fi
-  final_result="$(contract_view_result_json "$final_view")"
-  trigger_detail="$(soraswap_trigger_detail_summary_json "$config" "soraswap_epoch_auction_close")"
+  trigger_detail="$(soraswap_trigger_detail_summary_json "$config" "soraswap_epoch_auction_close")" || return 1
+  if ! jq -e '.registered == true and .id == "soraswap_epoch_auction_close" and .trigger.id == .id' \
+    >/dev/null <<<"$trigger_detail"; then
+    echo "could not verify the registered epoch auction close trigger" >&2
+    return 1
+  fi
   active_triggers_json="$(soraswap_iroha_trigger_list_array_json "$config" 1)" || return 1
-  epoch_status="$(jq -r 'if type == "array" then (.[1] // 0) else 0 end' <<<"$final_result")"
-  last_close="$(jq -r 'if type == "array" then (.[10] // 0) else 0 end' <<<"$final_result")"
-  if [[ -z "$epoch_status" || "$epoch_status" == "null" || "$epoch_status" != <-> ]]; then
-    epoch_status=0
-  fi
-  if [[ -z "$last_close" || "$last_close" == "null" || "$last_close" != <-> ]]; then
-    last_close=0
-  fi
-
-  if (( epoch_status != 2 )); then
-    echo "epoch auction native trigger did not close the epoch; status=$epoch_status" >&2
-    return 1
-  fi
-  if (( end_slot > 0 && last_close < end_slot )); then
-    echo "epoch auction close slot $last_close is before end slot $end_slot" >&2
-    return 1
-  fi
-  if jq -e --arg trigger_id "soraswap_epoch_auction_close" 'index($trigger_id) == null' \
+  if ! jq -e --arg trigger_id "soraswap_epoch_auction_close" 'index($trigger_id) == null' \
     >/dev/null 2>&1 <<<"$active_triggers_json"; then
-    enabled_ok=1
-  else
-    enabled_ok=0
-  fi
-  if (( enabled_ok != 1 )); then
     echo "epoch auction native trigger remained active after close" >&2
     return 1
   fi
@@ -9503,12 +10050,12 @@ soraswap_prove_epoch_auction_native_close() {
     --argjson active_triggers "$active_triggers_json" \
     --argjson end_slot "$end_slot" \
     --argjson waited "$waited" \
-    --argjson ticked "$ticked" \
+    --argjson close_rounds "$close_rounds" \
     '{
       ok: true,
       end_slot: $end_slot,
       waited_for_due_slot: ($waited == 1),
-      submitted_final_tick: ($ticked == 1),
+      close_rounds: $close_rounds,
       before_state: $before,
       after_state: $after,
       trigger: $trigger,
@@ -9538,9 +10085,14 @@ soraswap_execute_trigger() {
     printf '%s\n' "$(soraswap_redact_sensitive_text "$output")" >&2
     return 1
   fi
-  tx_hash="$(jq -er '.hash | select(type == "string" and length > 0)' <<<"$output" 2>/dev/null || true)"
-  if [[ -z "$tx_hash" ]]; then
-    echo "trigger execute output did not contain the current top-level hash field: $(soraswap_redact_sensitive_text "$output")" >&2
+  # The CLI waits for Applied by default. A submit-only receipt or a receipt
+  # for a different trigger cannot establish this execution.
+  if ! tx_hash="$(jq -ser --arg id "$trigger_id" '
+      select(length == 1) | .[0]
+      | select(.trigger_id == $id and .finalized == true and .terminal_kind == "Applied")
+      | .hash | select(type == "string" and length == 64 and test("^[0-9a-f]{64}$") and . != ("0" * 64))
+    ' <<<"$output" 2>/dev/null)"; then
+    echo "trigger execute did not return a finalized Applied receipt for $trigger_id with a valid transaction hash" >&2
     return 1
   fi
   printf '%s\n' "$tx_hash"
@@ -9557,12 +10109,12 @@ soraswap_collect_trigger_completions() {
   soraswap_require_positive_integer_setting "trigger completion limit" "$limit" || return 1
 
   to_height="$(soraswap_current_block_height "$config")" || return 1
-  if [[ "$to_height" != <1-> ]]; then
+  if ! soraswap_block_height_gte "$to_height" 1; then
     jq -cn --argjson limit "$limit" --argjson scan_limit_blocks "$scan_limit_blocks" \
       '{limit: $limit, scan_limit_blocks: $scan_limit_blocks, error: "no committed height for trigger completion history"}'
     return 0
   fi
-  from_height=$(( to_height >= scan_limit_blocks ? to_height - scan_limit_blocks + 1 : 1 ))
+  from_height="$(soraswap_offset_block_height "$to_height" "-$scan_limit_blocks" 1)" || return 1
   args=(trigger completed list --from-height "$from_height" --to-height "$to_height" --limit "$limit")
   if [[ -n "$trigger_id" ]]; then
     args+=(--id "$trigger_id")
@@ -9784,6 +10336,7 @@ ensure_launchpad_token_issuance_domain() {
 smoke_launchpad_token_creation() {
   local config="$1" factory_contract="$2" payment_asset="$3" run_id="$4"
   local domain subject sale asset current_slot payload tx response state definition factory_balance surplus_balance
+  local claim_start claim_end
   domain="$(ensure_launchpad_token_issuance_domain "$config" "$factory_contract")" || return 1
   subject="$(contract_subject_account_for_literal "$config" "$factory_contract")" || return 1
   sale="token_smoke_${run_id}"
@@ -9791,10 +10344,12 @@ smoke_launchpad_token_creation() {
   asset="$("$SORASWAP_ACTIVE_CONTRACT_DEPLOY_BIN" asset-id --config "$config" \
     --domain "$domain" --name "$sale" | jq -er 'select(type == "string" and length > 0)')" || return 1
   current_slot="$(soraswap_current_block_height "$config")" || return 1
-  [[ "$current_slot" == <-> ]] || return 1
+  soraswap_block_height_gte "$current_slot" 1 || return 1
+  claim_start="$(soraswap_offset_block_height "$current_slot" 1000)" || return 1
+  claim_end="$(soraswap_offset_block_height "$current_slot" 2000)" || return 1
   payload="$(jq -cn --arg sale "$sale" --arg domain "$domain" --arg asset "$asset" \
     --arg payment "$payment_asset" --arg treasury "$SORASWAP_AUTHORITY" \
-    --arg start "$(( current_slot + 1000 ))" --arg end "$(( current_slot + 2000 ))" \
+    --arg start "$claim_start" --arg end "$claim_end" \
     '{sale:$sale,owning_domain:$domain,sale_asset:$asset,payment_asset:$payment,treasury:$treasury,
       initial_supply:"150",claim_inventory:"100",seed_inventory:"25",unit_price:"1",
       soft_cap:"1",hard_cap:"100",claim_start_slot:$start,claim_end_slot:$end}')" || return 1

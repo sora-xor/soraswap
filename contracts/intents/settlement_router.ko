@@ -38,7 +38,8 @@ seiyaku IntentSettlementRouter {
     fn checked_asset_scale(AssetDefinitionId _ asset, quantity _ amount) -> int {
         let definition = ledger::query::asset_definition(asset).expect(IntentError::AssetDefinitionMissing);
         let scale = definition.numeric_scale.unwrap_or(28);
-        require(amount.div_round(divisor: 1, scale: scale, mode: Rounding::floor) == amount, IntentError::InvalidAssetPrecision);
+        require(amount.div_round(divisor: 1, scale: scale, mode: Rounding::floor) == amount,
+                            IntentError::InvalidAssetPrecision);
         return scale;
     }
 
@@ -66,6 +67,15 @@ seiyaku IntentSettlementRouter {
                 amount: amount,
             );
         }
+        prove(forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == asset ? amount : 0)
+                    + (who == destination && coin == asset ? amount : 0)));
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn assert_intent_exists(Name intent_id) {
@@ -122,7 +132,22 @@ seiyaku IntentSettlementRouter {
         int solver_fee_bps,
         int deadline_slot,
         int nonce,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(IntentStatus.get(key: intent_id).unwrap_or(default: 0) == 1)
+        ensures(match IntentOwner.get(key: intent_id) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(IntentAmountIn.get(key: intent_id).unwrap_or(default: 0) == amount_in)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == input_asset ? amount_in : 0)
+                    + (who == RouterCustodyAccount && coin == input_asset ? amount_in : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(!IntentOwner.contains(key: intent_id), IntentError::IntentAlreadyExists);
         require(input_asset != output_asset, IntentError::IdenticalAssets);
         require(amount_in > 0, IntentError::InvalidAmountIn);
@@ -151,7 +176,26 @@ seiyaku IntentSettlementRouter {
         IntentFillSlot[intent_id] = 0;
     }
 
-    kotoage fn cancel_intent(Name intent_id) authorize(AssetOps) {
+    kotoage fn cancel_intent(Name intent_id) authorize(AssetOps)
+        ensures(old(IntentStatus.get(key: intent_id).unwrap_or(default: 0)) == 1)
+        ensures(IntentStatus.get(key: intent_id).unwrap_or(default: 0) == 3)
+        ensures(match old(IntentOwner.get(key: intent_id)) { Option::some(owner) => owner == context::authority(), Option::none => false, })
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == RouterCustodyAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) : 0)
+                    + (who == context::authority() && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_intent_owner(intent_id: intent_id);
         assert_intent_complete(intent_id: intent_id);
         require(
@@ -172,7 +216,78 @@ seiyaku IntentSettlementRouter {
         IntentStatus[intent_id] = 3;
     }
 
-    kotoage fn fill_intent(Name intent_id, quantity amount_out) authorize(AssetOps) {
+    kotoage fn fill_intent(Name intent_id, quantity amount_out) authorize(AssetOps)
+        ensures(IntentStatus.get(key: intent_id).unwrap_or(default: 0) == 2)
+        ensures(
+            IntentAmountOut.get(key: intent_id).unwrap_or(default: 0) >= old(IntentMinOut.get(key:
+                intent_id).unwrap_or(default: 0))
+        )
+        ensures(
+            IntentSolverFee.get(key: intent_id).unwrap_or(default: 0) <= old(IntentAmountIn.get(key:
+                intent_id).unwrap_or(default: 0))
+        )
+        ensures(old(IntentStatus.get(key: intent_id).unwrap_or(default: 0)) == 1)
+        ensures(
+            IntentFillSlot.get(key: intent_id).unwrap_or(default: 0) <= old(IntentDeadlineSlot.get(key:
+                intent_id).unwrap_or(default: 0))
+        )
+        // The solver can be the owner or the fee recipient. Keep each payment leg
+        // in both cases so coincident accounts receive their net change.
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(who == context::authority(),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::authority() && coin == IntentOutputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? amount_out : 0)
+                        + (who == IntentOwner.get(key: intent_id).unwrap_or(default: context::authority()) &&
+                            coin == IntentOutputAsset.get(key: intent_id).unwrap_or(default: coin) ?
+                            amount_out : 0)
+                        - (who == RouterCustodyAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? (IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) - IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0)) : 0)
+                        + (who == context::authority() && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? (IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) - IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0)) : 0)
+                        - (who == RouterCustodyAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0) : 0)
+                        + (who == RouterFeeAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0) : 0)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(who != context::authority(),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == context::authority() && coin == IntentOutputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? amount_out : 0)
+                        + (who == IntentOwner.get(key: intent_id).unwrap_or(default: context::authority()) &&
+                            coin == IntentOutputAsset.get(key: intent_id).unwrap_or(default: coin) ?
+                            amount_out : 0)
+                        - (who == RouterCustodyAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? (IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) - IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0)) : 0)
+                        + (who == context::authority() && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? (IntentAmountIn.get(key:
+                            intent_id).unwrap_or(default: 0) - IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0)) : 0)
+                        - (who == RouterCustodyAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0) : 0)
+                        + (who == RouterFeeAccount && coin == IntentInputAsset.get(key:
+                            intent_id).unwrap_or(default: coin) ? IntentSolverFee.get(key:
+                            intent_id).unwrap_or(default: 0) : 0)))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_intent_complete(intent_id: intent_id);
         require(
             IntentStatus.get(key: intent_id).unwrap_or(default: 0) == 1,
@@ -188,11 +303,15 @@ seiyaku IntentSettlementRouter {
             IntentError::IntentExpired,
         );
         let solver = context::authority();
+        // Custody may only release the input. At a full fee the solver's
+        // input transfer is zero, so its self-transfer check would not run.
+        require(solver != RouterCustodyAccount, IntentError::SelfTransfer);
         let owner = intent_owner(intent_id: intent_id);
         let amount_in = IntentAmountIn.get(key: intent_id).unwrap_or(default: 0);
         let input_asset = IntentInputAsset.get(key: intent_id).expect(IntentError::IntentIncomplete);
         let output_asset = IntentOutputAsset.get(key: intent_id).expect(IntentError::IntentIncomplete);
-        let fee = solver_fee(amount_in, IntentSolverFeeBps.get(key: intent_id).unwrap_or(default: 0), checked_asset_scale(input_asset, amount_in));
+        let fee = solver_fee(amount_in, IntentSolverFeeBps.get(key: intent_id).unwrap_or(default: 0),
+                            checked_asset_scale(input_asset, amount_in));
         let solver_input = amount_in - fee;
         checked_asset_scale(output_asset, amount_out);
         // An owner filling their own intent delivers the output to themselves.

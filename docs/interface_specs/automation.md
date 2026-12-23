@@ -23,7 +23,9 @@ Notes:
 - Job ownership is bound to `authority()` at `enqueue`; caller identity is no longer passed through the public ABI.
 - `assign_executor` plus `dispatch_job` add an executor-bound path for off-chain workers while still allowing the owner to run the job when no explicit executor is stored.
 - `configure_cron` plus `complete_run` model recurring jobs by re-queueing work at `block_height() + interval_slots` instead of forcing every successful run into a terminal done state.
+- `max_retries` limits the retries of one run. `complete_run` sets the retry count of a recurring job back to `0`, so the next run has the full limit again.
 - `mark_running` and `dispatch_job` share the same runner checks and state transition semantics.
 - `mark_done` and `complete_run` require a running job. A queued job cannot be completed without a runner dispatch first.
 - `retry()` reschedules from the current block height and no longer accepts caller-supplied slot input.
+- `resume_job` requeues a paused job. A future start, retry or recurring run keeps its scheduled slot, including a slot set by `configure_job` during the pause. A job already due can run in the resume block.
 - `mirror_job` is a `view fn` consumed through `/v1/contracts/view`.

@@ -312,9 +312,8 @@ fi
 if soraswap_client_config_has_placeholder_values "$config_abs"; then
   fail_with_setup_hint "Taira client config still contains example credentials or local endpoints"
 fi
-if taira_chain_blocker="$(testnet_client_config_unexpected_chain_blocker_message "$config_abs" 2>/dev/null || true)" \
-  && [[ -n "$taira_chain_blocker" ]]; then
-  fail_with_setup_hint "$taira_chain_blocker"
+if ! taira_chain_blocker="$(soraswap_require_taira_client_config "$config_abs" 2>&1)"; then
+  fail_with_setup_hint "${taira_chain_blocker:-Taira client config failed identity validation}"
 fi
 
 [[ "${SORASWAP_ALLOW_TESTNET_MUTATIONS:-}" == "1" ]] || \

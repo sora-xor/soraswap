@@ -41,7 +41,8 @@ class EpochAuctionModel {
   };
   private readonly orders = new Map<string, AuctionOrder>();
   private readonly closedEpochs = new Map<number, Clearing>();
-  private orderCount = 0;
+  private readonly books = new Map<number, AuctionOrder[]>();
+  private readonly freeSlots: number[] = [];
 
   configureEpoch(
     id: number,
@@ -74,7 +75,8 @@ class EpochAuctionModel {
       maxOrders,
       clearing: { tick: 0, matchedBase: 0, bidBase: 0, askBase: 0, scannedTicks: 0 }
     };
-    this.orderCount = 0;
+    this.books.set(id, []);
+    this.freeSlots.length = 0;
   }
 
   submit(input: { id: string; owner: string; side: AuctionSide; amount: number; limitTick: number; slot: number }): void {
@@ -85,11 +87,12 @@ class EpochAuctionModel {
     if (input.limitTick < this.epoch.lowerTick || input.limitTick > this.epoch.upperTick
       || (input.limitTick - this.epoch.lowerTick) % this.epoch.tickStep !== 0) throw new Error("limit outside tick grid");
     if (this.orders.has(input.id)) throw new Error("order exists");
-    if (this.orderCount >= this.epoch.maxOrders) throw new Error("epoch order cap");
+    const book = this.books.get(this.epoch.id)!;
+    if (book.length - this.freeSlots.length >= this.epoch.maxOrders) throw new Error("epoch order cap");
     if (input.slot < this.epoch.startSlot) throw new Error("epoch not started");
     if (input.slot >= this.epoch.endSlot) throw new Error("epoch closed");
 
-    this.orders.set(input.id, {
+    const order: AuctionOrder = {
       epoch: this.epoch.id,
       id: input.id,
       owner: input.owner,
@@ -101,8 +104,9 @@ class EpochAuctionModel {
       quoteOut: 0,
       baseRefund: 0,
       quoteRefund: 0
-    });
-    this.orderCount += 1;
+    };
+    this.orders.set(input.id, order);
+    book[this.freeSlots.pop() ?? book.length] = order;
   }
 
   cancel(orderId: string, owner: string): void {
@@ -111,6 +115,7 @@ class EpochAuctionModel {
     if (order.status !== "active") throw new Error("order not active");
     if (order.epoch !== this.epoch.id || this.epoch.status !== "active") throw new Error("epoch not active");
     order.status = "cancelled";
+    this.freeSlots.push(this.books.get(order.epoch)!.indexOf(order));
     if (order.side === "bid") {
       order.quoteRefund = order.amount;
     } else {
@@ -143,17 +148,18 @@ class EpochAuctionModel {
         order.baseRefund = order.amount;
       }
     } else {
-      const capacity = (entry: AuctionOrder) => entry.side === "bid"
-        ? this.baseCapacityForBid(entry.amount, clearing.tick) : entry.amount;
+      const lot = this.baseLot(clearing.tick);
       let prior = 0;
-      for (const entry of this.orders.values()) {
+      for (const entry of this.books.get(order.epoch)!) {
         if (entry.id === order.id) break;
-        if (entry.epoch === order.epoch && entry.side === order.side && entry.status !== "cancelled"
-          && this.crosses(entry, clearing.tick)) prior += capacity(entry);
+        if (entry.side === order.side && entry.status !== "cancelled"
+          && this.crosses(entry, clearing.tick)) prior += this.baseCapacity(entry, clearing.tick, lot);
       }
       const total = order.side === "bid" ? clearing.bidBase : clearing.askBase;
-      const before = Math.floor(prior * clearing.matchedBase / total);
-      const after = Math.floor((prior + capacity(order)) * clearing.matchedBase / total);
+      const matchedLots = clearing.matchedBase / lot;
+      const filledPrefix = (capacity: number) => Math.floor(capacity * matchedLots / total) * lot;
+      const before = filledPrefix(prior);
+      const after = filledPrefix(prior + this.baseCapacity(order, clearing.tick, lot));
       order.baseOut = after - before;
       const quote = this.quoteForBase(after, clearing.tick) - this.quoteForBase(before, clearing.tick);
       if (order.side === "bid") {
@@ -195,21 +201,25 @@ class EpochAuctionModel {
       scannedTicks++;
     }
     if (bestVolume === 0) return { tick: 0, bidBase: 0, askBase: 0, matchedBase: 0, scannedTicks };
-    const tick = first + Math.floor((last - first) / this.epoch.tickStep / 2) * this.epoch.tickStep;
-    return { tick, ...this.totalsAtTick(tick), scannedTicks };
+    // Different lot sizes can leave a worse tick between two tied winners.
+    const midpoint = first + Math.floor((last - first) / this.epoch.tickStep / 2) * this.epoch.tickStep;
+    const totals = this.totalsAtTick(midpoint);
+    if (totals.matchedBase === bestVolume && Math.abs(totals.bidBase - totals.askBase) === bestImbalance) {
+      return { tick: midpoint, ...totals, scannedTicks };
+    }
+    return { tick: first, ...this.totalsAtTick(first), scannedTicks };
   }
 
   private totalsAtTick(tick: number): { bidBase: number; askBase: number; matchedBase: number } {
+    const lot = this.baseLot(tick);
     let bidBase = 0;
     let askBase = 0;
-    for (const order of this.orders.values()) {
-      if (order.epoch !== this.epoch.id || order.status !== "active") continue;
+    for (const order of this.books.get(this.epoch.id)!) {
+      if (order.status !== "active") continue;
       if (!this.crosses(order, tick)) continue;
-      if (order.side === "bid") {
-        bidBase += this.baseCapacityForBid(order.amount, tick);
-      } else {
-        askBase += order.amount;
-      }
+      const capacity = this.baseCapacity(order, tick, lot);
+      if (order.side === "bid") bidBase += capacity;
+      else askBase += capacity;
     }
     return { bidBase, askBase, matchedBase: Math.min(bidBase, askBase) };
   }
@@ -218,8 +228,13 @@ class EpochAuctionModel {
     return order.side === "bid" ? order.limitTick >= tick : order.limitTick <= tick;
   }
 
-  private baseCapacityForBid(quoteAmount: number, tick: number): number {
-    return Math.floor((quoteAmount * 1_000_000) / tick);
+  private baseLot(tick: number): number {
+    return Math.ceil(1_000_000 / tick);
+  }
+
+  private baseCapacity(order: AuctionOrder, tick: number, lot: number): number {
+    const base = order.side === "bid" ? Math.floor(order.amount * 1_000_000 / tick) : order.amount;
+    return Math.floor(base / lot) * lot;
   }
 
   private quoteForBase(baseAmount: number, tick: number): number {
@@ -244,21 +259,25 @@ type TwammOrder = {
   minTotalOut: number;
   intervalSlots: number;
   nextSlot: number;
+  suspect: boolean;
+  skips: number;
   inputIsBase: number;
   status: "active" | "complete" | "cancelled";
 };
 
 class TwammModel {
   private readonly orders = new Map<string, TwammOrder>();
-  private readonly orderIds: string[] = [];
+  private readonly slots: (TwammOrder | undefined)[] = new Array(64);
   private scanCursor = 0;
 
-  constructor(private cadenceSlots: number, private maxOrdersPerTick: number, private enabled: boolean) {}
+  constructor(private cadenceSlots: number, private maxOrdersPerTick: number, private enabled: boolean) {
+    this.configure(cadenceSlots, maxOrdersPerTick, enabled);
+  }
 
   configure(cadenceSlots: number, maxOrdersPerTick: number, enabled: boolean): void {
-    if (cadenceSlots < 0) throw new Error("invalid cadence");
+    if (cadenceSlots <= 0) throw new Error("invalid cadence");
     if (maxOrdersPerTick <= 0) throw new Error("invalid max orders");
-    if (maxOrdersPerTick > 16) throw new Error("max orders too high");
+    if (maxOrdersPerTick > this.slots.length) throw new Error("max orders too high");
     this.cadenceSlots = cadenceSlots;
     this.maxOrdersPerTick = maxOrdersPerTick;
     this.enabled = enabled;
@@ -278,11 +297,13 @@ class TwammModel {
     if (this.orders.has(input.id)) throw new Error("twamm order exists");
     if (input.inputIsBase !== 0 && input.inputIsBase !== 1) throw new Error("invalid direction");
     if (input.totalIn <= 0) throw new Error("invalid total in");
-    if (input.sliceIn <= 0) throw new Error("invalid slice in");
+    if (input.sliceIn <= 0 || input.sliceIn > input.totalIn) throw new Error("invalid slice in");
     if (input.minTotalOut < 0) throw new Error("invalid min total out");
     if (input.intervalSlots <= 0) throw new Error("invalid interval");
     if (input.startSlot < 0) throw new Error("invalid start slot");
-    this.orders.set(input.id, {
+    const index = this.slots.findIndex(order => order?.status !== "active");
+    if (index < 0) throw new Error("twamm order cap");
+    const order: TwammOrder = {
       id: input.id,
       owner: input.owner,
       inputIsBase: input.inputIsBase,
@@ -294,30 +315,37 @@ class TwammModel {
       minTotalOut: input.minTotalOut,
       intervalSlots: input.intervalSlots,
       nextSlot: input.startSlot,
+      suspect: false,
+      skips: 0,
       status: "active"
-    });
-    this.orderIds.push(input.id);
+    };
+    this.orders.set(input.id, order);
+    this.slots[index] = order;
   }
 
   tick(slot: number, lastTickSlot: number, fillBps = 9_700): { scanned: number; processed: number } {
     if (!this.enabled) return { scanned: 0, processed: 0 };
-    if (this.cadenceSlots > 0 && lastTickSlot > 0 && slot < lastTickSlot + this.cadenceSlots) {
-      return { scanned: 0, processed: 0 };
-    }
+    const due = lastTickSlot + this.cadenceSlots;
+    if (slot < due) return { scanned: 0, processed: 0 };
 
     let scanned = 0;
     let processed = 0;
-    if (this.scanCursor >= this.orderIds.length) {
-      this.scanCursor = 0;
-    }
-    while (scanned < this.maxOrdersPerTick && this.orderIds.length > 0) {
-      const order = this.orders.get(this.orderIds[this.scanCursor]);
+    const first = this.scanCursor;
+    for (let offset = 0; offset < this.slots.length && scanned < this.maxOrdersPerTick; offset++) {
+      const index = (first + offset) % this.slots.length;
+      const order = this.slots[index];
+      if (!order || order.status !== "active" || order.nextSlot > due) continue;
+      const alone = order.suspect;
+      if (alone && scanned > 0) break;
       scanned += 1;
-      this.scanCursor = (this.scanCursor + 1) % this.orderIds.length;
-      if (order && this.executeOrder(order, slot, fillBps)) {
+      this.scanCursor = (index + 1) % this.slots.length;
+      if (slot > due) {
+        order.suspect = true;
+        order.skips++;
+      } else if (this.executeOrder(order, slot, fillBps)) {
         processed += 1;
       }
-      if (scanned >= this.orderIds.length) break;
+      if (alone) break;
     }
     return { scanned, processed };
   }
@@ -336,7 +364,6 @@ class TwammModel {
     const order = this.mustOrder(orderId);
     if (order.owner !== owner) throw new Error("twamm owner mismatch");
     if (order.status !== "complete" && order.status !== "cancelled") throw new Error("twamm not claimable");
-    if (order.executedOut < order.minTotalOut) throw new Error("min total out");
     const claimable = order.executedOut - order.claimedOut;
     if (claimable <= 0) throw new Error("nothing claimable");
     order.claimedOut += claimable;
@@ -348,12 +375,20 @@ class TwammModel {
   }
 
   private executeOrder(order: TwammOrder, slot: number, fillBps: number): boolean {
-    if (order.status !== "active" || slot < order.nextSlot) return false;
     const amountIn = Math.min(order.remaining, order.slice);
-    if (amountIn <= 0) return false;
+    const total = order.executedIn + order.remaining;
+    const quote = Math.floor((amountIn * fillBps) / 10_000);
+    // Compare the whole-unit quote to the unrounded proportional minimum.
+    order.suspect = false;
+    if (quote * total < order.minTotalOut * amountIn
+      || (amountIn === order.remaining && order.executedOut + quote < order.minTotalOut)) {
+      order.skips++;
+      return false;
+    }
+    order.skips = 0;
     order.remaining -= amountIn;
     order.executedIn += amountIn;
-    order.executedOut += Math.floor((amountIn * fillBps) / 10_000);
+    order.executedOut += quote;
     order.nextSlot = slot + order.intervalSlots;
     if (order.remaining === 0) {
       order.status = "complete";
@@ -551,6 +586,95 @@ describe("Trigger-native suite simulations", () => {
     expect(ask.quoteOut).toBe(3);
   });
 
+  test("auction refunds sub-lot asks separately while filling the payable part of a larger ask", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 500_000, 500_000, 1, 4);
+    auction.submit({ id: "bid", owner: "buyer", side: "bid", amount: 2, limitTick: 500_000, slot: 1 });
+    for (const id of ["a", "b", "c"]) {
+      auction.submit({ id, owner: id, side: "ask", amount: id === "c" ? 3 : 1, limitTick: 500_000, slot: 1 });
+    }
+    auction.close(2);
+    expect(auction.clearing()).toMatchObject({ matchedBase: 2, bidBase: 4, askBase: 2 });
+    expect(auction.settle("c", "c")).toMatchObject({ quoteOut: 1, baseRefund: 1 });
+    expect(auction.settle("bid", "buyer")).toMatchObject({ baseOut: 2, quoteRefund: 1 });
+    for (const id of ["a", "b"]) {
+      expect(auction.settle(id, id)).toMatchObject({ quoteOut: 0, baseRefund: 1 });
+    }
+  });
+
+  test("auction allocates by reused slot after cancellation and preserves that order across epochs", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 500_000, 500_000, 1, 3);
+    const bid = (id: string) => auction.submit({ id, owner: id, side: "bid", amount: 1, limitTick: 500_000, slot: 1 });
+    bid("cancelled");
+    bid("second");
+    auction.submit({ id: "ask", owner: "seller", side: "ask", amount: 2, limitTick: 500_000, slot: 1 });
+    auction.cancel("cancelled", "cancelled");
+    bid("replacement");
+    auction.close(2);
+    auction.configureEpoch(2, 2, 4, 500_000, 500_000, 1, 3);
+    // The replacement occupies the first slot. The second bid completes the cumulative lot.
+    expect(auction.settle("second", "second")).toMatchObject({ baseOut: 2, quoteRefund: 0 });
+    expect(auction.settle("replacement", "replacement")).toMatchObject({ baseOut: 0, quoteRefund: 1 });
+    expect(auction.settle("ask", "seller")).toMatchObject({ quoteOut: 1, baseRefund: 0 });
+  });
+
+  test("auction apportions a single payable lot between two bids without granting free base", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 500_000, 500_000, 1, 3);
+    for (const id of ["a", "b"]) {
+      auction.submit({ id, owner: id, side: "bid", amount: 1, limitTick: 500_000, slot: 1 });
+    }
+    auction.submit({ id: "ask", owner: "seller", side: "ask", amount: 2, limitTick: 500_000, slot: 1 });
+    auction.close(2);
+    expect(auction.settle("b", "b")).toMatchObject({ baseOut: 2, quoteRefund: 0 });
+    expect(auction.settle("a", "a")).toMatchObject({ baseOut: 0, quoteRefund: 1 });
+    expect(auction.settle("ask", "seller")).toMatchObject({ quoteOut: 1, baseRefund: 0 });
+  });
+
+  test("auction refunds all crossed orders when neither bid can pay for a whole lot", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 600_000, 600_000, 1, 3);
+    for (const id of ["a", "b"]) {
+      auction.submit({ id, owner: id, side: "bid", amount: 1, limitTick: 600_000, slot: 1 });
+    }
+    auction.submit({ id: "ask", owner: "seller", side: "ask", amount: 2, limitTick: 600_000, slot: 1 });
+    auction.close(2);
+    expect(auction.clearing()).toEqual({ tick: 0, matchedBase: 0, bidBase: 0, askBase: 0, scannedTicks: 1 });
+    expect(auction.settle("ask", "seller")).toMatchObject({ quoteOut: 0, baseRefund: 2 });
+    for (const id of ["a", "b"]) {
+      expect(auction.settle(id, id)).toMatchObject({ baseOut: 0, quoteRefund: 1 });
+    }
+  });
+
+  test("auction skips the higher raw volume at a tick where neither ask can earn quote", () => {
+    const auction = new EpochAuctionModel();
+    auction.configureEpoch(1, 0, 2, 400_000, 600_000, 200_000, 3);
+    auction.submit({ id: "bid", owner: "buyer", side: "bid", amount: 2, limitTick: 600_000, slot: 1 });
+    for (const id of ["a", "b"]) {
+      auction.submit({ id, owner: id, side: "ask", amount: 2, limitTick: 400_000, slot: 1 });
+    }
+    auction.close(2);
+    expect(auction.clearing()).toMatchObject({ tick: 600_000, matchedBase: 2, bidBase: 2, askBase: 4 });
+    expect(auction.settle("a", "a")).toMatchObject({ quoteOut: 0, baseRefund: 2 });
+    expect(auction.settle("b", "b")).toMatchObject({ quoteOut: 1, baseRefund: 0 });
+    expect(auction.settle("bid", "buyer")).toMatchObject({ baseOut: 2, quoteRefund: 1 });
+  });
+
+  test.each([
+    { lower: 130_000, step: 60_000, bid: 2, ask: 8, expected: 130_000, reason: "lower volume" },
+    { lower: 800_000, step: 200_000, bid: 3, ask: 2, expected: 800_000, reason: "higher imbalance" },
+    { lower: 600_000, step: 100_000, bid: 2, ask: 2, expected: 700_000, reason: "a true tie" },
+  ])("auction checks the midpoint for $reason before choosing between tied ticks", ({ lower, step, bid, ask, expected }) => {
+    const auction = new EpochAuctionModel();
+    const upper = lower + 2 * step;
+    auction.configureEpoch(1, 0, 2, lower, upper, step, 2);
+    auction.submit({ id: "bid", owner: "buyer", side: "bid", amount: bid, limitTick: upper, slot: 1 });
+    auction.submit({ id: "ask", owner: "seller", side: "ask", amount: ask, limitTick: lower, slot: 1 });
+    auction.close(2);
+    expect(auction.clearing()).toEqual({ tick: expected, matchedBase: ask, bidBase: ask, askBase: ask, scannedTicks: 3 });
+  });
+
   test("epoch auction rejects invalid config, duplicate orders, wrong owners, slot abuse, and order-cap abuse", () => {
     const auction = new EpochAuctionModel();
     expect(() => auction.configureEpoch(1, 5, 5, 1, 2, 1, 1)).toThrow("invalid end slot");
@@ -584,7 +708,7 @@ describe("Trigger-native suite simulations", () => {
     expect(auction.settle("late-ask", "bob")).toMatchObject({ quoteOut: 0, baseRefund: 1 });
   });
 
-  test("TWAMM trigger scans and executes bounded work while enforcing min-total-out on claim", () => {
+  test("TWAMM trigger scans and executes bounded work while enforcing each slice minimum", () => {
     const twamm = new TwammModel(2, 2, true);
     twamm.schedule({ id: "a", owner: "alice", inputIsBase: 1, totalIn: 90, sliceIn: 30, minTotalOut: 84, intervalSlots: 2, startSlot: 10 });
     twamm.schedule({ id: "b", owner: "bob", inputIsBase: 1, totalIn: 60, sliceIn: 30, minTotalOut: 56, intervalSlots: 2, startSlot: 10 });
@@ -615,10 +739,37 @@ describe("Trigger-native suite simulations", () => {
     twamm.configure(1, 2, false);
     expect(twamm.tick(1, 0)).toEqual({ scanned: 0, processed: 0 });
     twamm.configure(1, 2, true);
-    twamm.tick(1, 0, 8_000);
-    twamm.tick(2, 1, 8_000);
-    expect(twamm.order("slow")).toMatchObject({ status: "complete", executedOut: 80 });
-    expect(() => twamm.claim("slow", "alice")).toThrow("min total out");
+    expect(twamm.tick(1, 0, 8_000)).toEqual({ scanned: 1, processed: 0 });
+    expect(twamm.order("slow")).toMatchObject({ status: "active", remaining: 100, executedOut: 0, nextSlot: 1, skips: 1 });
+    expect(twamm.tick(2, 1, 12_000)).toEqual({ scanned: 1, processed: 1 });
+    expect(twamm.order("slow")).toMatchObject({ remaining: 50, executedOut: 60, skips: 0 });
+    expect(twamm.cancel("slow", "alice")).toBe(50);
+    expect(twamm.claim("slow", "alice")).toBe(60);
+  });
+
+  test("TWAMM recovery counts only orders due at the missed tick and retries a suspect alone", () => {
+    const twamm = new TwammModel(1, 2, true);
+    const terms = { owner: "alice", inputIsBase: 1, totalIn: 30, sliceIn: 10, minTotalOut: 30, intervalSlots: 1 };
+    twamm.schedule({ ...terms, id: "late", startSlot: 12 });
+    twamm.schedule({ ...terms, id: "failed", startSlot: 11 });
+    expect(twamm.tick(12, 10)).toEqual({ scanned: 1, processed: 0 });
+    expect(twamm.order("late")).toMatchObject({ suspect: false, skips: 0, remaining: 30 });
+    expect(twamm.order("failed")).toMatchObject({ suspect: true, skips: 1, remaining: 30 });
+    expect(twamm.tick(13, 12, 10_000)).toEqual({ scanned: 1, processed: 1 });
+    expect(twamm.order("late").remaining).toBe(20);
+    expect(twamm.tick(14, 13, 10_000)).toEqual({ scanned: 1, processed: 1 });
+    expect(twamm.order("failed")).toMatchObject({ suspect: false, skips: 0, remaining: 20 });
+  });
+
+  test("TWAMM leaves a final slice in escrow when the quote is below its proportional minimum", () => {
+    const twamm = new TwammModel(1, 1, true);
+    twamm.schedule({ id: "a", owner: "alice", inputIsBase: 1, totalIn: 30, sliceIn: 20, minTotalOut: 31, intervalSlots: 1, startSlot: 1 });
+    twamm.tick(1, 0, 11_000);
+    // The first fill beat its minimum. The final ten still require at least 10 1/3.
+    expect(twamm.tick(2, 1, 10_000).processed).toBe(0);
+    expect(twamm.order("a")).toMatchObject({ remaining: 10, executedOut: 22, nextSlot: 2 });
+    expect(twamm.tick(3, 2, 11_000).processed).toBe(1);
+    expect(twamm.claim("a", "alice")).toBe(33);
   });
 
   test("product lifecycle ticks are disabled/not-due safe, bounded by max_items_per_tick, and skip finalized state", () => {

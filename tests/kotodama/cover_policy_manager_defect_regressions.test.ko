@@ -403,6 +403,75 @@ module CoverPolicyManagerDefectRegressions {
     }
 
     #[test(fixture = "cover_market")]
+    fn cannot_reserve_a_payout_with_a_fractional_settlement_tick() {
+        open_cover(10, 1000);
+        set_terms();
+        test::expect_reject_as(
+            actor: "buyer",
+            kotoage: "register_policy",
+            arguments: {
+                lower_bound: 90,
+                upper_bound: 110,
+                payout_amount: 100.5,
+                term_slots: 100,
+                breach_duration_slots: 10,
+                required_observations: 2,
+                covered_notional: 200,
+                premium_paid: 6,
+            },
+            expected: PolicyManagerError::InvalidPayout,
+        );
+        test::assert(CoverNextPolicyId == 1 && CoverLivePolicyCount == 0);
+        test::assert(CoverPremiumCollected == 0 && CoverReservedPayout == 0);
+        test::assert(held(test::actor_account("buyer")) == 100000);
+        assert_custody(1000);
+    }
+
+    #[test(fixture = "cover_market")]
+    fn shortest_term_has_room_to_arm_and_then_start_a_breach() {
+        open_cover(10, 1000);
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 1,
+                max_term_slots: 1,
+                min_breach_duration_slots: 1,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+            expected: PolicyManagerError::InvalidPolicyTerms,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_product_terms",
+            arguments: {
+                min_premium_rate_bps: 500,
+                min_term_slots: 2,
+                max_term_slots: 2,
+                min_breach_duration_slots: 1,
+                min_required_observations: 2,
+                min_payout: 100,
+                min_range_width_bps: 100,
+            },
+        );
+        let policy_id = buy(100, 2, 1, 5);
+        observe(policy_id, 100, 11);
+        observe(policy_id, 120, 12);
+        observe(policy_id, 120, 13);
+        test::assert(status_of(policy_id) == 2);
+        let quantity paid = test::invoke_kotoage_as(
+            actor: "buyer",
+            kotoage: "route_claim",
+            arguments: { policy_id: policy_id },
+        );
+        test::assert(paid == 100 && CoverLivePolicyCount == 0);
+        assert_custody(1000);
+    }
+
+    #[test(fixture = "cover_market")]
     fn premium_below_the_minimum_rate_is_refused() {
         open_cover(10, 100000);
         set_terms();
@@ -899,7 +968,7 @@ module CoverPolicyManagerDefectRegressions {
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "configure_trigger_lifecycle",
-            arguments: { cadence_slots: 1, max_items_per_tick: 64, enabled: 1 },
+            arguments: { cadence_slots: 1, max_items_per_tick: 16, enabled: 1 },
         );
         test::set_block_height(height: 2010 + 7200);
         test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
@@ -1216,7 +1285,7 @@ module CoverPolicyManagerDefectRegressions {
             kotoage: "configure_trigger_lifecycle",
             arguments: {
                 cadence_slots: 1,
-                max_items_per_tick: 64,
+                max_items_per_tick: 16,
                 enabled: 1,
             },
         );
@@ -1228,19 +1297,24 @@ module CoverPolicyManagerDefectRegressions {
         test::set_block_height(height: 230);
         test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
         test::assert(CoverLivePolicyCount == 64);
-        test::assert(CoverLifecycleLastProcessed == 64);
-        // At 262 the terms of 100 to 131 slots are over: 32 policies.
-        test::set_block_height(height: 262);
-        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
-        test::set_block_height(height: 263);
-        test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
-        test::assert(CoverLivePolicyCount == 31);
-        test::assert(CoverReservedPayout == 3100);
-        assert_live_list_consistent();
-        for index in range(64) {
-            let expected = index < 33 ? 4 : 1;
-            test::assert(status_of(index + 1) == expected);
+        test::assert(CoverLifecycleLastProcessed == 16);
+        // At 262 the terms of 100 to 131 slots are over: 32 policies. Eight
+        // passes of 16 go over the whole list, one slot apart, so the terms of
+        // 132 to 138 slots end on the way and may be closed too.
+        for step in range(8) {
+            test::set_block_height(height: 262 + step);
+            test::invoke_kotoage_as(actor: "keeper", kotoage: "native_lifecycle_tick", arguments: {});
         }
+        var closed = 0;
+        for index in range(64) {
+            let status = status_of(index + 1);
+            if index < 32 { test::assert(status == 4); }
+            if index >= 39 { test::assert(status == 1); }
+            if status == 4 { closed = closed + 1; }
+        }
+        test::assert(CoverLivePolicyCount == 64 - closed);
+        test::assert(CoverReservedPayout == units(100 * (64 - closed)));
+        assert_live_list_consistent();
         // Everything is over at 294; one tick per slot empties the list.
         for step in range(4) {
             test::set_block_height(height: 294 + step);

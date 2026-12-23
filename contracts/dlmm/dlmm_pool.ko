@@ -132,7 +132,10 @@ seiyaku DlmmPool {
         return value;
     }
 
-    fn min_quantity(quantity left, quantity right) -> quantity {
+    fn min_quantity(quantity left, quantity right) -> quantity
+        ensures(result <= left && result <= right)
+        ensures(result == left || result == right)
+    {
         if left <= right {
             return left;
         }
@@ -192,7 +195,7 @@ seiyaku DlmmPool {
         var factor = (scale + decimal::from_int(bin_step)) / scale;
         var n = abs_int(bin_id);
         var decimal power = 1;
-        for _bit in range(18) {
+        for _bit in range(18) invariant(power <= 20_000) {
             if n == 0 { break; }
             if n % 2 == 1 {
                 power = power.mul_div_round(multiplier: factor, divisor: 1.0, scale: 28, mode: Rounding::floor);
@@ -263,6 +266,18 @@ seiyaku DlmmPool {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn transfer_pair(AccountId _ source, AccountId _ destination, quantity _ base, quantity _ quote) {
@@ -271,12 +286,25 @@ seiyaku DlmmPool {
     }
 
     fn ensure_bin_indexed(int _ bin_id) {
-        if BinPrice.contains(bin_id) { return; }
-        require(IndexedBinCount < 64, DlmmPoolError::TooManyBins);
+        if BinPrice.contains(bin_id) {
+            prove(BinPrice.contains(bin_id));
+            prove(forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                    old(ledger::asset::total_supply(asset_definition: coin)))
+            );
+            prove(BinShareSupply.get(bin_id).unwrap_or(0) == old(BinShareSupply.get(bin_id).unwrap_or(0)));
+            return;
+        }
+        // The last free slot is held for the launchpad's fixed bin while that
+        // bin is unindexed, so other bins cannot make its seed reject.
+        let reserved = bin_id == InitializationBin || BinPrice.contains(InitializationBin) ? 0 : 1;
+        require(IndexedBinCount + reserved < 64, DlmmPoolError::TooManyBins);
+        // A previously unindexed price cursor can still have anchor links.
+        PreviousIndexedBin.remove(bin_id);
+        NextIndexedBin.remove(bin_id);
         BinPrice[bin_id] = bin_price(bin_id: bin_id, bin_step: BinStep);
         var next = IndexedBinCount == 0 ? 200_001 : FirstIndexedBin;
         var previous = -200_001;
-        for _index_step in range(64) {
+        for _index_step in range(64) invariant(BinPrice.contains(bin_id)) {
             if next >= bin_id { break; }
             previous = next;
             next = adjacent_bin(next, 0);
@@ -296,6 +324,52 @@ seiyaku DlmmPool {
             if bin_id > ActiveBin && bin_id < adjacent_bin(ActiveBin, 0) { NextIndexedBin[ActiveBin] = bin_id; }
         }
         IndexedBinCount = IndexedBinCount + 1;
+        prove(BinPrice.contains(bin_id));
+        prove(forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
+        prove(BinShareSupply.get(bin_id).unwrap_or(0) == old(BinShareSupply.get(bin_id).unwrap_or(0)));
+    }
+
+    // A bin with no shares cannot trade. Keep the fee checkpoints so old
+    // positions can still collect after a later deposit at the same price.
+    fn retire_bin(int _ id) {
+        let left = adjacent_bin(id, 1);
+        let right = adjacent_bin(id, 0);
+        require(IndexedBinCount > 0 && BinPrice.contains(id), DlmmPoolError::BinIndexCorrupt);
+        if left < -200_000 {
+            FirstIndexedBin = right;
+        } else if right > 200_000 {
+            NextIndexedBin.remove(left);
+        } else {
+            NextIndexedBin[left] = right;
+        }
+        if right <= 200_000 {
+            if left < -200_000 {
+                PreviousIndexedBin.remove(right);
+            } else {
+                PreviousIndexedBin[right] = left;
+            }
+        }
+        if id == ActiveBin {
+            // Maintain the impact reference until the next trade.
+            InitialPrice = BinPrice.get(id).expect(DlmmPoolError::BinIndexCorrupt);
+        } else {
+            PreviousIndexedBin.remove(id);
+            NextIndexedBin.remove(id);
+            if !BinPrice.contains(ActiveBin) {
+                if adjacent_bin(ActiveBin, 1) == id {
+                    if left < -200_000 { PreviousIndexedBin.remove(ActiveBin); }
+                    else { PreviousIndexedBin[ActiveBin] = left; }
+                }
+                if adjacent_bin(ActiveBin, 0) == id {
+                    if right > 200_000 { NextIndexedBin.remove(ActiveBin); }
+                    else { NextIndexedBin[ActiveBin] = right; }
+                }
+            }
+        }
+        BinPrice.remove(id);
+        IndexedBinCount = IndexedBinCount - 1;
     }
 
     fn proportional_amount(quantity _ amount, quantity _ part, quantity _ total, int _ scale) -> quantity {
@@ -316,9 +390,18 @@ seiyaku DlmmPool {
         return min_quantity(left: amount, right: charge);
     }
 
+    // A mint floors to one share tick of 10^-28. A position holds no shares or
+    // at least 10^16 ticks, so the ticks of a live bin stay too many for one to
+    // be worth a later deposit's rounding loss.
+    fn assert_position_size(quantity _ shares) {
+        require(shares == zero_quantity() || shares >= 0.000000000001, DlmmPoolError::InvalidShares);
+    }
+
     // Compute both the preliminary entitlement and the final mint against the
     // same exact quote-value ratio. Floor only when issuing share ticks.
-    fn deposit_terms(int _ bin_id, quantity _ base, quantity _ quote) -> (quantity, quantity, quantity) {
+    fn deposit_terms(int _ bin_id, quantity _ base, quantity _ quote) -> (quantity, quantity, quantity)
+        ensures(result.0 > 0)
+    {
         require((base == zero_quantity() || bin_id >= ActiveBin)
             && (quote == zero_quantity() || bin_id <= ActiveBin), DlmmPoolError::WrongSide);
         let base_scale = asset_scale(BaseAsset);
@@ -360,7 +443,22 @@ seiyaku DlmmPool {
         return (minted, fb, fq);
     }
 
-    fn credit_bin_fee(int _ id, quantity _ fee, int _ base_input) {
+    fn credit_bin_fee(int _ id, quantity _ fee, int _ base_input)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(BinShareSupply.get(id).unwrap_or(0) == old(BinShareSupply.get(id).unwrap_or(0)))
+        ensures(
+            VaultAccount == old(VaultAccount)
+        )
+        ensures(
+            BaseAsset == old(BaseAsset)
+        )
+        ensures(
+            QuoteAsset == old(QuoteAsset)
+        )
+    {
         if fee == zero_quantity() { return; }
         let growth = fee.ratio_round(divisor: bin_share_supply_value(id), scale: 28, mode: Rounding::floor);
         if base_input == 1 {
@@ -390,13 +488,18 @@ seiyaku DlmmPool {
                 floor_asset_amount(amount: quote, scale: asset_scale(QuoteAsset)));
     }
 
-    fn available_output(quantity _ reserve, quantity _ minimum, int _ scale) -> quantity {
+    fn available_output(quantity _ reserve, quantity _ minimum, int _ scale) -> quantity
+        ensures(implies(reserve <= minimum, result == 0))
+    {
         if reserve <= minimum { return zero_quantity(); }
         return floor_asset_amount(amount: reserve - minimum, scale: scale);
     }
 
     // Out-of-domain link sentinel. A lookup of index metadata loads no reserves.
-    fn adjacent_bin(int _ bin_id, int _ descending) -> int {
+    fn adjacent_bin(int _ bin_id, int _ descending) -> int
+        ensures(implies(descending == 1, result < bin_id))
+        ensures(implies(descending != 1, result > bin_id))
+    {
         if descending == 1 {
             let previous = PreviousIndexedBin.get(bin_id).unwrap_or(-200_001);
             require(previous < bin_id, DlmmPoolError::BinIndexCorrupt);
@@ -484,7 +587,25 @@ seiyaku DlmmPool {
         quantity base_amount,
         quantity quote_amount,
         quantity min_shares_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result > 0 && result >= min_shares_out)
+        ensures(position_id != launchpad_position_id())
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(BinShareSupply.get(bin_id).unwrap_or(0) == old(BinShareSupply.get(bin_id).unwrap_or(0)) + result)
+        ensures(Positions.contains(position_id))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == BaseAsset ? base_amount : 0)
+                    + (who == VaultAccount && coin == BaseAsset ? base_amount : 0)
+                    - (who == context::authority() && coin == QuoteAsset ? quote_amount : 0)
+                    + (who == VaultAccount && coin == QuoteAsset ? quote_amount : 0))
+        )
+    {
         require(position_id != launchpad_position_id(), DlmmPoolError::PositionOwnerMismatch);
         return add_position_liquidity_impl(
             position_id: position_id,
@@ -503,7 +624,25 @@ seiyaku DlmmPool {
         int bin_id,
         quantity base_amount,
         quantity quote_amount,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(position_id != launchpad_position_id())
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(BinShareSupply.get(bin_id).unwrap_or(0) == old(BinShareSupply.get(bin_id).unwrap_or(0)) + result)
+        ensures(Positions.contains(position_id))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == BaseAsset ? base_amount : 0)
+                    + (who == VaultAccount && coin == BaseAsset ? base_amount : 0)
+                    - (who == context::authority() && coin == QuoteAsset ? quote_amount : 0)
+                    + (who == VaultAccount && coin == QuoteAsset ? quote_amount : 0))
+        )
+    {
         require(position_id != launchpad_position_id(), DlmmPoolError::PositionOwnerMismatch);
         return add_position_liquidity_impl(
             position_id: position_id,
@@ -522,7 +661,24 @@ seiyaku DlmmPool {
     kotoage fn seed_launchpad_liquidity(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(context::authority() == old(LaunchpadExecutorAccount))
+        ensures(amount_in > 0 && min_out > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == BaseAsset ? amount_in : 0)
+                    + (who == VaultAccount && coin == BaseAsset ? amount_in : 0)
+                    - (who == context::authority() && coin == QuoteAsset ? min_out : 0)
+                    + (who == VaultAccount && coin == QuoteAsset ? min_out : 0))
+        )
+    {
         require(
             context::authority() == LaunchpadExecutorAccount,
             DlmmPoolError::LaunchpadExecutorMismatch,
@@ -543,7 +699,24 @@ seiyaku DlmmPool {
         quantity base_amount,
         quantity quote_amount,
         quantity min_shares_out,
-    ) -> quantity {
+    ) -> quantity
+        ensures(result > 0 && result >= min_shares_out)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(BinShareSupply.get(bin_id).unwrap_or(0) == old(BinShareSupply.get(bin_id).unwrap_or(0)) + result)
+        ensures(Positions.contains(position_id))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == provider && coin == BaseAsset ? base_amount : 0)
+                    + (who == VaultAccount && coin == BaseAsset ? base_amount : 0)
+                    - (who == provider && coin == QuoteAsset ? quote_amount : 0)
+                    + (who == VaultAccount && coin == QuoteAsset ? quote_amount : 0))
+        )
+    {
         ensure_bin_indexed(bin_id);
         let terms = deposit_terms(bin_id, base_amount, quote_amount);
         let minted = terms.0;
@@ -559,6 +732,7 @@ seiyaku DlmmPool {
         BinReserveQuote[bin_id] = bin_reserve_quote_value(bin_id) + (quote_amount - terms.2);
         BinShareSupply[bin_id] = bin_share_supply_value(bin_id) + minted;
         p.shares = p.shares + minted;
+        assert_position_size(p.shares);
         Positions[position_id] = p;
         return minted;
     }
@@ -566,7 +740,37 @@ seiyaku DlmmPool {
     kotoage fn remove_position_liquidity(
         Name position_id,
         quantity shares,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result > 0)
+        ensures(shares > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies((who != VaultAccount && who != context::authority()) ||
+                    (coin != BaseAsset && coin != QuoteAsset),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+        ensures(
+            forall(AssetDefinitionId coin:
+                ledger::asset::balance(account: context::authority(), asset_definition: coin) >=
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: coin)) &&
+                ledger::asset::balance(account: context::authority(), asset_definition: coin) +
+                    ledger::asset::balance(account: VaultAccount, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: coin)) +
+                    old(ledger::asset::balance(account: VaultAccount, asset_definition: coin)))
+        )
+        ensures(
+            ledger::asset::balance(account: context::authority(), asset_definition: BaseAsset) +
+                ledger::asset::balance(account: context::authority(), asset_definition: QuoteAsset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: BaseAsset)) +
+                old(ledger::asset::balance(account: context::authority(), asset_definition: QuoteAsset)) +
+                (BaseAsset == QuoteAsset ? result + result : result)
+        )
+    {
         let recipient = context::authority();
         var p = settled(Positions.get(position_id).expect(DlmmPoolError::PositionNotFound));
         require(recipient == p.owner, DlmmPoolError::UnexpectedRecipient);
@@ -585,15 +789,61 @@ seiyaku DlmmPool {
             DlmmPoolError::ZeroRemoval,
         );
         p.shares = owned_shares - shares;
+        assert_position_size(p.shares);
+        if shares == supply {
+            // Sub-unit net input belongs to this last LP, not the next LP.
+            let dust_base = reserve_base - base_out;
+            let dust_quote = reserve_quote - quote_out;
+            let pot_base = fees_base(bin_id);
+            let pot_quote = fees_quote(bin_id);
+            BinFeePotBase[bin_id] = (pot_base.0 + dust_base, pot_base.1);
+            BinFeePotQuote[bin_id] = (pot_quote.0 + dust_quote, pot_quote.1);
+            p.credit_base = p.credit_base + dust_base;
+            p.credit_quote = p.credit_quote + dust_quote;
+            retire_bin(bin_id);
+            BinReserveBase.remove(bin_id);
+            BinReserveQuote.remove(bin_id);
+        } else {
+            BinReserveBase[bin_id] = reserve_base - base_out;
+            BinReserveQuote[bin_id] = reserve_quote - quote_out;
+        }
         Positions[position_id] = p;
         BinShareSupply[bin_id] = supply - shares;
-        BinReserveBase[bin_id] = reserve_base - base_out;
-        BinReserveQuote[bin_id] = reserve_quote - quote_out;
         transfer_pair(VaultAccount, recipient, base_out, quote_out);
         return base_out + quote_out;
     }
 
-    kotoage fn collect_position_fees(Name position_id) authorize(AssetOps) -> quantity {
+    kotoage fn collect_position_fees(Name position_id) authorize(AssetOps) -> quantity
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(old(Positions.contains(position_id)))
+        ensures(Positions.contains(position_id))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies((who != VaultAccount && who != context::authority()) ||
+                    (coin != BaseAsset && coin != QuoteAsset),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+        ensures(
+            forall(AssetDefinitionId coin:
+                ledger::asset::balance(account: context::authority(), asset_definition: coin) >=
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: coin)) &&
+                ledger::asset::balance(account: context::authority(), asset_definition: coin) +
+                    ledger::asset::balance(account: VaultAccount, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: coin)) +
+                    old(ledger::asset::balance(account: VaultAccount, asset_definition: coin)))
+        )
+        ensures(
+            ledger::asset::balance(account: context::authority(), asset_definition: BaseAsset) +
+                ledger::asset::balance(account: context::authority(), asset_definition: QuoteAsset) ==
+                old(ledger::asset::balance(account: context::authority(), asset_definition: BaseAsset)) +
+                old(ledger::asset::balance(account: context::authority(), asset_definition: QuoteAsset)) +
+                (BaseAsset == QuoteAsset ? result + result : result)
+        )
+    {
         let recipient = context::authority();
         var p = settled(Positions.get(position_id).expect(DlmmPoolError::PositionNotFound));
         require(recipient == p.owner, DlmmPoolError::UnexpectedRecipient);
@@ -647,8 +897,34 @@ seiyaku DlmmPool {
         );
     }
 
+    // Both quotes and executions use the same final fill and slippage checks.
+    fn checked_swap_debit(
+        quantity _ amount_in,
+        quantity _ amount_remaining,
+        quantity _ amount_out,
+        quantity _ min_out,
+        int _ require_full_fill,
+    ) -> quantity
+        ensures(result > 0 && result <= amount_in)
+        ensures(result + amount_remaining == amount_in)
+        ensures(amount_out >= min_out)
+        ensures(implies(require_full_fill == 1, result == amount_in))
+    {
+        let amount_used = amount_in - amount_remaining;
+        require(amount_used > zero_quantity(), DlmmPoolError::InsufficientInputUsed);
+        if require_full_fill == 1 {
+            require(amount_used == amount_in, DlmmPoolError::PartialFill);
+        }
+        require(amount_out >= min_out, DlmmPoolError::Slippage);
+        return amount_used;
+    }
+
     fn swap_plan(quantity _ amount_in, quantity _ min_out, int _ require_full_fill, int _ base_input)
-        -> (quantity, quantity, List<(int, quantity, quantity, quantity), 64>) {
+        -> (quantity, quantity, List<(int, quantity, quantity, quantity), 64>)
+        ensures(result.0 > 0 && result.0 <= amount_in)
+        ensures(result.1 >= min_out)
+        ensures(implies(require_full_fill == 1, result.0 == amount_in))
+    {
         let input_asset = base_input == 1 ? BaseAsset : QuoteAsset;
         let input_scale = asset_scale(input_asset);
         let output_asset = base_input == 1 ? QuoteAsset : BaseAsset;
@@ -668,7 +944,7 @@ seiyaku DlmmPool {
         var amount_remaining = amount_in;
         var amount_out = zero_quantity();
         var bins_visited = 0;
-        for _index_step in range(64) {
+        for _index_step in range(64) invariant(amount_remaining <= amount_in) {
             let price = BinPrice.get(current_bin).expect(DlmmPoolError::BinIndexCorrupt);
             if ImpactCapBps > 0
                 && price_impact_bps(start_price: start_price, current_price: price) > ImpactCapBps
@@ -728,19 +1004,61 @@ seiyaku DlmmPool {
             current_bin = adjacent_bin(current_bin, base_input);
             if abs_int(current_bin) > 200_000 { break; }
         }
-        let amount_used = amount_in - amount_remaining;
-        require(amount_used > zero_quantity(), DlmmPoolError::InsufficientInputUsed);
-        if require_full_fill == 1 {
-            require(amount_used == amount_in, DlmmPoolError::PartialFill);
-        }
-        require(amount_out >= min_out, DlmmPoolError::Slippage);
+        let amount_used = checked_swap_debit(
+            amount_in, amount_remaining, amount_out, min_out, require_full_fill,
+        );
         return (amount_used, amount_out, fills);
     }
 
     fn swap_direction(
         AccountId trader, AccountId recipient, quantity amount_in, quantity min_out,
         int require_full_fill, int base_input,
-    ) -> quantity {
+    ) -> quantity
+        ensures(result >= min_out)
+        ensures(amount_in > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(require_full_fill == 1,
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == trader && coin == (base_input == 1 ? BaseAsset : QuoteAsset) ? amount_in : 0)
+                        + (who == VaultAccount && coin == (base_input == 1 ? BaseAsset : QuoteAsset) ? amount_in : 0)
+                        - (who == VaultAccount && coin == (base_input == 1 ? QuoteAsset : BaseAsset) ? result : 0)
+                        + (who == recipient && coin == (base_input == 1 ? QuoteAsset : BaseAsset) ? result : 0)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(coin != (base_input == 1 ? BaseAsset : QuoteAsset) || (who != trader && who != VaultAccount),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == VaultAccount && coin == (base_input == 1 ? QuoteAsset : BaseAsset) ? result : 0)
+                        + (who == recipient && coin == (base_input == 1 ? QuoteAsset : BaseAsset) ? result : 0)))
+        )
+        ensures(
+            implies(BaseAsset != QuoteAsset,
+                ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset)) <
+                    old(ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset))) &&
+                ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset)) + amount_in >=
+                    old(ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset))) &&
+                ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset)) +
+                    ledger::asset::balance(account: VaultAccount, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset)) ==
+                    old(ledger::asset::balance(account: trader, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset))) +
+                    old(ledger::asset::balance(account: VaultAccount, asset_definition: (base_input == 1 ? BaseAsset : QuoteAsset))))
+        )
+        ensures(
+            VaultAccount == old(VaultAccount)
+        )
+        ensures(
+            BaseAsset == old(BaseAsset)
+        )
+        ensures(
+            QuoteAsset == old(QuoteAsset)
+        )
+    {
         let plan = swap_plan(amount_in, min_out, require_full_fill, base_input);
         var last_traded = ActiveBin;
         for fill in plan.2 {
@@ -796,7 +1114,33 @@ seiyaku DlmmPool {
         AssetDefinitionId input_asset,
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result >= min_out)
+        ensures(amount_in > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                implies(coin != ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset) || (who != context::authority() && who != VaultAccount),
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        - (who == VaultAccount && coin == ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? QuoteAsset : BaseAsset) ? result : 0)
+                        + (who == context::authority() && coin == ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? QuoteAsset : BaseAsset) ? result : 0)))
+        )
+        ensures(
+            implies(BaseAsset != QuoteAsset,
+                ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset)) <
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset))) &&
+                ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset)) + amount_in >=
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset))) &&
+                ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset)) +
+                    ledger::asset::balance(account: VaultAccount, asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset)) ==
+                    old(ledger::asset::balance(account: context::authority(), asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset))) +
+                    old(ledger::asset::balance(account: VaultAccount, asset_definition: ((input_asset == old(BaseAsset) ? 1 : 0) == 1 ? BaseAsset : QuoteAsset))))
+        )
+    {
         return swap_exact_in_impl(
             trader: context::authority(),
             recipient: context::authority(),
@@ -810,7 +1154,23 @@ seiyaku DlmmPool {
     kotoage fn swap_exact_in_base(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result >= min_out)
+        ensures(amount_in > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == BaseAsset ? amount_in : 0)
+                    + (who == VaultAccount && coin == BaseAsset ? amount_in : 0)
+                    - (who == VaultAccount && coin == QuoteAsset ? result : 0)
+                    + (who == context::authority() && coin == QuoteAsset ? result : 0))
+        )
+    {
         return swap_direction(
             trader: context::authority(),
             recipient: context::authority(),
@@ -824,7 +1184,23 @@ seiyaku DlmmPool {
     kotoage fn swap_exact_in_quote(
         quantity amount_in,
         quantity min_out,
-    ) authorize(AssetOps) -> quantity {
+    ) authorize(AssetOps) -> quantity
+        ensures(result >= min_out)
+        ensures(amount_in > 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == QuoteAsset ? amount_in : 0)
+                    + (who == VaultAccount && coin == QuoteAsset ? amount_in : 0)
+                    - (who == VaultAccount && coin == BaseAsset ? result : 0)
+                    + (who == context::authority() && coin == BaseAsset ? result : 0))
+        )
+    {
         return swap_direction(
             trader: context::authority(),
             recipient: context::authority(),

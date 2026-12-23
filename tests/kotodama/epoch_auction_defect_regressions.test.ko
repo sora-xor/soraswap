@@ -5,17 +5,13 @@ module EpochAuctionDefectRegressions {
     // real balances: custody is a separate account and the seiyaku holds the
     // transfer permission for both assets.
     fixture auction_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("bidder", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
-        actor("asker", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("owner");
+        actor("custody");
+        actor("bidder");
+        actor("asker");
         caller("owner");
-        grant_permission("owner", "read_assets:sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV");
-        grant_permission("owner", "read_assets:sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42");
+        grant_permission("owner", "read_assets:bidder");
+        grant_permission("owner", "read_assets:asker");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "Entry");
@@ -86,7 +82,138 @@ module EpochAuctionDefectRegressions {
 
     fn close_at(int slot) {
         test::set_block_height(height: slot);
-        test::invoke_kotoage_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+        for _call in range(8) {
+            if EpochStatus == 1 {
+                test::invoke_kotoage_as(actor: "owner", kotoage: "close_epoch", arguments: {});
+            }
+        }
+        test::assert_eq(actual: EpochStatus, expected: 2);
+    }
+
+    fn open_fractional_auction(int lower_tick) {
+        open_auction();
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 1, start_slot: 1, end_slot: 10, lower_tick: lower_tick,
+                upper_tick: 1000000, tick_step: 1000000 - lower_tick, max_orders: 4,
+            },
+        );
+    }
+
+    #[test(fixture = "auction_market")]
+    fn zero_quote_match_refunds_both_escrows() {
+        open_fractional_auction(500000);
+        let buyer = Name::parse("tinybid");
+        let seller = Name::parse("tinyask");
+        bid(buyer, 1, 500000);
+        ask(seller, 1, 500000);
+        close_at(10);
+        let base_out = test::invoke_kotoage_as(
+            actor: "bidder", kotoage: "settle_order", arguments: { order_id: buyer },
+        );
+        let quote_out = test::invoke_kotoage_as(
+            actor: "asker", kotoage: "settle_order", arguments: { order_id: seller },
+        );
+        test::assert_eq(actual: base_out, expected: 0);
+        test::assert_eq(actual: quote_out, expected: 0);
+        test::assert_eq(actual: EpochClearingTick, expected: 0);
+        test::assert_eq(actual: EpochClearingBase, expected: 0);
+        test::assert_eq(actual: OrderBaseRefund.get(seller).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: OrderQuoteRefund.get(buyer).unwrap_or(0), expected: 1);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("asker"), asset_definition: base_asset()),
+            expected: 1000,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("bidder"), asset_definition: quote_asset()),
+            expected: 1000,
+        );
+    }
+
+    #[test(fixture = "auction_market")]
+    fn zero_quote_volume_cannot_displace_a_payable_tick() {
+        open_fractional_auction(400000);
+        // At 0.4 two base cost less than one quote unit. At 1.0 one base can trade.
+        bid(Name::parse("bid"), 1, 1000000);
+        ask(Name::parse("ask"), 2, 400000);
+        close_at(10);
+        test::assert_eq(actual: EpochClearingTick, expected: 1000000);
+        test::assert_eq(actual: EpochClearingBase, expected: 1);
+        let quote_out = test::invoke_kotoage_as(
+            actor: "asker", kotoage: "settle_order", arguments: { order_id: Name::parse("ask") },
+        );
+        test::assert_eq(actual: quote_out, expected: 1);
+        test::assert_eq(actual: OrderBaseRefund.get(Name::parse("ask")).unwrap_or(0), expected: 1);
+    }
+
+    #[test(fixture = "auction_market")]
+    fn sub_lot_ask_is_refunded_without_blocking_a_payable_ask() {
+        open_fractional_auction(500000);
+        let tiny = Name::parse("tiny");
+        let large = Name::parse("large");
+        let buyer = Name::parse("buyer");
+        bid(buyer, 2, 500000);
+        ask(tiny, 1, 500000);
+        ask(large, 3, 500000);
+        close_at(10);
+        test::assert_eq(actual: EpochClearingBase, expected: 2);
+        configure(2, 10, 20, 4);
+        let paid = test::invoke_kotoage_as(
+            actor: "asker", kotoage: "settle_order", arguments: { order_id: large },
+        );
+        let unpaid = test::invoke_kotoage_as(
+            actor: "asker", kotoage: "settle_order", arguments: { order_id: tiny },
+        );
+        let bought = test::invoke_kotoage_as(
+            actor: "bidder", kotoage: "settle_order", arguments: { order_id: buyer },
+        );
+        test::assert_eq(actual: paid, expected: 1);
+        test::assert_eq(actual: unpaid, expected: 0);
+        test::assert_eq(actual: bought, expected: 2);
+        test::assert_eq(actual: OrderBaseRefund.get(tiny).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: OrderBaseRefund.get(large).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: OrderQuoteRefund.get(buyer).unwrap_or(0), expected: 1);
+    }
+
+    #[test(fixture = "auction_market")]
+    fn partial_bids_share_whole_payable_lots() {
+        open_fractional_auction(500000);
+        let first = Name::parse("first");
+        let second = Name::parse("second");
+        bid(first, 1, 500000);
+        bid(second, 1, 500000);
+        ask(Name::parse("seller"), 2, 500000);
+        close_at(10);
+        let bought_second = test::invoke_kotoage_as(
+            actor: "bidder", kotoage: "settle_order", arguments: { order_id: second },
+        );
+        let bought_first = test::invoke_kotoage_as(
+            actor: "bidder", kotoage: "settle_order", arguments: { order_id: first },
+        );
+        test::assert_eq(actual: bought_first, expected: 0);
+        test::assert_eq(actual: bought_second, expected: 2);
+        test::assert_eq(actual: OrderQuoteRefund.get(first).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: OrderQuoteRefund.get(second).unwrap_or(1), expected: 0);
+    }
+
+    #[test(fixture = "auction_market")]
+    fn midpoint_must_itself_be_a_winning_tick() {
+        open_auction();
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_epoch",
+            arguments: {
+                epoch_id: 1, start_slot: 1, end_slot: 10, lower_tick: 130000,
+                upper_tick: 250000, tick_step: 60000, max_orders: 2,
+            },
+        );
+        bid(Name::parse("bid"), 2, 250000);
+        ask(Name::parse("ask"), 8, 130000);
+        close_at(10);
+        // Lot sizes 8, 6 and 4 give volumes 8, 6 and 8 at equal imbalance.
+        test::assert_eq(actual: EpochClearingTick, expected: 130000);
+        test::assert_eq(actual: EpochClearingBase, expected: 8);
     }
 
     // Epoch 1: a bid of 20 quote at 2.0 meets an ask of 10 base at 1.0 and

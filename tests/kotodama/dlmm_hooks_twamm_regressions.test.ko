@@ -2,13 +2,9 @@ module DlmmHookManagerV1Regressions {
     koto_test { target: "../../contracts/dlmm_hooks/hook_manager.ko" }
 
     fixture hook_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
-        actor("guardian", AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"));
+        actor("owner");
+        actor("custody");
+        actor("guardian");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "AssetOps");
@@ -24,11 +20,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(HookManagerInitialized == 1);
@@ -45,11 +39,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
             expected: DlmmHookManagerError::IdenticalAssets,
         );
@@ -63,11 +55,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -89,11 +79,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -118,11 +106,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -141,6 +127,28 @@ module DlmmHookManagerV1Regressions {
         );
         test::assert(TwammActiveOrderCount == 0);
         test::assert(!TwammOrderOwner.contains(Name::parse("paused")));
+    }
+
+    #[test]
+    fn proportional_slice_minimum_rounds_once_even_for_a_tiny_fraction() {
+        let order_id = Name::parse("exact");
+        TwammOrderTotalIn[order_id] = 3;
+        TwammOrderMinTotalOut[order_id] = 3;
+        let one_third = twamm_min_slice_out(order_id: order_id, amount_in: 1, remaining: 3);
+        test::assert(one_third == 1);
+        TwammOrderTotalIn[order_id] = 100000000000000000000000000000;
+        TwammOrderMinTotalOut[order_id] = 200000000000000000000000000000;
+        let tiny = twamm_min_slice_out(order_id: order_id, amount_in: 1, remaining: 10);
+        test::assert(tiny == 2);
+    }
+
+    #[test]
+    fn a_large_minimum_cannot_lose_a_whole_output_unit_to_ratio_rounding() {
+        let order_id = Name::parse("large");
+        TwammOrderTotalIn[order_id] = 3;
+        TwammOrderMinTotalOut[order_id] = 30000000000000000000000000000;
+        let first = twamm_min_slice_out(order_id: order_id, amount_in: 1, remaining: 3);
+        test::assert(first == 10000000000000000000000000000);
     }
 
     #[test]
@@ -163,11 +171,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -201,11 +207,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
@@ -234,11 +238,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         let order_id = Name::parse("owned");
@@ -261,11 +263,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -290,11 +290,9 @@ module DlmmHookManagerV1Regressions {
             arguments: {
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                custody_account: AccountId::parse(
-                    "sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V",
-                ),
+                custody_account: test::actor_account("custody"),
                 router_contract: b"\x01",
-                guardian: AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(

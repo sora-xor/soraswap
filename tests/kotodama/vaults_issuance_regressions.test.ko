@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+module VaultIssuanceRegressions {
+    koto_test { target: "../../contracts/vaults/manager.ko" }
+
+    // `outsider` holds 100 share tokens that no vault minted. The vault is
+    // registered over that share asset afterwards.
+    fixture preminted_share_asset {
+        actor("owner");
+        actor("custody");
+        actor("alice");
+        actor("outsider");
+        actor("auditor");
+        caller("auditor");
+        grant_permission("auditor", "read_assets:custody");
+        grant_permission("auditor", "read_assets:alice");
+        grant_permission("auditor", "read_assets:outsider");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("alice", "AssetOps");
+        grant_seiyaku_permission("outsider", "AssetOps");
+        set_balance("alice", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("outsider", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 100);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn underlying() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+    }
+
+    fn share_token() -> AssetDefinitionId {
+        return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn held(AccountId who, AssetDefinitionId coin) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: who, asset_definition: coin),
+            ),
+        );
+    }
+
+    #[test(fixture = "preminted_share_asset")]
+    fn a_vault_whose_share_token_has_outside_supply_takes_no_deposit() {
+        test::set_block_height(height: 100);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "hajimari", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "register_vault",
+            arguments: {
+                vault_id: Name::parse("savings"),
+                underlying_asset: underlying(),
+                share_asset: share_token(),
+                custody_account: test::actor_account("custody"),
+                strategy_code: 1,
+                async_redeem: 0,
+            },
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "deposit",
+            arguments: { vault_id: Name::parse("savings"), amount: 100 },
+            expected: VaultError::UnbackedShareSupply,
+        );
+        test::assert_eq(actual: held(test::actor_account("alice"), underlying()), expected: 1000);
+    }
+}

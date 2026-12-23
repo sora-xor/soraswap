@@ -36,6 +36,9 @@ deploy_report_set_phase local preflight running "$(jq -cn \
   --arg authority "$SORASWAP_AUTHORITY" \
   --arg config "$(soraswap_display_path "$config")" \
   '{authority: $authority, client_config: $config}')"
+if [[ "$deploy_scope" == full ]]; then
+  soraswap_prepare_local_treasury "$config"
+fi
 deploy_report_set_phase local preflight completed "$(jq -cn \
   --arg authority "$SORASWAP_AUTHORITY" \
   --arg fee_asset "$(fee_asset_label_for_config "$config")" \

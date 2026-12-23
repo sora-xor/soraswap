@@ -10,11 +10,11 @@ Pool scalars:
 
 ## Pool maps
 
-- `BinPrice` stores the validated scale-28 geometric price. Presence is the membership test for the bounded index. Empty indexed bins retain their place in the walk.
+- `BinPrice` stores the validated scale-28 geometric price. Presence is the membership test for the bounded index. `IndexedBinCount` is at most 64, and at most 63 while `InitializationBin` is not a member. A final share burn unlinks the bin and releases its slot. Fee pots, growth and position credits survive retirement. A retired active bin keeps its neighbor links and its last price in `InitialPrice` until trading resumes.
 - `PreviousIndexedBin` and `NextIndexedBin` link initialized ids in ascending order. Before the initial active id is indexed, its links locate its nearest neighbors. An absent link denotes the corresponding book edge.
 - `BinReserveBase` and `BinReserveQuote` hold tradable inventory. `BinShareSupply` holds the issued shares.
 - `BinFeePotBase` and `BinFeePotQuote` each hold a pair of fee balance and cumulative per-share growth. An absent pot has zero balance and growth.
-- `Positions` maps each position name to its owner, bin id, shares, base and quote growth snapshots, and base and quote credits. A closed position retains its identity and its uncollected credit.
+- `Positions` maps each position name to its owner, bin id, shares, base and quote growth snapshots, and base and quote credits. Shares are zero or at least 10^-12. A closed position retains its identity and its uncollected credit.
 
 `mirror_bin` returns base reserve, quote reserve, supply, base growth, quote growth, base pot and quote pot, in that order. For each asset the book accounts for custody as the sum of reserve and fee pot across all indexed bins. Direct unsolicited transfers to the custody account are outside this accounting.
 

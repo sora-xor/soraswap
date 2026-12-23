@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// A mint floors to one share tick, so a position must not shrink until a single
+// tick is worth taking from the next deposit. The last index slot stays free for
+// the launchpad's fixed bin.
+module DlmmShareFloorRegressions {
+    koto_test { target: "../../contracts/dlmm/dlmm_pool.ko" }
+
+    fixture pool_actor {
+        actor("owner");
+        actor("attacker");
+        actor("executor");
+        actor("vault");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:attacker");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        caller("owner");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("owner", "Admin");
+        grant_seiyaku_permission("attacker", "AssetOps");
+        grant_seiyaku_permission("executor", "AssetOps");
+        grant_seiyaku_permission("vault", "AssetOps");
+        grant_seiyaku_transfer_effect_permission("vault", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("vault", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("attacker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        grant_seiyaku_transfer_effect_permission("executor", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"));
+        grant_seiyaku_transfer_effect_permission("executor", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"));
+        set_balance("attacker", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 64);
+        set_balance("owner", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000000);
+        set_balance("executor", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000000);
+        set_balance("executor", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000000);
+    }
+
+    fn initialize_pool() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
+                quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
+                vault_account: test::actor_account("vault"),
+                launchpad_executor: test::actor_account("executor"),
+                fee_pips: 3000,
+                bin_step: 100,
+                active_bin: 0,
+                impact_cap_bps: 10000,
+                min_reserve_base: 0,
+                min_reserve_quote: 0,
+                max_bins_per_swap: 32,
+                bin_liquidity_cap: 0,
+            },
+        );
+    }
+
+    // One atom of base in each bin from 1 to `count`.
+    fn squat(int count) {
+        let List<Name, 64> ids = [
+            Name::parse("sq_01"),
+            Name::parse("sq_02"),
+            Name::parse("sq_03"),
+            Name::parse("sq_04"),
+            Name::parse("sq_05"),
+            Name::parse("sq_06"),
+            Name::parse("sq_07"),
+            Name::parse("sq_08"),
+            Name::parse("sq_09"),
+            Name::parse("sq_10"),
+            Name::parse("sq_11"),
+            Name::parse("sq_12"),
+            Name::parse("sq_13"),
+            Name::parse("sq_14"),
+            Name::parse("sq_15"),
+            Name::parse("sq_16"),
+            Name::parse("sq_17"),
+            Name::parse("sq_18"),
+            Name::parse("sq_19"),
+            Name::parse("sq_20"),
+            Name::parse("sq_21"),
+            Name::parse("sq_22"),
+            Name::parse("sq_23"),
+            Name::parse("sq_24"),
+            Name::parse("sq_25"),
+            Name::parse("sq_26"),
+            Name::parse("sq_27"),
+            Name::parse("sq_28"),
+            Name::parse("sq_29"),
+            Name::parse("sq_30"),
+            Name::parse("sq_31"),
+            Name::parse("sq_32"),
+            Name::parse("sq_33"),
+            Name::parse("sq_34"),
+            Name::parse("sq_35"),
+            Name::parse("sq_36"),
+            Name::parse("sq_37"),
+            Name::parse("sq_38"),
+            Name::parse("sq_39"),
+            Name::parse("sq_40"),
+            Name::parse("sq_41"),
+            Name::parse("sq_42"),
+            Name::parse("sq_43"),
+            Name::parse("sq_44"),
+            Name::parse("sq_45"),
+            Name::parse("sq_46"),
+            Name::parse("sq_47"),
+            Name::parse("sq_48"),
+            Name::parse("sq_49"),
+            Name::parse("sq_50"),
+            Name::parse("sq_51"),
+            Name::parse("sq_52"),
+            Name::parse("sq_53"),
+            Name::parse("sq_54"),
+            Name::parse("sq_55"),
+            Name::parse("sq_56"),
+            Name::parse("sq_57"),
+            Name::parse("sq_58"),
+            Name::parse("sq_59"),
+            Name::parse("sq_60"),
+            Name::parse("sq_61"),
+            Name::parse("sq_62"),
+            Name::parse("sq_63"),
+            Name::parse("sq_64")
+        ];
+        var bin = 0;
+        for id in ids {
+            bin = bin + 1;
+            if bin <= count {
+                test::invoke_kotoage_as(actor: "attacker", kotoage: "seed_bin", arguments: {
+                    position_id: id, bin_id: bin, base_amount: 1, quote_amount: 0,
+                });
+            }
+        }
+    }
+
+    #[test(fixture = "pool_actor")]
+    fn a_partial_exit_cannot_leave_a_position_of_a_few_ticks() {
+        initialize_pool();
+        let evil = Name::parse("evil");
+        let quantity smallest = 0.000000000001;
+        let quantity tick = 0.0000000000000000000000000001;
+        let quantity minted = test::invoke_kotoage_as(actor: "attacker", kotoage: "add_position_liquidity", arguments: {
+            position_id: evil, bin_id: 0, base_amount: 10, quote_amount: 0, min_shares_out: 1,
+        });
+        test::assert(minted == 10);
+        let quantity all_but_one = minted - tick;
+        let quantity just_too_many = minted - smallest + tick;
+        let quantity down_to_floor = minted - smallest;
+        test::expect_reject_as(actor: "attacker", kotoage: "remove_position_liquidity", arguments: {
+            position_id: evil, shares: all_but_one,
+        }, expected: DlmmPoolError::InvalidShares);
+        test::expect_reject_as(actor: "attacker", kotoage: "remove_position_liquidity", arguments: {
+            position_id: evil, shares: just_too_many,
+        }, expected: DlmmPoolError::InvalidShares);
+        test::invoke_kotoage_as(actor: "attacker", kotoage: "remove_position_liquidity", arguments: {
+            position_id: evil, shares: down_to_floor,
+        });
+        test::assert(bin_share_supply_value(0) == smallest);
+        // Another provider loses nothing measurable beside the smallest position.
+        let quantity shares = test::invoke_kotoage_as(actor: "executor", kotoage: "seed_launchpad_liquidity",
+            arguments: { amount_in: 1000, min_out: 1000 });
+        test::assert(shares > smallest);
+        // The unit that rounding left in the bin makes a share worth more, so
+        // the same deposit mints fewer. The rest of a position is worth less
+        // than one payable unit. The
+        // owner can add to it and take out the whole position.
+        let quantity more = test::invoke_kotoage_as(actor: "attacker", kotoage: "add_position_liquidity", arguments: {
+            position_id: evil, bin_id: 0, base_amount: 10, quote_amount: 0, min_shares_out: smallest,
+        });
+        test::invoke_kotoage_as(actor: "attacker", kotoage: "remove_position_liquidity", arguments: {
+            position_id: evil, shares: smallest + more,
+        });
+        test::assert(bin_share_supply_value(0) == shares);
+    }
+
+    #[test(fixture = "pool_actor")]
+    fn the_last_slot_is_kept_for_the_launchpad_bin() {
+        initialize_pool();
+        squat(count: 63);
+        test::expect_reject_as(actor: "attacker", kotoage: "seed_bin", arguments: {
+            position_id: Name::parse("sq_64"), bin_id: 64, base_amount: 1, quote_amount: 0,
+        }, expected: DlmmPoolError::TooManyBins);
+        let quantity shares = test::invoke_kotoage_as(actor: "executor", kotoage: "seed_launchpad_liquidity",
+            arguments: { amount_in: 1000, min_out: 1000 });
+        test::assert(shares == 2000);
+        test::assert_eq(actual: IndexedBinCount, expected: 64);
+    }
+}

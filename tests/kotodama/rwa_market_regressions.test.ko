@@ -76,7 +76,7 @@ module RwaMarketRegressions {
         test::invoke_kotoage_as(
             actor: "holder",
             kotoage: "request_redemption",
-            arguments: {
+            arguments: { min_payout: 0,
                 market_id: lot(),
                 redemption_id: redemption(),
                 shares: shares,
@@ -121,6 +121,72 @@ module RwaMarketRegressions {
             kotoage: "cancel_redemption",
             arguments: { redemption_id: redemption() },
         );
+    }
+
+    fn report_shares(quantity shares) {
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "report_nav",
+            arguments: { market_id: lot(), nav_per_share: 10, total_shares: shares, status: 1 },
+        );
+    }
+
+    fn stash_requests_one() {
+        test::invoke_kotoage_as(
+            actor: "stash",
+            kotoage: "request_redemption",
+            arguments: { min_payout: 0, market_id: lot(), redemption_id: Name::parse("r-2"), shares: 1 },
+        );
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn outstanding_shares_cannot_be_promised_twice_and_cancellation_frees_them() {
+        open_lot(10);
+        report_shares(100);
+        holder_requests(100);
+        test::expect_reject_as(
+            actor: "stash",
+            kotoage: "request_redemption",
+            arguments: { min_payout: 0, market_id: lot(), redemption_id: Name::parse("r-2"), shares: 1 },
+            expected: RwaError::InsufficientOutstandingShares,
+        );
+        test::assert_eq(actual: shares_of(custody()), expected: 100);
+        test::assert_eq(actual: shares_of(test::actor_account("stash")), expected: 1);
+        test::assert(!RedemptionOwner.contains(key: Name::parse("r-2")));
+        test::assert(MarketReservedShares.get(key: lot()).unwrap_or(default: 0) == 100);
+        holder_cancels();
+        stash_requests_one();
+        test::assert_eq(actual: shares_of(custody()), expected: 1);
+        test::assert(MarketTotalShares.get(key: lot()).unwrap_or(default: 0) == 100);
+        test::assert(MarketReservedShares.get(key: lot()).unwrap_or(default: 0) == 1);
+    }
+
+    #[test(fixture = "rwa_actors")]
+    fn nav_reports_preserve_open_redemptions_and_settlement_releases_the_reservation() {
+        open_lot(10);
+        holder_requests(100);
+        stash_requests_one();
+        test::expect_reject_as(
+            actor: "controller",
+            kotoage: "report_nav",
+            arguments: { market_id: lot(), nav_per_share: 5, total_shares: 100, status: 2 },
+            expected: RwaError::InsufficientOutstandingShares,
+        );
+        test::assert(MarketTotalShares.get(key: lot()).unwrap_or(default: 0) == 1000);
+        test::assert(MarketNavPerShare.get(key: lot()).unwrap_or(default: 0) == 10);
+        test::assert(MarketStatus.get(key: lot()).unwrap_or(default: 0) == 1);
+        report_shares(101);
+        test::assert(controller_settles() == 1000);
+        report_shares(1);
+        let quantity last = test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "settle_redemption",
+            arguments: { redemption_id: Name::parse("r-2") },
+        );
+        test::assert(last == 10);
+        test::assert(MarketTotalShares.get(key: lot()).unwrap_or(default: 1) == 0);
+        test::assert_eq(actual: shares_of(custody()), expected: 0);
+        report_shares(0);
     }
 
     // Audit finding 12, first sequence: the controller lowers the NAV after
@@ -193,7 +259,9 @@ module RwaMarketRegressions {
             arguments: { redemption_id: redemption() },
             expected: RwaError::SettlementDeadlinePassed,
         );
+        test::assert(MarketReservedShares.get(key: lot()).unwrap_or(default: 0) == 100);
         holder_cancels();
+        test::assert(MarketReservedShares.get(key: lot()).unwrap_or(default: 1) == 0);
         test::assert_eq(actual: shares_of(test::actor_account("holder")), expected: 500);
         test::assert_eq(actual: cash_of(test::actor_account("holder")), expected: 0);
         test::assert_eq(actual: cash_of(test::actor_account("controller")), expected: 10000);
@@ -314,7 +382,7 @@ module RwaMarketRegressions {
         test::expect_reject_as(
             actor: "holder",
             kotoage: "request_redemption",
-            arguments: {
+            arguments: { min_payout: 0,
                 market_id: lot(),
                 redemption_id: redemption(),
                 shares: 100,

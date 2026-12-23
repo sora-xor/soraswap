@@ -2,12 +2,8 @@ module SccpBridgeV1Regressions {
     koto_test { target: "../../contracts/bridge/sccp_bridge.ko" }
 
     fixture bridge_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("guardian", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
+        actor("owner");
+        actor("guardian");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "Entry");
@@ -64,12 +60,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(BridgeInitialized == 1);
@@ -88,12 +82,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -120,12 +112,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -135,9 +125,7 @@ module SccpBridgeV1Regressions {
             kotoage: "bind_asset_vault",
             arguments: {
                 asset_key: Name::parse("xor"),
-                vault_account: AccountId::parse(
-                    "sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF",
-                ),
+                vault_account: test::actor_account("guardian"),
             },
             expected: SccpBridgeError::AssetOperatorMismatch,
         );
@@ -153,12 +141,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -180,12 +166,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -213,12 +197,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -246,12 +228,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -286,12 +266,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -333,12 +311,10 @@ module SccpBridgeV1Regressions {
             kotoage: "hajimari",
             arguments: {
                 listing_fee_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
-                treasury: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                treasury: test::actor_account("owner"),
                 listing_fee_amount: 0,
-                proof_authority: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"),
+                proof_authority: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
         );
         seed_initialized_bridge(owner: owner, guardian: guardian);
@@ -354,7 +330,7 @@ module SccpBridgeV1Regressions {
             arguments: {
                 route: Name::parse("ethereum"),
                 message_id: Name::parse("proof1"),
-                recipient: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                recipient: test::actor_account("owner"),
                 amount: 1,
             },
         );
@@ -364,7 +340,7 @@ module SccpBridgeV1Regressions {
             arguments: {
                 route: Name::parse("ethereum"),
                 message_id: Name::parse("proof1"),
-                recipient: AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
+                recipient: test::actor_account("owner"),
                 amount: 2,
             },
             expected: SccpBridgeError::MessageConsumed,

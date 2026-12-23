@@ -216,11 +216,23 @@ seiyaku SccpBridge {
     ) {
         if amount > zero_quantity() {
             require(source != destination, SccpBridgeError::SelfTransfer);
+            prove(source != destination && amount > 0);
             ledger::asset::transfer(
                 source: source,
                 destination: destination,
                 asset_definition: asset,
                 amount: amount,
+            );
+            prove(
+                forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == source && coin == asset ? amount : 0)
+                    + (who == destination && coin == asset ? amount : 0))
+            );
+            prove(
+                forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                    old(ledger::asset::total_supply(asset_definition: coin)))
             );
         }
     }
@@ -272,7 +284,31 @@ seiyaku SccpBridge {
             AssetLockedTotal[asset_key] = asset_locked_value(asset_key) + amount;
         } else {
             ledger::asset::burn(account: sender, asset_definition: local_asset, amount: amount);
+            prove(
+                ledger::asset::balance(account: sender, asset_definition: local_asset) ==
+                    old(ledger::asset::balance(account: sender, asset_definition: local_asset)) - amount ||
+                    ledger::asset::balance(account: sender, asset_definition: local_asset) ==
+                    old(ledger::asset::balance(account: sender, asset_definition: local_asset))
+            );
+            prove(
+                forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                    old(ledger::asset::total_supply(asset_definition: coin)) - (coin == local_asset ? amount : 0))
+            );
         }
+        prove(
+            ledger::asset::total_supply(asset_definition:
+                RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)) ==
+                old(ledger::asset::total_supply(asset_definition:
+                RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset))) -
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ?
+                zero_quantity() : amount)
+        );
+        prove(
+            AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(zero_quantity()) ==
+                old(AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(zero_quantity()))
+                + (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ? amount :
+                zero_quantity())
+        );
     }
 
     fn settle_inbound(Name route, AccountId recipient, quantity amount) {
@@ -296,7 +332,31 @@ seiyaku SccpBridge {
             }
         } else {
             ledger::asset::mint(account: recipient, asset_definition: local_asset, amount: amount);
+            prove(
+                ledger::asset::balance(account: recipient, asset_definition: local_asset) ==
+                    old(ledger::asset::balance(account: recipient, asset_definition: local_asset)) + amount ||
+                    ledger::asset::balance(account: recipient, asset_definition: local_asset) ==
+                    old(ledger::asset::balance(account: recipient, asset_definition: local_asset))
+            );
+            prove(
+                forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                    old(ledger::asset::total_supply(asset_definition: coin)) + (coin == local_asset ? amount : 0))
+            );
         }
+        prove(
+            ledger::asset::total_supply(asset_definition:
+                RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)) ==
+                old(ledger::asset::total_supply(asset_definition:
+                RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset))) +
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ?
+                zero_quantity() : amount)
+        );
+        prove(
+            AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(zero_quantity()) ==
+                old(AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(zero_quantity()))
+                - (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ? amount :
+                zero_quantity())
+        );
     }
 
     hajimari(
@@ -339,7 +399,23 @@ seiyaku SccpBridge {
         AssetDefinitionId asset,
         int home_domain,
         int decimals,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(!old(RegisteredAsset.contains(asset_key)))
+        ensures(RegisteredAsset.get(asset_key).unwrap_or(ListingFeeAsset) == asset)
+        ensures(AssetRegistrant.get(asset_key).unwrap_or(TreasuryAccount) == context::authority())
+        ensures(AssetListingPaid.get(asset_key).unwrap_or(0) == old(ListingFeeAmount))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == ListingFeeAsset ? (ListingFeeAmount > 0 ? ListingFeeAmount : 0) : 0)
+                    + (who == TreasuryAccount && coin == ListingFeeAsset ? (ListingFeeAmount > 0 ? ListingFeeAmount : 0) : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(RegistryEnabled == 1, SccpBridgeError::RegistryDisabled);
         require(!RegisteredAsset.contains(asset_key), SccpBridgeError::AssetExists);
         require(home_domain >= 0, SccpBridgeError::InvalidHomeDomain);
@@ -454,7 +530,38 @@ seiyaku SccpBridge {
         Name transfer,
         Name recipient,
         quantity amount,
-    ) authorize(AssetOps) -> int {
+    ) authorize(AssetOps) -> int
+        ensures(!old(OutboundRoute.contains(transfer)))
+        ensures(OutboundAmount.get(transfer).unwrap_or(0) == amount)
+        ensures(NextOutboundNonce.get(route).unwrap_or(1) == result + 1)
+        ensures(
+            AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) ==
+                old(AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0)) +
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ? amount : 0)
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    + (who == RouteVaultAccount.get(route).unwrap_or(TreasuryAccount)
+                        && coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                        && AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0
+                        ? amount : 0)
+                    - (who == context::authority()
+                        && coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                        ? amount : 0) ||
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) != 0 &&
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) -
+                (coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                    && AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) != 0
+                    ? amount : 0))
+        )
+    {
         assert_route_exists(route);
         require(RouteEnabled.get(route).unwrap_or(0) == 1, SccpBridgeError::RouteDisabled);
         assert_route_asset_not_paused(route);
@@ -478,7 +585,41 @@ seiyaku SccpBridge {
         Name message_id,
         AccountId recipient,
         quantity amount,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(old(ConsumedInbound.get(message_id).unwrap_or(0)) == 0)
+        ensures(ConsumedInbound.get(message_id).unwrap_or(0) == 1)
+        ensures(context::authority() == old(BridgeProofAuthority))
+        ensures(
+            AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) ==
+                old(AssetLockedTotal.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0)) -
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0 ? amount : 0)
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    + (who == recipient
+                        && coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                        && (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) != 0
+                            || recipient != RouteVaultAccount.get(route).unwrap_or(TreasuryAccount))
+                        ? amount : 0)
+                    - (who == RouteVaultAccount.get(route).unwrap_or(TreasuryAccount)
+                        && coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                        && AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) == 0
+                        && recipient != RouteVaultAccount.get(route).unwrap_or(TreasuryAccount)
+                        ? amount : 0) ||
+                (AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) != 0 &&
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)) +
+                (coin == RouteLocalAsset.get(route).unwrap_or(ListingFeeAsset)
+                    && AssetHomeDomain.get(RouteAssetKey.get(route).unwrap_or(route)).unwrap_or(0) != 0
+                    ? amount : 0))
+        )
+    {
         assert_proof_authority();
         assert_route_exists(route);
         require(RouteEnabled.get(route).unwrap_or(0) == 1, SccpBridgeError::RouteDisabled);

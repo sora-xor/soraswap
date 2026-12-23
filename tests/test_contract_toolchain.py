@@ -52,7 +52,7 @@ chain_discriminant = 753
         self.assertEqual(kwargs['cwd'], self.root)
         self.assertTrue(kwargs['check'])
         if argv[1] in {'build', 'test'}:
-            self.assertEqual(argv[argv.index('--host-profile') + 1], 'abi-v1')
+            self.assertEqual(argv[argv.index('--host-profile') + 1], 'iroha.ivm.c10.v1')
         else:
             self.assertNotIn('--host-profile', argv)
         self.assertIn('--source-root', argv)

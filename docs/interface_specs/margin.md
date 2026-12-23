@@ -18,7 +18,7 @@ Entrypoints:
 - `account_health(account_key) -> (int, quantity, quantity, decimal, int)`
 
 Notes:
-- Health is represented as a decimal ratio; zero exposure is reported as the contract's fully healthy sentinel.
+- For positive exposure, health in basis points is `collateral * 100000000 / (exposure * risk_weight_bps)`. Only the final ratio is rounded down to 28 fractional digits. Zero exposure returns the fully healthy sentinel of 10000.
 - Margin account keys are bound to the first depositor and to the market of that deposit.
 - Exposure needs the account owner's consent. `approve_exposure` is callable only by the account owner, names the account's market, and sets the most exposure that market's owner may lock. It can be raised at any time and lowered to the exposure currently locked; a lower value fails with `ApprovalBelowLockedExposure` (17). An account that never approved has an approval of zero.
 - `lock_exposure` and `release_exposure` are callable only by the registered owner of the account's market. `lock_exposure` fails with `ExposureNotApproved` (16) when the resulting exposure would exceed the approval. `release_exposure` moves no assets.

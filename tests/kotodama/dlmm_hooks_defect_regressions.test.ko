@@ -1,4 +1,4 @@
-// Regressions for the TWAMM liveness and custody defects of the hook manager.
+// Regressions for limit fills, TWAMM liveness and custody in the hook manager.
 //
 // Every test here uses only entry points and state that the contract had
 // before the fixes, so the same file runs against either version.
@@ -10,13 +10,9 @@ module DlmmHookManagerDefectRegressions {
     koto_test { target: "../../contracts/dlmm_hooks/hook_manager.ko" }
 
     fixture hook_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
-        actor("guardian", AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"));
+        actor("owner");
+        actor("custody");
+        actor("guardian");
         actor("alice");
         actor("bob");
         caller("owner");
@@ -41,6 +37,162 @@ module DlmmHookManagerDefectRegressions {
 
     fn quote_asset() -> AssetDefinitionId {
         return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    #[test(fixture = "hook_market")]
+    fn zero_input_probe_cannot_create_an_order_if_the_hook_is_reenabled() {
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let hook = Name::parse("disabled");
+        let order = Name::parse("probe");
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_hook_policy",
+            arguments: { hook_id: hook, phase: 2, max_fee_pips: 0, enabled: 0 },
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "place_limit_order",
+            arguments: { order_id: order, hook_id: hook, amount_in: 0, min_out: 1 },
+            expected: DlmmHookManagerError::HookDisabled,
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_hook_policy",
+            arguments: { hook_id: hook, phase: 2, max_fee_pips: 0, enabled: 1 },
+        );
+        test::expect_reject_as(
+            actor: "alice",
+            kotoage: "place_limit_order",
+            arguments: { order_id: order, hook_id: hook, amount_in: 0, min_out: 1 },
+            expected: DlmmHookManagerError::InvalidAmount,
+        );
+        test::assert(!LimitOrderOwner.contains(order));
+    }
+
+    #[test(fixture = "hook_market")]
+    fn limit_fill_cannot_complete_below_the_stored_minimum() {
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(), quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01", guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let hook = Name::parse("limit");
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_hook_policy",
+            arguments: { hook_id: hook, phase: 2, max_fee_pips: 0, enabled: 1 },
+        );
+        let order = Name::parse("bid");
+        test::invoke_kotoage_as(
+            actor: "alice", kotoage: "place_limit_order",
+            arguments: { order_id: order, hook_id: hook, amount_in: 20, min_out: 18 },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 10, amount_out: 10 },
+        );
+        test::expect_reject_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 10, amount_out: 7.99 },
+            expected: DlmmHookManagerError::InsufficientOutput,
+        );
+        test::assert(LimitOrderExecutedIn.get(order).unwrap_or(0) == 10);
+        test::assert(LimitOrderExecutedOut.get(order).unwrap_or(0) == 10);
+        test::expect_reject_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 1, amount_out: 0 },
+            expected: DlmmHookManagerError::InsufficientOutput,
+        );
+        // The earlier fill beat its limit by one. The two fills together
+        // deliver the full requested output.
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 10, amount_out: 8 },
+        );
+        test::assert(LimitOrderExecutedIn.get(order).unwrap_or(0) == 20);
+        test::assert(LimitOrderExecutedOut.get(order).unwrap_or(0) == 18);
+    }
+
+    #[test(fixture = "hook_market")]
+    fn limit_fill_must_cover_the_exact_proportion_of_the_order() {
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(), quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01", guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let hook = Name::parse("limit");
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_hook_policy",
+            arguments: { hook_id: hook, phase: 2, max_fee_pips: 0, enabled: 1 },
+        );
+        let order = Name::parse("bid");
+        test::invoke_kotoage_as(
+            actor: "alice", kotoage: "place_limit_order",
+            arguments: { order_id: order, hook_id: hook, amount_in: 3, min_out: 1 },
+        );
+        test::expect_reject_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 1, amount_out: 0.3333333333333333333333333333 },
+            expected: DlmmHookManagerError::InsufficientOutput,
+        );
+        test::assert(LimitOrderExecutedIn.get(order).unwrap_or(1) == 0);
+        test::assert(LimitOrderExecutedOut.get(order).unwrap_or(1) == 0);
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 1, amount_out: 0.3333333333333333333333333334 },
+        );
+        test::assert(LimitOrderExecutedIn.get(order).unwrap_or(0) == 1);
+    }
+
+    #[test(fixture = "hook_market")]
+    fn limit_fill_cannot_append_output_without_input_after_completion() {
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(), quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01", guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        let hook = Name::parse("limit");
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "configure_hook_policy",
+            arguments: { hook_id: hook, phase: 2, max_fee_pips: 0, enabled: 1 },
+        );
+        let order = Name::parse("bid");
+        test::invoke_kotoage_as(
+            actor: "alice", kotoage: "place_limit_order",
+            arguments: { order_id: order, hook_id: hook, amount_in: 2, min_out: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 2, amount_out: 1 },
+        );
+        test::expect_reject_as(
+            actor: "owner", kotoage: "record_execution",
+            arguments: { order_id: order, amount_in: 0, amount_out: 5 },
+            expected: DlmmHookManagerError::InvalidAmount,
+        );
+        test::assert(LimitOrderExecutedOut.get(order).unwrap_or(0) == 1);
     }
 
     // Finding A. One order whose nested call fails must not stop the tick for

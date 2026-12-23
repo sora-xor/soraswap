@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+module RwaPayoutBoundRegressions {
+    koto_test { target: "../../contracts/rwa/market.ko" }
+
+    fixture rwa_actors {
+        actor("controller");
+        actor("holder");
+        actor("auditor");
+        caller("auditor");
+        grant_permission("auditor", "read_assets:controller");
+        grant_permission("auditor", "read_assets:holder");
+        grant_seiyaku_permission("controller", "Admin");
+        grant_seiyaku_permission("controller", "AssetOps");
+        grant_seiyaku_permission("holder", "AssetOps");
+        set_balance("holder", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 100);
+        set_balance("controller", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 10000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn held(AccountId who, AssetDefinitionId coin) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: who, asset_definition: coin),
+            ),
+        );
+    }
+
+    // The holder signs for 1000 at a NAV of 10. A lower report ordered first
+    // must refuse the request instead of fixing the lower payout.
+    #[test(fixture = "rwa_actors")]
+    fn a_lower_nav_ordered_before_the_request_refuses_it() {
+        test::set_block_height(height: 100);
+        let share = AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        let cash = AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "issue_lot",
+            arguments: {
+                market_id: Name::parse("tbill"), share_asset: share, nav_asset: cash,
+                initial_nav_per_share: 10, total_shares: 1000,
+            },
+        );
+        let seen = test::invoke_kotoage_as(
+            actor: "holder",
+            kotoage: "rwa_market_state",
+            arguments: { market_id: Name::parse("tbill") },
+        );
+        test::assert(seen.1 == 10);
+
+        test::invoke_kotoage_as(
+            actor: "controller",
+            kotoage: "report_nav",
+            arguments: { market_id: Name::parse("tbill"), nav_per_share: 0.01, total_shares: 1000, status: 1 },
+        );
+        test::expect_reject_as(
+            actor: "holder",
+            kotoage: "request_redemption",
+            arguments: { market_id: Name::parse("tbill"), redemption_id: Name::parse("r1"), shares: 100, min_payout: 1000 },
+            expected: RwaError::PayoutBelowMinimum,
+        );
+        test::assert_eq(actual: held(test::actor_account("holder"), share), expected: 100);
+        test::assert_eq(actual: held(test::actor_account("holder"), cash), expected: 0);
+    }
+}

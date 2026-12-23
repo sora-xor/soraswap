@@ -26,10 +26,12 @@ seiyaku Farm {
     state int LastAccrualSlot;
     state int GlobalRewardIndex;
     state decimal RewardIndexRemainder;
+    state quantity RewardIndexBasis;
     state StateMap<Name, AccountId> PositionOwner;
     state StateMap<Name, quantity> StakeOf;
     state StateMap<Name, quantity> Accrued;
     state StateMap<Name, int> RewardDebt;
+    state StateMap<Name, decimal> CarryDebt;
     state StateMap<Name, quantity> PositionClaimed;
     fn reward_index_scale() -> int {
         return 1_000_000_000;
@@ -66,6 +68,19 @@ seiyaku Farm {
                 amount: amount,
             );
         }
+        prove(
+            ledger::asset::balance(account: source, asset_definition: asset) ==
+                old(ledger::asset::balance(account: source, asset_definition: asset)) - amount
+        );
+        prove(
+            ledger::asset::balance(account: destination, asset_definition: asset) ==
+                old(ledger::asset::balance(account: destination, asset_definition: asset)) + amount
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
+        prove(TotalStaked == old(TotalStaked));
     }
 
     fn position_reward(quantity _ stake_amount, int _ index_delta) -> quantity {
@@ -81,18 +96,72 @@ seiyaku Farm {
         return accrued.div_round(divisor: 1, scale: scale, mode: Rounding::floor);
     }
 
+    fn carry_share(quantity _ amount) -> decimal {
+        // A stake change must not round the fractional index a second time.
+        // Keep its denominator fixed until the next actual emission.
+        if amount == 0 || RewardIndexRemainder == 0 { return 0; }
+        return RewardIndexRemainder.mul_div_round(
+            multiplier: decimal::from_quantity(value: amount),
+            divisor: decimal::from_quantity(value: RewardIndexBasis),
+            scale: 28,
+            mode: Rounding::floor,
+        );
+    }
+
     fn accrue_position(Name position) {
         let stake_amount = StakeOf.get(key: position).unwrap_or(default: 0);
-        let debt = RewardDebt.get(key: position).unwrap_or(default: 0);
-        let delta = GlobalRewardIndex - debt;
-        if stake_amount > 0 && delta > 0 {
+        let delta = GlobalRewardIndex - RewardDebt.get(key: position).unwrap_or(default: 0);
+        let debt = CarryDebt.get(position).unwrap_or(0);
+        if stake_amount > 0 && (RewardIndexRemainder > 0 || debt > 0) {
+            // The fractional part of the index belongs to all current shares.
+            // Checkpoint it with the integer part so a later sync cannot pay it twice.
+            let share = carry_share(stake_amount);
+            let indexed = decimal::from_quantity(value: stake_amount) * decimal::from_int(value: delta);
+            let earned = indexed + share - debt;
+            if earned > 0 {
+                let pending = checked_quantity(value: earned.div_round(
+                    divisor: decimal::from_int(value: reward_index_scale()), scale: 28, mode: Rounding::floor,
+                ));
+                Accrued[position] = Accrued.get(key: position).unwrap_or(default: 0) + pending;
+            }
+            if stake_amount == TotalStaked {
+                RewardIndexRemainder = 0;
+                RewardIndexBasis = 0;
+                CarryDebt[position] = 0;
+            } else {
+                CarryDebt[position] = share;
+            }
+        } else if stake_amount > 0 && delta > 0 {
             let pending = position_reward(stake_amount, delta);
             Accrued[position] = Accrued.get(key: position).unwrap_or(default: 0) + pending;
         }
         RewardDebt[position] = GlobalRewardIndex;
     }
 
-    fn sync_slot_impl(int next_slot) -> quantity {
+    fn sync_slot_impl(int next_slot) -> quantity
+        ensures(forall(Name p: PositionOwner.contains(key: p) == old(PositionOwner.contains(key: p))))
+        ensures(
+            forall(Name p: PositionOwner.get(key: p).unwrap_or(default: context::authority()) ==
+                old(PositionOwner.get(key: p).unwrap_or(default: context::authority())))
+        )
+        ensures(
+            forall(Name p: StakeOf.get(key: p).unwrap_or(default: 0) == old(StakeOf.get(key:
+                p).unwrap_or(default: 0)))
+        )
+        ensures(RewardBudget + result == old(RewardBudget))
+        ensures(CurrentSlot == next_slot)
+        ensures(TotalStaked == old(TotalStaked))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin)))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(RewardDistributed == old(RewardDistributed))
+    {
         var quantity emitted = 0;
         require(next_slot >= CurrentSlot, FarmError::SlotRewind);
         if next_slot == CurrentSlot {
@@ -111,7 +180,7 @@ seiyaku Farm {
             if emitted > 0 {
                 let scaled_emission = decimal::from_quantity(value: emitted)
                         * decimal::from_int(value: reward_index_scale())
-                    + RewardIndexRemainder;
+                    + carry_share(TotalStaked);
                 let rounded_index_delta = scaled_emission.div_round(
                     divisor: decimal::from_quantity(value: TotalStaked),
                     scale: 0,
@@ -122,6 +191,7 @@ seiyaku Farm {
                     - (decimal::from_int(value: index_delta) * decimal::from_quantity(
                         value: TotalStaked,
                     ));
+                RewardIndexBasis = TotalStaked;
                 GlobalRewardIndex = GlobalRewardIndex + index_delta;
                 RewardBudget = RewardBudget - emitted;
             }
@@ -148,6 +218,7 @@ seiyaku Farm {
         LastAccrualSlot = context::block_height();
         GlobalRewardIndex = 0;
         RewardIndexRemainder = 0;
+        RewardIndexBasis = 0;
     }
 
     view fn main() authorize(anyone) -> int {
@@ -158,7 +229,21 @@ seiyaku Farm {
         return sync_slot_impl(next_slot: context::block_height());
     }
 
-    kotoage fn fund_rewards(quantity amount) authorize(AssetOps) -> quantity {
+    kotoage fn fund_rewards(quantity amount) authorize(AssetOps) -> quantity
+        ensures(result == amount)
+        ensures(amount > 0)
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == RewardAsset ? amount : 0)
+                    + (who == Treasury && coin == RewardAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         require(amount > 0, FarmError::InvalidRewardAmount);
         // Emit under the old budget up to this slot before the budget changes.
         sync_slot_impl(next_slot: context::block_height());
@@ -172,7 +257,25 @@ seiyaku Farm {
         return amount;
     }
 
-    kotoage fn stake(Name position, quantity amount) authorize(AssetOps) {
+    kotoage fn stake(Name position, quantity amount) authorize(AssetOps)
+        ensures(TotalStaked == old(TotalStaked) + amount)
+        ensures(amount > 0)
+        ensures(
+            !old(PositionOwner.contains(key: position)) || old(PositionOwner.get(key:
+                position).unwrap_or(default: context::authority())) == context::authority()
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == context::authority() && coin == StakeAsset ? amount : 0)
+                    + (who == Treasury && coin == StakeAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         let staker = context::authority();
         require(amount > 0, FarmError::InvalidStakeAmount);
         sync_slot_impl(next_slot: context::block_height());
@@ -192,19 +295,34 @@ seiyaku Farm {
             asset: StakeAsset,
             amount: amount,
         );
-        StakeOf[position] = StakeOf.get(key: position).unwrap_or(default: 0) + amount;
+        let next_stake = StakeOf.get(key: position).unwrap_or(default: 0) + amount;
+        StakeOf[position] = next_stake;
         TotalStaked = TotalStaked + amount;
-        RewardDebt[position] = GlobalRewardIndex;
+        CarryDebt[position] = carry_share(next_stake);
     }
 
-    kotoage fn unstake(Name position, quantity amount) authorize(AssetOps) {
+    kotoage fn unstake(Name position, quantity amount) authorize(AssetOps)
+        ensures(TotalStaked == old(TotalStaked) - amount)
+        ensures(amount > 0 && amount <= old(StakeOf.get(key: position).unwrap_or(default: 0)))
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == Treasury && coin == StakeAsset ? amount : 0)
+                    + (who == context::authority() && coin == StakeAsset ? amount : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         let staker = context::authority();
         assert_position_owner(position: position, staker: staker);
         require(amount > 0, FarmError::InvalidStakeAmount);
         sync_slot_impl(next_slot: context::block_height());
-        accrue_position(position: position);
         let staked = StakeOf.get(key: position).unwrap_or(default: 0);
         require(staked >= amount, FarmError::InsufficientStake);
+        accrue_position(position: position);
         move_asset_if_needed(
             source: Treasury,
             destination: staker,
@@ -213,10 +331,28 @@ seiyaku Farm {
         );
         StakeOf[position] = staked - amount;
         TotalStaked = TotalStaked - amount;
-        RewardDebt[position] = GlobalRewardIndex;
+        CarryDebt[position] = carry_share(staked - amount);
     }
 
-    kotoage fn claim(Name position) authorize(AssetOps) {
+    kotoage fn claim(Name position) authorize(AssetOps)
+        ensures(
+            old(PositionOwner.get(key: position).unwrap_or(default: context::authority())) ==
+                context::authority()
+        )
+        ensures(
+            forall(AccountId who, AssetDefinitionId coin:
+                ledger::asset::balance(account: who, asset_definition: coin) ==
+                    old(ledger::asset::balance(account: who, asset_definition: coin))
+                    - (who == Treasury && coin == RewardAsset ? (RewardDistributed - old(RewardDistributed)) :
+                        0)
+                    + (who == context::authority() && coin == RewardAsset ? (RewardDistributed -
+                        old(RewardDistributed)) : 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         let staker = context::authority();
         assert_position_owner(position: position, staker: staker);
         sync_slot_impl(next_slot: context::block_height());
@@ -248,7 +384,17 @@ seiyaku Farm {
     }
 
     view fn farm_state() authorize(anyone) -> (int, int, int, decimal) {
-        return (CurrentSlot, LastAccrualSlot, GlobalRewardIndex, RewardIndexRemainder);
+        return (CurrentSlot, LastAccrualSlot, GlobalRewardIndex, carry_share(TotalStaked));
+    }
+
+    // The carry reported by farm_state is already rounded for the total
+    // stake. Scaling it again can miss the position checkpoint by one unit.
+    view fn position_reward_debt(Name position) authorize(anyone) -> (int, decimal) {
+        require(PositionOwner.contains(key: position), FarmError::PositionMissing);
+        return (
+            RewardDebt.get(key: position).unwrap_or(default: 0),
+            CarryDebt.get(position).unwrap_or(0)
+        );
     }
 
     view fn mirror_position(

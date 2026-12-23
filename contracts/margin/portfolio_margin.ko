@@ -103,6 +103,22 @@ seiyaku PortfolioMargin {
         } else {
             require(false, MarginError::IncompleteMarketConfiguration);
         }
+        prove(
+            match MarketCollateralAsset.get(key: market_id) { Option::some(coin) =>
+                ledger::asset::balance(account: source, asset_definition: coin) ==
+                old(ledger::asset::balance(account: source, asset_definition: coin)) - (source != destination
+                ? amount : amount - amount), Option::none => false, }
+        );
+        prove(
+            match MarketCollateralAsset.get(key: market_id) { Option::some(coin) =>
+                ledger::asset::balance(account: destination, asset_definition: coin) ==
+                old(ledger::asset::balance(account: destination, asset_definition: coin)) + (source !=
+                destination ? amount : amount - amount), Option::none => false, }
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
     fn liquidation_penalty(Name market_id) -> decimal {
@@ -141,10 +157,25 @@ seiyaku PortfolioMargin {
             return;
         }
         let risk_weight = MarketRiskWeightBps.get(key: market_id).unwrap_or(default: 10_000);
-        let weighted_exposure = (decimal::from_quantity(value: exposure) * risk_weight) / 10_000;
+        // Health in bps is collateral * 10_000^2 / (exposure * weight).
+        // Dividing the exposure first can require more than 28 places.
+        let amount = decimal::from_quantity(value: exposure);
+        var denominator = amount.mul_div_round(
+            multiplier: risk_weight, divisor: 1, scale: 28, mode: Rounding::floor,
+        );
+        var decimal numerator_factor = 100_000_000;
+        if denominator != amount.mul_div_round(
+            multiplier: risk_weight, divisor: 1, scale: 28, mode: Rounding::ceil,
+        ) {
+            // The product itself needs extra places. Shift the weight to an
+            // integer and scale the numerator equally, keeping the ratio exact.
+            let decimal shift = 10000000000000000000000000000;
+            denominator = amount * (risk_weight * shift);
+            numerator_factor = numerator_factor * shift;
+        }
         AccountHealthBps[account_key] = decimal::from_quantity(value: collateral).mul_div_round(
-            multiplier: 10_000,
-            divisor: weighted_exposure,
+            multiplier: numerator_factor,
+            divisor: denominator,
             scale: 28,
             mode: Rounding::floor,
         );
@@ -187,7 +218,36 @@ seiyaku PortfolioMargin {
         Name market_id,
         Name account_key,
         quantity amount,
-    ) authorize(AssetOps) {
+    ) authorize(AssetOps)
+        ensures(AccountCollateral.get(key: account_key).unwrap_or(default: 0) >= amount)
+        ensures(
+            AccountCollateral.get(key: account_key).unwrap_or(default: 0)
+                == (old(AccountOwner.contains(key: account_key))
+                    ? old(AccountCollateral.get(key: account_key).unwrap_or(default: 0)) + amount
+                    : amount)
+        )
+        ensures(amount > 0)
+        ensures(
+            match MarketCollateralAsset.get(key: market_id) {
+                Option::some(asset) => forall(AccountId who, AssetDefinitionId coin:
+                    ledger::asset::balance(account: who, asset_definition: coin) ==
+                        old(ledger::asset::balance(account: who, asset_definition: coin))
+                        + (coin == asset
+                            && who == MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                            && who != context::authority()
+                            ? amount : 0)
+                        - (coin == asset
+                            && who == context::authority()
+                            && who != MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                            ? amount : 0)),
+                Option::none => false,
+            }
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_market_exists(market_id: market_id);
         require(amount > 0, MarginError::InvalidCollateral);
         if AccountOwner.contains(key: account_key) {
@@ -220,7 +280,41 @@ seiyaku PortfolioMargin {
         recalc(account_key: account_key);
     }
 
-    kotoage fn withdraw_collateral(Name account_key, quantity amount) authorize(AssetOps) {
+    kotoage fn withdraw_collateral(Name account_key, quantity amount) authorize(AssetOps)
+        ensures(amount <= old(AccountCollateral.get(key: account_key).unwrap_or(default: 0)))
+        ensures(
+            AccountCollateral.get(key: account_key).unwrap_or(default: 0) + amount
+                == old(AccountCollateral.get(key: account_key).unwrap_or(default: 0))
+        )
+        ensures(
+            AccountOwner.get(key: account_key).unwrap_or(default: context::authority())
+                == context::authority()
+        )
+        ensures(amount > 0)
+        ensures(
+            match AccountMarket.get(key: account_key) {
+                Option::some(market_id) => match MarketCollateralAsset.get(key: market_id) {
+                    Option::some(asset) => forall(AccountId who, AssetDefinitionId coin:
+                        ledger::asset::balance(account: who, asset_definition: coin) ==
+                            old(ledger::asset::balance(account: who, asset_definition: coin))
+                            + (coin == asset
+                                && who == context::authority()
+                                && who != MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                                ? amount : 0)
+                            - (coin == asset
+                                && who == MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                                && who != context::authority()
+                                ? amount : 0)),
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_account_owner(account_key: account_key);
         require(amount > 0, MarginError::InvalidCollateral);
         let collateral = AccountCollateral.get(key: account_key).unwrap_or(default: 0);
@@ -295,7 +389,45 @@ seiyaku PortfolioMargin {
         recalc(account_key: account_key);
     }
 
-    kotoage fn liquidate_account(Name account_key) authorize(AssetOps) -> quantity {
+    kotoage fn liquidate_account(Name account_key) authorize(AssetOps) -> quantity
+        ensures(result <= old(AccountCollateral.get(key: account_key).unwrap_or(default: 0)))
+        ensures(
+            AccountCollateral.get(key: account_key).unwrap_or(default: 0) + result
+                == old(AccountCollateral.get(key: account_key).unwrap_or(default: 0))
+        )
+        ensures(AccountExposure.get(key: account_key).unwrap_or(default: 0) == 0)
+        ensures(
+            match AccountMarket.get(key: account_key) {
+                Option::some(market_id) =>
+                    old(AccountHealthBps.get(key: account_key).unwrap_or(default: 10_000))
+                        < MarketLiquidationThresholdBps.get(key: market_id).unwrap_or(default: 10_000),
+                Option::none => false,
+            }
+        )
+        ensures(
+            match AccountMarket.get(key: account_key) {
+                Option::some(market_id) => match MarketCollateralAsset.get(key: market_id) {
+                    Option::some(asset) => forall(AccountId who, AssetDefinitionId coin:
+                        ledger::asset::balance(account: who, asset_definition: coin) ==
+                            old(ledger::asset::balance(account: who, asset_definition: coin))
+                            + (coin == asset
+                                && who == MarketOwner.get(key: market_id).unwrap_or(default: context::authority())
+                                && who != MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                                ? result : 0)
+                            - (coin == asset
+                                && who == MarketCollateralVault.get(key: market_id).unwrap_or(default: context::authority())
+                                && who != MarketOwner.get(key: market_id).unwrap_or(default: context::authority())
+                                ? result : 0)),
+                    Option::none => false,
+                },
+                Option::none => false,
+            }
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_account_exists(account_key: account_key);
         let market_id = account_market(account_key: account_key);
         let health = AccountHealthBps.get(key: account_key).unwrap_or(default: 10_000);

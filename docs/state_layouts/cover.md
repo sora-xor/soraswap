@@ -12,14 +12,14 @@ Singleton state:
 - append-only policy counter: `CoverNextPolicyId`
 - live list length: `CoverLivePolicyCount`
 
-`hajimari` leaves the product terms unset (`CoverTermsConfigured == 0`); only `configure_product_terms` writes them. `CoverDefaultRequiredObservations` is set by `hajimari` and reported by `manager_config()`; no policy rule reads it. `CoverOracleStaleSlots` can be `0` only as written by `hajimari`, and no policy is live while it is; once any policy is live it is at least 1 and does not decrease.
+`hajimari` leaves the product terms unset (`CoverTermsConfigured == 0`); only `configure_product_terms` writes them. `CoverDefaultRequiredObservations` is set by `hajimari` and reported by `manager_config()`; no policy rule reads it. `CoverAutomationBacklog` can exceed `CoverAutomationBacklogCap`; no new policy is registered while it does. `CoverLifecycleMaxItems` is at most 16. `CoverOracleStaleSlots` can be `0` only as written by `hajimari`, and no policy is live while it is; once any policy is live it is at least 1 and does not decrease.
 
 Live list:
 
 - `CoverLivePolicyAt`: place `1..CoverLivePolicyCount` to policy ID
 - `CoverPolicyLiveIndex`: policy ID to its place, `0` once the policy is closed
 
-The list holds exactly the policies with status `1` (active) or `2` (claimable), at most 64. Registration appends. Closing a policy (claim or expiry) moves the last entry into the freed place, so the list stays dense. `CoverLifecycleCursor` is a place in this list.
+The list holds exactly the policies with status `1` (active) or `2` (claimable), at most 64. Registration appends. Closing a policy (claim or expiry) moves the last entry into the freed place, so the list stays dense. `CoverLifecycleCursor` is a place in this list. A tick normalizes its starting position before the first visit. After wrapping below that position, a tail entry at or above it has already been visited. When expiry moves such an entry into the current position, the cursor advances past it. An unvisited replacement stays at the cursor for the next visit. The starting position is local to the tick.
 
 Per-policy maps:
 
@@ -35,6 +35,7 @@ Reserve invariants:
 
 - `ledger::asset::balance(CoverAccount, CoverSettlementAsset) >= CoverReservedPayout`
 - `CoverReservedPayout` is the sum of `CoverPolicyPayoutAmount` over the live list
+- Each reserved payout fits the settlement asset's precision so a claim can pay it in full.
 - as long as nothing moves the settlement asset to or from the cover account outside this contract, its balance is the reserve funded through `fund_reserve`, plus `CoverPremiumCollected`, minus `CoverSettledPayouts`, minus surplus withdrawn
 
 Registration checks the first invariant against the projected post-premium balance before reserving a new payout. Claim and expiry atomically remove exactly one policy's payout from `CoverReservedPayout` and the policy from the live list; only a claim also transfers that amount and increments `CoverSettledPayouts`. A premium is recorded only together with its transfer: a caller that is the cover account itself is refused.

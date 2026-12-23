@@ -11,13 +11,9 @@ module DlmmHookManagerTwammLiveness {
     koto_test { target: "../../contracts/dlmm_hooks/hook_manager.ko" }
 
     fixture hook_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1Nｽヰpeｳc1xR8kTﾐVyDNpﾅPTｽﾙｽ8EﾓｶwPjxﾙﾈｱQｼﾔAWBE5V"));
-        actor("guardian", AccountId::parse("sorauﾛ1PqｶU37vXｾﾏﾈﾚKﾔczｽPmzﾑhﾘpaﾛeﾛ2ﾏASﾄMYrｼYWPXJYVP"));
+        actor("owner");
+        actor("custody");
+        actor("guardian");
         actor("alice");
         actor("bob");
         actor("carol");
@@ -1042,11 +1038,11 @@ module DlmmHookManagerTwammLiveness {
         );
     }
 
-    // Capacity. One tick handles all 64 slots when the per-tick bound allows
-    // it, whether it skips them locally or marks them after an aborted tick.
+    // Capacity. Ticks of the largest accepted batch, 16, go round all 64 slots,
+    // whether they skip orders locally or mark them after an aborted tick.
     // The 64 orders are seeded directly; no asset moves in this test.
     #[test(fixture = "hook_market")]
-    fn one_tick_handles_all_64_orders() {
+    fn four_ticks_handle_all_64_orders() {
         test::set_block_height(height: 10);
         test::invoke_kotoage_as(
             actor: "owner",
@@ -1063,7 +1059,7 @@ module DlmmHookManagerTwammLiveness {
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "configure_trigger_twamm",
-            arguments: { cadence_slots: 1, max_orders_per_tick: 64, enabled: 1 },
+            arguments: { cadence_slots: 1, max_orders_per_tick: 16, enabled: 1 },
         );
         let alice = test::actor_account("alice");
         seed_order(Name::parse("o01"), 1, alice);
@@ -1144,16 +1140,18 @@ module DlmmHookManagerTwammLiveness {
         test::set_block_height(height: 11);
         test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
 
-        // All 64 slices are below the minimum: 64 local skips in one tick.
-        test::set_block_height(height: 12);
-        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
-        test::assert_eq(actual: TwammLastTickSlot, expected: 12);
+        // All 64 slices are below the minimum: 16 local skips in each tick.
+        for step in range(4) {
+            test::set_block_height(height: 12 + step);
+            test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        }
+        test::assert_eq(actual: TwammLastTickSlot, expected: 15);
         test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
         test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 1);
         test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 1);
 
-        // All 64 are routable again: the tick that attempts them aborts and
-        // the next one marks all 64.
+        // All 64 are routable again: each tick that attempts 16 of them
+        // aborts and the next one marks those 16.
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "configure_twamm_limits",
@@ -1164,15 +1162,17 @@ module DlmmHookManagerTwammLiveness {
                 max_consecutive_skips: 32,
             },
         );
-        test::set_block_height(height: 13);
-        test::expect_reject_as(
-            actor: "owner",
-            kotoage: "native_twamm_tick",
-            arguments: {},
-            expected: test::Rejection::DecodeError,
-        );
-        test::set_block_height(height: 14);
-        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        for step in range(4) {
+            test::set_block_height(height: 16 + 2 * step);
+            test::expect_reject_as(
+                actor: "owner",
+                kotoage: "native_twamm_tick",
+                arguments: {},
+                expected: test::Rejection::DecodeError,
+            );
+            test::set_block_height(height: 17 + 2 * step);
+            test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        }
         test::assert_eq(actual: TwammNextSlotCursor, expected: 1);
         test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 2);
         test::assert_eq(actual: skip_streak(Name::parse("o64")), expected: 2);
@@ -1180,14 +1180,14 @@ module DlmmHookManagerTwammLiveness {
         test::assert_eq(actual: TwammOrderSuspect.get(Name::parse("o64")).unwrap_or(0), expected: 1);
 
         // From here each suspect takes a tick of its own.
-        test::set_block_height(height: 15);
+        test::set_block_height(height: 24);
         test::expect_reject_as(
             actor: "owner",
             kotoage: "native_twamm_tick",
             arguments: {},
             expected: test::Rejection::DecodeError,
         );
-        test::set_block_height(height: 16);
+        test::set_block_height(height: 25);
         test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
         test::assert_eq(actual: TwammNextSlotCursor, expected: 2);
         test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 3);
@@ -1539,6 +1539,47 @@ module DlmmHookManagerTwammLiveness {
         test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
     }
 
+    #[test(fixture = "hook_market")]
+    fn recovery_does_not_blame_an_order_that_became_due_after_the_failed_tick() {
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                base_asset: base_asset(),
+                quote_asset: quote_asset(),
+                custody_account: test::actor_account("custody"),
+                router_contract: b"\x01",
+                guardian: test::actor_account("guardian"),
+            },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "exit_withdrawal_only", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 1, enabled: 1 },
+        );
+        let newer = Name::parse("newer");
+        let older = Name::parse("older");
+        seed_order(newer, 1, test::actor_account("alice"));
+        seed_order(older, 2, test::actor_account("alice"));
+        TwammOrderNextSlot[older] = 11;
+
+        // Only the second slot is eligible when the nested router call fails.
+        test::set_block_height(height: 11);
+        test::expect_reject_as(
+            actor: "owner", kotoage: "native_twamm_tick", arguments: {},
+            expected: test::Rejection::DecodeError,
+        );
+        test::set_block_height(height: 12);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::assert_eq(actual: skip_streak(newer), expected: 0);
+        test::assert_eq(actual: TwammOrderSuspect.get(newer).unwrap_or(0), expected: 0);
+        test::assert_eq(actual: skip_streak(older), expected: 1);
+        test::assert_eq(actual: TwammOrderSuspect.get(older).unwrap_or(0), expected: 1);
+        test::assert_eq(actual: TwammNextSlotCursor, expected: 3);
+    }
+
     // Scan, sparse book, routable orders. A late tick marks exactly the due
     // orders an on-time tick would have attempted, and a suspect is handled
     // alone.
@@ -1571,7 +1612,10 @@ module DlmmHookManagerTwammLiveness {
         TwammOrderNextSlot[Name::parse("s09")] = 100000;
         TwammOrderNextSlot[Name::parse("s41")] = 100000;
         TwammNextSlotCursor = 10;
-        // The tick due at 11 does not run. At 12 the due orders from slot 10 are 20 and 64.
+        // Only 20 and 64 were due when the tick at 11 was missed. Order 3
+        // becomes eligible at 12 and waits for the next routing tick.
+        TwammOrderNextSlot[Name::parse("s20")] = 11;
+        TwammOrderNextSlot[Name::parse("s64")] = 11;
         test::set_block_height(height: 12);
         test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
         test::assert_eq(
@@ -1856,14 +1900,23 @@ module DlmmHookManagerTwammLiveness {
         test::assert_eq(actual: skip_streak(Name::parse("o11")), expected: 0);
         test::assert_eq(actual: skip_streak(Name::parse("o01")), expected: 1);
         test::assert_eq(actual: TwammNextSlotCursor, expected: 11);
-        // With room for 64, one tick handles all 43 due orders: 11 onwards,
+        // Batches of 16, 16 and 11 handle all 43 due orders: 11 onwards,
         // round to 10, where the cursor stops.
         test::invoke_kotoage_as(
             actor: "owner",
             kotoage: "configure_trigger_twamm",
-            arguments: { cadence_slots: 1, max_orders_per_tick: 64, enabled: 1 },
+            arguments: { cadence_slots: 1, max_orders_per_tick: 16, enabled: 1 },
         );
         test::set_block_height(height: 14);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_trigger_twamm",
+            arguments: { cadence_slots: 1, max_orders_per_tick: 11, enabled: 1 },
+        );
+        test::set_block_height(height: 16);
         test::invoke_kotoage_as(actor: "owner", kotoage: "native_twamm_tick", arguments: {});
         test::assert_eq(actual: skip_streak(Name::parse("o11")), expected: 1);
         test::assert_eq(actual: skip_streak(Name::parse("o13")), expected: 1);
@@ -1879,7 +1932,7 @@ module DlmmHookManagerTwammLiveness {
         test::assert_eq(actual: skip_streak(Name::parse("o09")), expected: 0);
         test::assert_eq(actual: TwammNextSlotCursor, expected: 11);
         test::assert_eq(actual: TwammActiveOrderCount, expected: 64);
-        test::assert_eq(actual: TwammLastTickSlot, expected: 14);
+        test::assert_eq(actual: TwammLastTickSlot, expected: 16);
         test::assert_eq(actual: TwammLastTickProcessed, expected: 0);
     }
 }

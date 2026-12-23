@@ -4,14 +4,10 @@ module SccpBridgeDefectRegressions {
     // The bridge is driven through its public entry points with real
     // balances. The vault of the Sora-home asset is its own account.
     fixture bridge_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("vault", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("sender", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
-        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("owner");
+        actor("vault");
+        actor("sender");
+        actor("guardian");
         caller("owner");
         grant_permission("owner", "read_assets:vault");
         grant_permission("owner", "read_assets:sender");
@@ -158,11 +154,7 @@ module SccpBridgeDefectRegressions {
     // it holds 49,000 of the asset that never went through the bridge. A
     // second ledger asset stands for a remote-home token the bridge mints.
     fixture bridge_roles {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
+        actor("owner");
         actor("guardian");
         actor("prover");
         actor("operator");

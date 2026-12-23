@@ -18,7 +18,8 @@ const STORAGE_KEYS = {
   authorityByEnvironment: "soraswap.trader.authorityByEnvironment.v1",
   liveModeEnabled: "soraswap.trader.liveModeEnabled.v1",
 };
-const SUCCESS_STATUSES = new Set(["Approved", "Committed", "Applied"]);
+const PENDING_TRADES_KEY = "soraswap.trader.pendingTrades.v1";
+const TRANSACTION_HASH = /^(?!0{64}$)[0-9a-f]{64}$/;
 const FAILURE_STATUSES = new Set(["Rejected", "Expired"]);
 const TAIRA_XOR_ALIAS = "xor#universal";
 const TAIRA_XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
@@ -26,7 +27,9 @@ const TAIRA_XOR_SCALE = 9;
 const TAIRA_CHAIN_ID = "fc56984b-2be7-431d-840e-21514d1883f0";
 const CURRENT_PIPELINE_STATUSES = new Set([
   "Queued",
-  ...SUCCESS_STATUSES,
+  "Approved",
+  "Committed",
+  "Applied",
   ...FAILURE_STATUSES,
 ]);
 const PRODUCT_DEFINITIONS = [
@@ -98,7 +101,7 @@ const ACTION_RAILS = {
           { key: "limit_tick", label: "Limit Tick", type: "number", min: 1, step: 1, defaultValue: 1_000_000 },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "bid-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
           side: 1,
           amount: normalizeInteger(draft.amount),
           limit_tick: normalizeInteger(draft.limit_tick),
@@ -115,7 +118,7 @@ const ACTION_RAILS = {
           { key: "limit_tick", label: "Limit Tick", type: "number", min: 1, step: 1, defaultValue: 1_000_000 },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "ask-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
           side: 2,
           amount: normalizeInteger(draft.amount),
           limit_tick: normalizeInteger(draft.limit_tick),
@@ -130,7 +133,7 @@ const ACTION_RAILS = {
           { key: "order_id", label: "Order ID", type: "text", defaultValue: "bid-1" },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "bid-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
         }),
       },
       {
@@ -142,7 +145,7 @@ const ACTION_RAILS = {
           { key: "order_id", label: "Order ID", type: "text", defaultValue: "bid-1" },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "bid-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
         }),
       },
     ],
@@ -261,6 +264,19 @@ const ACTION_RAILS = {
           position_id: normalizeInteger(draft.position_id),
         }),
       },
+      {
+        key: "perps_claim_funding",
+        label: "Claim Funding",
+        submitLabel: "Claim Funding",
+        entrypoint: "claim_funding_owed",
+        fields: [
+          {
+            key: "position_id", label: "Position ID", type: "number", min: 1, step: 1, defaultValue: "",
+            help: "Pays available funding to the owner of a closed or liquidated position. Any unpaid balance remains claimable.",
+          },
+        ],
+        buildPayload: (draft) => ({ position_id: draft.position_id }),
+      },
     ],
   },
   farms: {
@@ -310,14 +326,15 @@ const ACTION_RAILS = {
     ],
   },
   launchpad: {
-    title: "Launchpad Rails",
-    copy: "Contribute, claim, or unwind a launchpad allocation from the same wallet-focused cockpit. Anyone can close a sale from its claim start slot, so buyers of a failed sale reach their refund without the sale owner.",
+    title: "Launchpad",
+    copy: "Enter the allocation ID from your contribution to check what you can claim or recover. Anyone can close a sale from its first claim block.",
     actions: [
       {
         key: "launchpad_contribute",
         label: "Contribute",
         submitLabel: "Submit Contribution",
         entrypoint: "contribute_recorded",
+        reviewTerms: launchpadSaleTerms,
         fields: [
           { key: "sale", label: "Sale", type: "text", defaultValue: "seed-alpha" },
           { key: "allocation", label: "Allocation", type: "text", defaultValue: "alloc-alpha" },
@@ -326,7 +343,7 @@ const ACTION_RAILS = {
         buildPayload: (draft) => ({
           sale: String(draft.sale || "").trim(),
           allocation: String(draft.allocation || "").trim(),
-          payment_amount: normalizeInteger(draft.payment_amount),
+          payment_amount: draft.payment_amount,
         }),
       },
       {
@@ -334,6 +351,7 @@ const ACTION_RAILS = {
         label: "Claim",
         submitLabel: "Claim Allocation",
         entrypoint: "claim_allocation",
+        reviewTerms: launchpadAllocationTerms,
         fields: [
           { key: "allocation", label: "Allocation", type: "text", defaultValue: "alloc-alpha" },
         ],
@@ -346,6 +364,7 @@ const ACTION_RAILS = {
         label: "Refund",
         submitLabel: "Refund Allocation",
         entrypoint: "refund_allocation",
+        reviewTerms: launchpadAllocationTerms,
         fields: [
           { key: "allocation", label: "Allocation", type: "text", defaultValue: "alloc-alpha" },
         ],
@@ -358,6 +377,7 @@ const ACTION_RAILS = {
         label: "Close Due",
         submitLabel: "Close Due Sale",
         entrypoint: "close_due_sale",
+        reviewTerms: launchpadSaleTerms,
         fields: [
           { key: "sale", label: "Sale", type: "text", defaultValue: "seed-alpha" },
         ],
@@ -490,7 +510,7 @@ const ACTION_RAILS = {
           { key: "lower_bound", label: "Lower Bound", type: "number", min: 0, step: 1, defaultValue: 9000 },
           { key: "upper_bound", label: "Upper Bound", type: "number", min: 1, step: 1, defaultValue: 11000 },
           { key: "payout_amount", label: "Payout Amount", type: "number", min: 1, step: 1, defaultValue: 260 },
-          { key: "term_slots", label: "Term (slots)", type: "number", min: 1, step: 1, defaultValue: 7200 },
+          { key: "term_slots", label: "Term (slots)", type: "number", min: 2, step: 1, defaultValue: 7200 },
           { key: "breach_duration_slots", label: "Breach Duration (slots)", type: "number", min: 1, step: 1, defaultValue: 10 },
           { key: "required_observations", label: "Required Observations", type: "number", min: 1, step: 1, defaultValue: 2 },
           { key: "covered_notional", label: "Covered Notional", type: "number", min: 1, step: 1, defaultValue: 1100 },
@@ -537,7 +557,7 @@ const ACTION_RAILS = {
           { key: "solver_fee_bps", label: "Solver Fee BPS", type: "number", min: 0, step: 1, defaultValue: 25 },
         ],
         buildPayload: (draft) => ({
-          intent_id: String(draft.intent_id || "intent-1"),
+          intent_id: String(draft.intent_id ?? ""),
           input_asset: "xor#universal",
           output_asset: "usdt#soraswap.universal",
           amount_in: normalizeInteger(draft.amount_in),
@@ -557,7 +577,7 @@ const ACTION_RAILS = {
           { key: "amount_out", label: "Amount Out", type: "number", min: 1, step: 1, defaultValue: 99 },
         ],
         buildPayload: (draft) => ({
-          intent_id: String(draft.intent_id || "intent-1"),
+          intent_id: String(draft.intent_id ?? ""),
           amount_out: normalizeInteger(draft.amount_out),
         }),
       },
@@ -577,7 +597,7 @@ const ACTION_RAILS = {
           { key: "amount", label: "Amount", type: "number", min: 1, step: 1, defaultValue: 250 },
         ],
         buildPayload: (draft) => ({
-          vault_id: String(draft.vault_id || "n3x-savings"),
+          vault_id: String(draft.vault_id ?? ""),
           amount: normalizeInteger(draft.amount),
         }),
       },
@@ -592,8 +612,8 @@ const ACTION_RAILS = {
           { key: "shares", label: "Shares", type: "number", min: 1, step: 1, defaultValue: 40 },
         ],
         buildPayload: (draft) => ({
-          vault_id: String(draft.vault_id || "n3x-savings"),
-          request_id: String(draft.request_id || "redeem-1"),
+          vault_id: String(draft.vault_id ?? ""),
+          request_id: String(draft.request_id ?? ""),
           shares: normalizeInteger(draft.shares),
         }),
       },
@@ -606,7 +626,7 @@ const ACTION_RAILS = {
           { key: "request_id", label: "Request ID", type: "text", defaultValue: "redeem-1" },
         ],
         buildPayload: (draft) => ({
-          request_id: String(draft.request_id || "redeem-1"),
+          request_id: String(draft.request_id ?? ""),
         }),
       },
     ],
@@ -629,7 +649,7 @@ const ACTION_RAILS = {
           { key: "condition_code", label: "Condition Code", type: "number", min: 1, step: 1, defaultValue: 7 },
         ],
         buildPayload: (draft) => ({
-          escrow_id: String(draft.escrow_id || "escrow-1").trim(),
+          escrow_id: String(draft.escrow_id ?? "").trim(),
           taker: String(draft.taker || "").trim(),
           asset: String(draft.asset || "").trim(),
           amount: normalizeInteger(draft.amount),
@@ -647,7 +667,7 @@ const ACTION_RAILS = {
           { key: "condition_code", label: "Condition Code", type: "number", min: 1, step: 1, defaultValue: 7 },
         ],
         buildPayload: (draft) => ({
-          escrow_id: String(draft.escrow_id || "escrow-1").trim(),
+          escrow_id: String(draft.escrow_id ?? "").trim(),
           condition_code: normalizeInteger(draft.condition_code),
         }),
       },
@@ -660,7 +680,7 @@ const ACTION_RAILS = {
           { key: "escrow_id", label: "Escrow ID", type: "text", defaultValue: "escrow-1" },
         ],
         buildPayload: (draft) => ({
-          escrow_id: String(draft.escrow_id || "escrow-1").trim(),
+          escrow_id: String(draft.escrow_id ?? "").trim(),
         }),
       },
       {
@@ -672,7 +692,7 @@ const ACTION_RAILS = {
           { key: "escrow_id", label: "Escrow ID", type: "text", defaultValue: "escrow-1" },
         ],
         buildPayload: (draft) => ({
-          escrow_id: String(draft.escrow_id || "escrow-1").trim(),
+          escrow_id: String(draft.escrow_id ?? "").trim(),
         }),
       },
     ],
@@ -691,7 +711,7 @@ const ACTION_RAILS = {
           { key: "amount", label: "Amount", type: "number", min: 1, step: 1, defaultValue: 1000 },
         ],
         buildPayload: (draft) => ({
-          service: String(draft.service || "solver"),
+          service: String(draft.service ?? ""),
           amount: normalizeInteger(draft.amount),
         }),
       },
@@ -705,7 +725,7 @@ const ACTION_RAILS = {
           { key: "health_bps", label: "Health BPS", type: "number", min: 0, step: 1, defaultValue: 9700 },
         ],
         buildPayload: (draft) => ({
-          service: String(draft.service || "solver"),
+          service: String(draft.service ?? ""),
           slot: 1,
           health_bps: normalizeInteger(draft.health_bps),
         }),
@@ -727,8 +747,8 @@ const ACTION_RAILS = {
           { key: "amount", label: "Amount", type: "number", min: 1, step: 1, defaultValue: 500 },
         ],
         buildPayload: (draft) => ({
-          market_id: String(draft.market_id || "perps-btc"),
-          account_key: String(draft.account_key || "alice"),
+          market_id: String(draft.market_id ?? ""),
+          account_key: String(draft.account_key ?? ""),
           amount: normalizeInteger(draft.amount),
         }),
       },
@@ -743,8 +763,8 @@ const ACTION_RAILS = {
           { key: "max_exposure", label: "Max Exposure", type: "number", min: 0, step: 1, defaultValue: 300 },
         ],
         buildPayload: (draft) => ({
-          market_id: String(draft.market_id || "perps-btc"),
-          account_key: String(draft.account_key || "alice"),
+          market_id: String(draft.market_id ?? ""),
+          account_key: String(draft.account_key ?? ""),
           max_exposure: normalizeInteger(draft.max_exposure),
         }),
       },
@@ -757,7 +777,7 @@ const ACTION_RAILS = {
           { key: "account_key", label: "Account Key", type: "text", defaultValue: "alice" },
         ],
         buildPayload: (draft) => ({
-          account_key: String(draft.account_key || "alice"),
+          account_key: String(draft.account_key ?? ""),
         }),
       },
     ],
@@ -777,7 +797,7 @@ const ACTION_RAILS = {
           { key: "total_shares", label: "Shares", type: "number", min: 1, step: 1, defaultValue: 10000 },
         ],
         buildPayload: (draft) => ({
-          market_id: String(draft.market_id || "tbill-1"),
+          market_id: String(draft.market_id ?? ""),
           share_asset: "rwa_tbill#soraswap.universal",
           nav_asset: "usdt#soraswap.universal",
           initial_nav_per_share: normalizeInteger(draft.initial_nav_per_share),
@@ -793,11 +813,13 @@ const ACTION_RAILS = {
           { key: "market_id", label: "Market ID", type: "text", defaultValue: "tbill-1" },
           { key: "redemption_id", label: "Redemption ID", type: "text", defaultValue: "r-1" },
           { key: "shares", label: "Shares", type: "number", min: 1, step: 1, defaultValue: 250 },
+          { key: "min_payout", label: "Min Payout", type: "number", min: 1, step: 1, defaultValue: 25250 },
         ],
         buildPayload: (draft) => ({
-          market_id: String(draft.market_id || "tbill-1"),
-          redemption_id: String(draft.redemption_id || "r-1"),
+          market_id: String(draft.market_id ?? ""),
+          redemption_id: String(draft.redemption_id ?? ""),
           shares: normalizeInteger(draft.shares),
+          min_payout: normalizeInteger(draft.min_payout),
         }),
       },
     ],
@@ -818,8 +840,8 @@ const ACTION_RAILS = {
           { key: "min_out", label: "Min Out", type: "number", min: 1, step: 1, defaultValue: 99 },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "order-1"),
-          hook_id: String(draft.hook_id || "limit"),
+          order_id: String(draft.order_id ?? ""),
+          hook_id: String(draft.hook_id ?? ""),
           amount_in: normalizeInteger(draft.amount_in),
           min_out: normalizeInteger(draft.min_out),
         }),
@@ -847,7 +869,7 @@ const ACTION_RAILS = {
           },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "twamm-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
           input_is_base: normalizeInteger(draft.input_is_base),
           total_in: normalizeInteger(draft.total_in),
           slice_in: normalizeInteger(draft.slice_in),
@@ -865,7 +887,7 @@ const ACTION_RAILS = {
           { key: "order_id", label: "Order ID", type: "text", defaultValue: "twamm-1" },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "twamm-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
         }),
       },
       {
@@ -877,7 +899,7 @@ const ACTION_RAILS = {
           { key: "order_id", label: "Order ID", type: "text", defaultValue: "twamm-1" },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "twamm-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
         }),
       },
       {
@@ -889,7 +911,7 @@ const ACTION_RAILS = {
           { key: "order_id", label: "Order ID", type: "text", defaultValue: "twamm-1" },
         ],
         buildPayload: (draft) => ({
-          order_id: String(draft.order_id || "twamm-1").trim(),
+          order_id: String(draft.order_id ?? "").trim(),
         }),
       },
     ],
@@ -898,21 +920,27 @@ const ACTION_RAILS = {
 
 const state = {
   catalog: null,
+  catalogReady: false,
   environments: [],
   currentEnvironment: null,
   currentContract: null,
   selectedActionKey: "swap_buy",
   tradeDrafts: {},
+  tradeDraftScope: null,
+  tradeSessions: new Map(),
+  tradeStorageIssue: "",
   selectedModuleKey: "swaps",
   activityFilterKey: "all",
   liveModeEnabled: loadStorage(STORAGE_KEYS.liveModeEnabled, true) !== false,
   liveConnectionState: "connecting",
   lastRefreshMs: null,
   refreshToken: 0,
+  workspaceRefresh: null,
+  workspaceReady: false,
   workspace: null,
   // The last committed height read for an environment, and the start slot the TWAMM draft was
   // last given from it.
-  chainHeight: { environment: "", height: null },
+  chainHeight: null,
   autoTwammStartSlot: "",
   local: {
     selectedEnvironment: loadStorage(STORAGE_KEYS.selectedEnvironment, ""),
@@ -931,6 +959,7 @@ const environmentSelect = document.querySelector("#environment-select");
 const authorityInput = document.querySelector("#authority-input");
 const refreshWorkspaceButton = document.querySelector("#refresh-workspace");
 const clearTraderStateButton = document.querySelector("#clear-trader-state");
+const clearTraderWarning = document.querySelector("#clear-trader-warning");
 const statusBanner = document.querySelector("#status-banner");
 const liveStatus = document.querySelector("#live-status");
 const liveDetail = document.querySelector("#live-detail");
@@ -975,8 +1004,11 @@ const tradeModeBar = document.querySelector("#trade-mode-bar");
 const tradeFields = document.querySelector("#trade-fields");
 const tradeGasLimitInput = document.querySelector("#trade-gas-limit-input");
 const tradePreview = document.querySelector("#trade-preview");
+const tradeValidation = document.querySelector("#trade-validation");
+const tradeStorageWarning = document.querySelector("#trade-storage-warning");
 const tradeSubmit = document.querySelector("#trade-submit");
 const tradeResult = document.querySelector("#trade-result");
+const earlierTrades = document.querySelector("#earlier-trades");
 const signedConfirmationDialog = document.querySelector("#signed-confirmation-dialog");
 const confirmationDetailList = document.querySelector("#confirmation-detail-list");
 const confirmationWarning = document.querySelector("#confirmation-warning");
@@ -1014,8 +1046,10 @@ function saveStorage(key, value) {
 function clearStorage(key) {
   try {
     localStorage.removeItem(key);
+    return true;
   } catch (error) {
     console.warn(`failed to clear ${key}`, error);
+    return false;
   }
 }
 
@@ -1029,10 +1063,13 @@ const SENSITIVE_JSON_KEYS = new Set([
   "secret",
   "mnemonic",
   "token",
+  "accesstoken",
+  "refreshtoken",
   "apitoken",
   "apikey",
   "authorization",
   "bearertoken",
+  "clientsecret",
   "password",
   "passphrase",
 ]);
@@ -1074,8 +1111,9 @@ function renderConfirmationDetails(rows) {
 }
 
 function confirmSignedMutation(details) {
+  const terms = details.terms || [];
   if (!signedConfirmationDialog || typeof signedConfirmationDialog.showModal !== "function") {
-    return Promise.resolve(window.confirm("Confirm signed call?"));
+    return Promise.resolve(window.confirm(["Confirm signed call?", ...terms.map((row) => row.join(" · ")), details.warningText].filter(Boolean).join("\n")));
   }
 
   renderConfirmationDetails([
@@ -1085,6 +1123,7 @@ function confirmSignedMutation(details) {
     ["Address", details.contractAddress],
     ["Action", details.action],
     ["Entrypoint", details.entrypoint],
+    ...terms,
     [details.requestPath ? "Request Path" : "Gas Limit", details.requestPath || details.gasLimit],
   ]);
   confirmationPayload.textContent = JSON.stringify(sanitizeJsonForDisplay(details.payload ?? {}), null, 2);
@@ -1173,7 +1212,13 @@ async function requestJson(url, options = {}) {
       || payload?.message
       || payload?.response_text
       || `request to ${url} failed with status ${response.status}`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.attemptedTxHash = payload?.attempted_tx_hash;
+    error.beforeSubmission = payload?.ok === false && !payload.submitted
+      && !("attempted_tx_hash" in payload) && !("tx_hash_hex" in payload)
+      && ([400, 403].includes(response.status) || ["call-simulate", "call-prepare"].includes(payload.mode)
+        || ["contract_call_simulation_failed", "contract_call_detached_signing_failed"].includes(payload.error_code));
+    throw error;
   }
   return payload;
 }
@@ -1325,15 +1370,16 @@ async function fetchCatalog() {
   return requestJson("/api/catalog");
 }
 
-async function fetchProxyGet(path, params) {
-  return requestJson(buildUrl(path, params));
+async function fetchProxyGet(path, params, signal) {
+  return requestJson(buildUrl(path, params), { signal });
 }
 
 function isCanonicalTairaEnvironment(environment) {
   return environment?.chain_fingerprint?.chain === TAIRA_CHAIN_ID;
 }
 
-function validateAssetDefinitionScale(result, selector, label, options = {}) {
+function validateAssetDefinition(result, selector, { isBase, isTaira, launchpadRole }) {
+  const label = launchpadRole || (isBase ? "Base" : "Quote");
   const definition = requireProxySuccess(result, `${label} asset definition`).response_json;
   if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
     throw new Error(`${label} asset definition response_json must be an object.`);
@@ -1345,49 +1391,56 @@ function validateAssetDefinitionScale(result, selector, label, options = {}) {
     || Array.isArray(spec)
     || Object.keys(spec).length !== 1
     || !Object.prototype.hasOwnProperty.call(spec, "scale")
-    || !Number.isInteger(spec.scale)
+    || (!Number.isInteger(spec.scale) && !(launchpadRole && spec.scale === null))
     || spec.scale < 0
     || spec.scale > 28
   ) {
     throw new Error(`${label} asset definition spec.scale must be the exact JSON integer from 0 through 28.`);
   }
+  if (launchpadRole && (typeof definition.id !== "string" || !definition.id || definition.id.trim() !== definition.id)) {
+    throw new Error(`${label} asset definition is missing a valid ID.`);
+  }
+  const binding = definition.alias_binding;
+  const activeAlias = typeof definition.alias === "string"
+    && definition.alias.includes("#")
+    && binding?.alias === definition.alias
+    && ["permanent", "leased_active"].includes(binding.status)
+    ? definition.alias
+    : null;
   if (selector.includes("#")) {
-    const binding = definition.alias_binding;
-    if (
-      definition.alias !== selector
-      || !binding
-      || typeof binding !== "object"
-      || Array.isArray(binding)
-      || binding.alias !== selector
-      || !["permanent", "leased_active"].includes(binding.status)
-    ) {
+    if (activeAlias !== selector) {
       throw new Error(`${label} asset definition is not actively bound to ${selector}.`);
-    }
-    if (
-      options.requireExactTairaXor === true
-      && selector === TAIRA_XOR_ALIAS
-      && (
-        definition.id !== TAIRA_XOR_ASSET_DEFINITION_ID
-        || binding.status !== "permanent"
-        || spec.scale !== TAIRA_XOR_SCALE
-      )
-    ) {
-      throw new Error(`${label} Taira XOR must resolve to its exact permanent asset definition with scale 9.`);
     }
   } else if (definition.id !== selector) {
     throw new Error(`${label} asset definition id does not match ${selector}.`);
   }
-  return spec.scale;
+  if (
+    isTaira
+    && (isBase || activeAlias === TAIRA_XOR_ALIAS || definition.id === TAIRA_XOR_ASSET_DEFINITION_ID)
+    && (
+      definition.id !== TAIRA_XOR_ASSET_DEFINITION_ID
+      || activeAlias !== TAIRA_XOR_ALIAS
+      || binding?.status !== "permanent"
+      || spec.scale !== TAIRA_XOR_SCALE
+    )
+  ) {
+    throw new Error(`${label} Taira XOR must resolve to its exact permanent asset definition with scale 9.`);
+  }
+  // The sale factory defaults an explicitly unrestricted asset to scale 28.
+  return { id: definition.id, scale: spec.scale ?? MANIFEST_MAX_SCALE, symbol: assetTicker(activeAlias || selector) };
 }
 
-async function fetchAssetDefinitionScale(environment, selector, label) {
+async function fetchAssetDefinition(environment, selector, { isBase, launchpadRole, signal }) {
   const environmentName = environment?.name || "";
   const result = await fetchProxyGet(
     `/api/assets/definitions/${encodeURIComponent(selector)}`,
     { environment: environmentName },
+    signal,
   );
-  return validateAssetDefinitionScale(result, selector, label, {
-    requireExactTairaXor: isCanonicalTairaEnvironment(environment),
+  return validateAssetDefinition(result, selector, {
+    isBase,
+    launchpadRole,
+    isTaira: isCanonicalTairaEnvironment(environment),
   });
 }
 
@@ -1418,9 +1471,10 @@ async function fetchViewBatch(environment, authority, items, gasLimit = DEFAULT_
   });
 }
 
-async function fetchProxyPost(path, payload) {
+async function fetchProxyPost(path, payload, signal) {
   return requestJson(path, {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
     },
@@ -1428,7 +1482,7 @@ async function fetchProxyPost(path, payload) {
   });
 }
 
-async function callView(environment, contractAddress, authority, entrypoint, payload) {
+async function callView(environment, contractAddress, authority, entrypoint, payload, signal) {
   const result = requireProxySuccess(
     await fetchProxyPost("/api/view", {
       environment,
@@ -1436,7 +1490,7 @@ async function callView(environment, contractAddress, authority, entrypoint, pay
       contract_address: contractAddress,
       entrypoint,
       payload: canonicalizeManifestPayload(environment, contractAddress, entrypoint, payload),
-    }),
+    }, signal),
     `view ${entrypoint}`,
   );
   return unwrapProxyValue(result.response_json);
@@ -1458,15 +1512,28 @@ async function listContractActivity(environment, contractAddress, authority, opt
   return Array.isArray(payload.items) ? payload.items.slice() : [];
 }
 
-async function fetchTransactionStatus(environment, txHashHex) {
-  const result = requireProxySuccess(
-    await fetchProxyGet("/api/pipeline/transactions/status", {
-      environment,
-      hash: txHashHex,
-    }),
-    "transaction status",
-  );
-  return requireCurrentPipelineStatusKind(result);
+async function fetchTransactionStatus(environment, txHashHex, signal) {
+  const result = await fetchProxyGet("/api/pipeline/transactions/status", {
+    environment,
+    hash: txHashHex,
+    scope: "global",
+  }, signal);
+  if (result?.upstream_status === 404 && result.status_kind === "NotFound" && result.status_scope === "global") {
+    return null;
+  }
+  requireProxySuccess(result, "transaction status");
+  const kind = requireCurrentPipelineStatusKind(result);
+  const dto = result.response_json;
+  if (result.upstream_status !== 200 || result.status_scope !== "global" || dto?.scope !== "global"
+      || dto.hash !== txHashHex || dto.status?.kind !== kind || dto.resolved_from !== result.status_resolved_from) {
+    throw new Error("The global transaction status did not match this transaction.");
+  }
+  if (FAILURE_STATUSES.has(kind)) return { kind };
+  if (kind === "Applied" && dto.resolved_from === "state" && Number.isSafeInteger(result.status_block_height)
+      && result.status_block_height > 0 && result.status_block_height === dto.status.block_height) {
+    return { kind, blockHeight: result.status_block_height };
+  }
+  return null;
 }
 
 function requireCurrentPipelineStatusKind(result) {
@@ -1479,7 +1546,7 @@ function requireCurrentPipelineStatusKind(result) {
 
 function requireCurrentTransactionHash(result) {
   const txHashHex = result?.tx_hash_hex;
-  if (typeof txHashHex !== "string" || !/^[0-9a-f]{64}$/.test(txHashHex)) {
+  if (typeof txHashHex !== "string" || !TRANSACTION_HASH.test(txHashHex)) {
     throw new Error("Contract call proxy did not return a current tx_hash_hex.");
   }
   return txHashHex;
@@ -1509,11 +1576,8 @@ function canonicalIntegerArgument(value) {
   if (!/^-?\d+$/.test(trimmed)) {
     return null;
   }
-  try {
-    return BigInt(trimmed).toString();
-  } catch (_error) {
-    return null;
-  }
+  const canonical = trimmed.replace(/^(-?)0+(?=\d)/, "$1");
+  return canonical === "-0" ? "0" : canonical;
 }
 
 function canonicalFixedPointArgument(value, { unsigned = false } = {}) {
@@ -1531,7 +1595,7 @@ function canonicalFixedPointArgument(value, { unsigned = false } = {}) {
     return null;
   }
   const [, sign, integerDigits, fractionDigits = ""] = match;
-  const integer = BigInt(integerDigits).toString();
+  const integer = integerDigits.replace(/^0+(?=\d)/, "");
   const fraction = fractionDigits.replace(/0+$/, "");
   const isZero = integer === "0" && !fraction;
   if (unsigned && sign === "-" && !isZero) {
@@ -1541,22 +1605,56 @@ function canonicalFixedPointArgument(value, { unsigned = false } = {}) {
   return `${canonicalSign}${integer}${fraction ? `.${fraction}` : ""}`;
 }
 
-function canonicalManifestNumericArgument(value, typeName) {
+const MANIFEST_MANTISSA_LIMIT = 1n << 511n;
+const MANIFEST_MAX_SCALE = 28;
+// Allow room for the sign and decimal point before bounded BigInt conversion.
+const MAX_MANIFEST_NUMBER_LENGTH = MANIFEST_MANTISSA_LIMIT.toString().length + 2;
+
+function fitsManifestMantissa(value) {
+  if (value.length > MAX_MANIFEST_NUMBER_LENGTH) return false;
+  const mantissa = BigInt(value.replace(".", ""));
+  return mantissa >= -MANIFEST_MANTISSA_LIMIT && mantissa < MANIFEST_MANTISSA_LIMIT;
+}
+
+function parseManifestNumericArgument(value, typeName) {
+  let canonical;
   if (typeName === "int") {
-    return canonicalIntegerArgument(value);
+    canonical = canonicalIntegerArgument(value);
+  } else if (typeName === "quantity" || typeName === "decimal") {
+    canonical = canonicalFixedPointArgument(value, { unsigned: typeName === "quantity" });
+  } else {
+    return { canonical: value };
   }
-  if (typeName === "quantity") {
-    return canonicalFixedPointArgument(value, { unsigned: true });
+  if (canonical === null) {
+    return { error: `must be a canonical ${typeName}.` };
   }
-  if (typeName === "decimal") {
-    return canonicalFixedPointArgument(value);
+  if (canonicalFractionalDigits(canonical) > MANIFEST_MAX_SCALE) {
+    return { error: `must have at most ${MANIFEST_MAX_SCALE} fractional digits.` };
   }
-  return value;
+  if (!fitsManifestMantissa(canonical)) {
+    return { error: "exceeds the signed 512-bit mantissa range." };
+  }
+  return { canonical };
+}
+
+function canonicalManifestNumericArgument(value, typeName) {
+  return parseManifestNumericArgument(value, typeName).canonical ?? null;
 }
 
 function canonicalFractionalDigits(value) {
   const separator = String(value).indexOf(".");
   return separator < 0 ? 0 : String(value).length - separator - 1;
+}
+
+// Compare canonical quantities without rounding a fractional overfill away.
+function quantityUnits(value) {
+  const [integer, fraction = ""] = value.split(".");
+  return BigInt(integer + fraction.padEnd(MANIFEST_MAX_SCALE, "0"));
+}
+
+function quantityFromUnits(units) {
+  const digits = units.toString().padStart(MANIFEST_MAX_SCALE + 1, "0");
+  return canonicalFixedPointArgument(`${digits.slice(0, -MANIFEST_MAX_SCALE)}.${digits.slice(-MANIFEST_MAX_SCALE)}`);
 }
 
 function fallbackCanonicalizeNumericValues(value) {
@@ -1640,72 +1738,115 @@ function normalizePrice(value) {
   return null;
 }
 
+function readFillQuantity(item, field) {
+  const value = item?.[field];
+  // Quantities cross the JSON boundary as decimal strings. A JSON number
+  // may already have lost digits before this code sees it.
+  const amount = typeof value === "string" ? canonicalManifestNumericArgument(value, "quantity") : null;
+  if (amount === null || (amount === "0" && field !== "minOut")) {
+    throw new Error(`Swap fill #${item?.recordId ?? "?"} has an invalid ${field} quantity.`);
+  }
+  return amount;
+}
+
+function requireRollupItems(items, label) {
+  if (!Array.isArray(items) || items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) {
+    throw new Error(`${label} returned an incomplete page.`);
+  }
+  return items;
+}
+
 function normalizeRollupFills(items) {
-  return (Array.isArray(items) ? items : [])
+  return requireRollupItems(items, "Swap history")
     .map((item) => {
-      const inputIsBase = normalizeInteger(item?.inputIsBase ?? item?.input_is_base);
-      const amountIn = normalizeInteger(item?.amountIn ?? item?.amount_in);
-      const amountOut = normalizeInteger(item?.amountOut ?? item?.amount_out);
-      const minOut = normalizeInteger(item?.minOut ?? item?.min_out);
-      const price = normalizePrice(item?.price);
+      const amountIn = readFillQuantity(item, "amountIn");
+      const amountOut = readFillQuantity(item, "amountOut");
+      const minOut = readFillQuantity(item, "minOut");
+      const inputIsBase = item.inputIsBase;
+      if (!Number.isSafeInteger(item.recordId) || item.recordId <= 0 || (inputIsBase !== 0 && inputIsBase !== 1)) {
+        throw new Error("Swap fill has an invalid record ID or direction.");
+      }
       return {
-        recordId: normalizeInteger(item?.recordId ?? item?.record_id),
-        trader: typeof item?.trader === "string" ? item.trader : String(item?.authority || ""),
+        recordId: item.recordId,
+        trader: item.trader,
         inputIsBase,
         amountIn,
         amountOut,
         minOut,
-        side: item?.side || (inputIsBase === 1 ? "buy" : "sell"),
-        price: Number.isFinite(price)
-          ? price
-          : (inputIsBase === 1
-            ? (amountIn || 0) / Math.max(amountOut || 0, 1)
-            : (amountOut || 0) / Math.max(amountIn || 0, 1)),
-        protectionRatio: normalizePrice(item?.protectionRatio ?? item?.protection_ratio),
-        timestampMs: normalizeInteger(item?.timestampMs ?? item?.timestamp_ms),
-        executionHash: typeof item?.executionHash === "string"
-          ? item.executionHash
-          : (typeof item?.tx_hash_hex === "string" ? item.tx_hash_hex : null),
+        side: inputIsBase === 1 ? "buy" : "sell",
+        price: normalizePrice(item.price) ?? (inputIsBase === 1
+          ? Number(amountIn) / Number(amountOut)
+          : Number(amountOut) / Number(amountIn)),
+        protectionRatio: normalizePrice(item.protectionRatio),
+        timestampMs: normalizeInteger(item.timestampMs),
+        executionHash: typeof item.executionHash === "string" ? item.executionHash : null,
       };
     })
-    .filter((item) => Number.isFinite(item.recordId) && Number.isFinite(item.amountIn) && Number.isFinite(item.amountOut))
-    .sort((left, right) => (right.timestampMs || right.recordId || 0) - (left.timestampMs || left.recordId || 0));
+    .sort((left, right) => (right.timestampMs || right.recordId) - (left.timestampMs || left.recordId));
 }
 
 function normalizeRollupCandles(items) {
-  return (Array.isArray(items) ? items : [])
-    .map((item) => ({
-      bucketStartMs: normalizeInteger(item?.bucketStartMs ?? item?.bucket_start_ms),
-      open: normalizePrice(item?.open),
-      high: normalizePrice(item?.high),
-      low: normalizePrice(item?.low),
-      close: normalizePrice(item?.close),
-      buyCount: normalizeInteger(item?.buyCount ?? item?.buy_count) ?? 0,
-      sellCount: normalizeInteger(item?.sellCount ?? item?.sell_count) ?? 0,
-      baseVolume: normalizePrice(item?.baseVolume ?? item?.base_volume) ?? 0,
-      quoteVolume: normalizePrice(item?.quoteVolume ?? item?.quote_volume) ?? 0,
-    }))
-    .filter((item) => Number.isFinite(item.bucketStartMs) && Number.isFinite(item.close))
-    .sort((left, right) => (right.bucketStartMs || 0) - (left.bucketStartMs || 0));
+  const candles = requireRollupItems(items, "Swap candles");
+  for (const { bucketStartMs, open, high, low, close } of candles) {
+    if (!Number.isSafeInteger(bucketStartMs) || bucketStartMs < 0
+        || ![open, high, low, close].every(Number.isFinite)) {
+      throw new Error("Swap candles returned an incomplete price or timestamp.");
+    }
+  }
+  return candles.slice().sort((left, right) => right.bucketStartMs - left.bucketStartMs);
 }
 
-function normalizeTraderActivityItems(items) {
-  return (Array.isArray(items) ? items : [])
-    .map((item) => ({
-      moduleKey: typeof item?.moduleKey === "string"
-        ? item.moduleKey
-        : (typeof item?.module === "string" ? item.module : "swaps"),
-      moduleLabel: typeof item?.moduleLabel === "string"
-        ? item.moduleLabel
-        : humanizeEntrypoint(item?.moduleKey || item?.module || "swaps"),
-      timestampMs: normalizeInteger(item?.timestampMs ?? item?.timestamp_ms),
-      action: typeof item?.action === "string" ? item.action : humanizeEntrypoint(item?.event_kind || "action"),
-      exposure: typeof item?.exposure === "string" ? item.exposure : summarizePayload(item?.payload),
-      context: typeof item?.context === "string" ? item.context : "-",
-      executionHash: typeof item?.executionHash === "string"
-        ? item.executionHash
-        : (typeof item?.tx_hash_hex === "string" ? item.tx_hash_hex : "-"),
-    }))
+function describeSwapEvent(payload, symbols) {
+  // Native emissions carry the exact ABI strings, including the direction and
+  // journal ID. The rollup fill DTO uses JSON numbers for those two fields.
+  const recordId = payload?.record_id;
+  if (typeof recordId !== "string" || !/^[1-9]\d*$/.test(recordId)
+      || !["0", "1"].includes(payload.input_is_base)) {
+    throw new Error("Swap event has an invalid record ID or direction.");
+  }
+  const fill = {
+    recordId, amountIn: payload.amount_in, amountOut: payload.amount_out, minOut: payload.min_out,
+  };
+  const buying = payload.input_is_base === "1";
+  const inputSymbol = buying ? symbols.baseSymbol : symbols.quoteSymbol;
+  const outputSymbol = buying ? symbols.quoteSymbol : symbols.baseSymbol;
+  const input = formatAssetAmount(readFillQuantity(fill, "amountIn"), inputSymbol);
+  const output = formatAssetAmount(readFillQuantity(fill, "amountOut"), outputSymbol);
+  const minimum = formatAssetAmount(readFillQuantity(fill, "minOut"), outputSymbol);
+  return {
+    action: buying ? "Bought quote" : "Sold quote",
+    exposure: `${input} → ${output}`,
+    context: `Fill #${recordId} · Min out ${minimum}`,
+  };
+}
+
+function normalizeTraderActivityItems(items, contracts, symbols) {
+  return requireRollupItems(items, "Trader activity")
+    .map((item) => {
+      const contract = item?.contract_address
+        ? contracts.find((candidate) => candidate.contract_address === item.contract_address)
+        : null;
+      const product = PRODUCT_DEFINITIONS.find((candidate) => candidate.contractKey === contract?.contract_key);
+      const moduleKey = product?.key || findPayloadString(item, ["moduleKey", "module"]) || "other";
+      const eventKind = findPayloadString(item, ["event_kind"]);
+      // swap_executed is a declared event emitted by all three router
+      // entrypoints. Only attribute it to the deployed router address.
+      let description = null;
+      if (product?.key === "swaps" && eventKind === "swap_executed") {
+        description = describeSwapEvent(item.payload, symbols);
+      } else if (product && contract.entrypoints?.some((entry) => entry.name === eventKind)) {
+        description = describeContractActivity(product, { contractEntrypoint: eventKind, contractPayload: item.payload });
+      }
+      return {
+        moduleKey,
+        moduleLabel: product?.label || findPayloadString(item, ["moduleLabel"]) || humanizeEntrypoint(moduleKey),
+        timestampMs: normalizeInteger(item?.timestampMs ?? item?.timestamp_ms),
+        action: findPayloadString(item, ["action"]) || description?.action || humanizeEntrypoint(eventKind || "action"),
+        exposure: findPayloadString(item, ["exposure"]) || description?.exposure || summarizePayload(item?.payload),
+        context: findPayloadString(item, ["context"]) || description?.context || "-",
+        executionHash: findPayloadString(item, ["execution_hash_hex", "executionHash", "tx_hash_hex"]) || "-",
+      };
+    })
     .sort((left, right) => (right.timestampMs || 0) - (left.timestampMs || 0))
     .slice(0, DEFAULT_UNIFIED_ACTIVITY_LIMIT);
 }
@@ -1761,47 +1902,14 @@ function normalizeActivityItems(items) {
     .sort((left, right) => (right.timestampMs || 0) - (left.timestampMs || 0));
 }
 
-function normalizeHistoryRecord(recordId, raw) {
-  const value = unwrapProxyValue(raw);
-  let tuple = null;
-  if (Array.isArray(value)) {
-    tuple = value;
-  } else if (value && typeof value === "object") {
-    tuple = [
-      value.trader ?? value.authority,
-      value.input_is_base,
-      value.amount_in,
-      value.amount_out,
-      value.min_out,
-    ];
-  }
-  if (!tuple || tuple.length < 5) {
-    throw new Error(`swap history record ${recordId} returned an unexpected shape`);
-  }
-  const trader = typeof tuple[0] === "string" ? tuple[0] : String(tuple[0] ?? "");
-  const inputIsBase = normalizeInteger(tuple[1]);
-  const amountIn = normalizeInteger(tuple[2]);
-  const amountOut = normalizeInteger(tuple[3]);
-  const minOut = normalizeInteger(tuple[4]);
-  if (!trader || inputIsBase === null || amountIn === null || amountOut === null || minOut === null) {
-    throw new Error(`swap history record ${recordId} is incomplete`);
-  }
-  return {
-    recordId,
-    trader,
-    inputIsBase,
-    amountIn,
-    amountOut,
-    minOut,
-  };
-}
-
 function currentAuthority() {
   return authorityInput.value.trim();
 }
 
-function workspaceIdentity(environmentName = state.currentEnvironment?.name || "", authority = currentAuthority()) {
-  return environmentName && authority ? `${environmentName}\u0000${authority}` : "";
+function workspaceIdentity() {
+  return state.currentEnvironment && currentAuthority()
+    ? JSON.stringify([tradeScope(), state.currentContract?.contract_address])
+    : "";
 }
 
 function workspaceMatchesIdentity(identity) {
@@ -1810,24 +1918,19 @@ function workspaceMatchesIdentity(identity) {
 
 function synchronizeWorkspaceIdentity() {
   const identity = workspaceIdentity();
+  if (state.tradeDraftScope !== identity) {
+    cancelTradeStatusChecks();
+    state.tradeDraftScope = identity;
+    state.tradeDrafts = {};
+    state.autoTwammStartSlot = "";
+    tradeGasLimitInput.value = String(DEFAULT_GAS_LIMIT);
+  }
+  if (state.chainHeight?.identity !== identity) state.chainHeight = null;
   if (state.workspace && state.workspace.identity !== identity) {
     state.workspace = null;
+    state.workspaceReady = false;
   }
   return identity;
-}
-
-function currentSymbols() {
-  const assets = state.workspace?.assets;
-  const baseAssetId = assets?.baseAssetId || "xor#universal";
-  const quoteAssetId = assets?.quoteAssetId || "quote";
-  return {
-    baseAssetId,
-    quoteAssetId,
-    baseAssetScale: assets?.baseAssetScale ?? null,
-    quoteAssetScale: assets?.quoteAssetScale ?? null,
-    baseSymbol: assetTicker(baseAssetId),
-    quoteSymbol: assetTicker(quoteAssetId),
-  };
 }
 
 function assetTicker(assetId) {
@@ -1863,7 +1966,22 @@ function formatAmount(value, maximumFractionDigits = 4) {
   }).format(value);
 }
 
+const quantityFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: MANIFEST_MAX_SCALE });
+
+function viewQuantity(value) {
+  const amount = canonicalManifestNumericArgument(value ?? "0", "quantity");
+  if (amount === null) {
+    throw new Error("Contract view returned an invalid quantity.");
+  }
+  // Format the decimal string directly so tiny balances and large whole
+  // amounts retain their exact digits. Determine zero before localization.
+  return { text: quantityFormatter.format(amount), positive: amount !== "0" };
+}
+
 function formatAssetAmount(value, symbol, maximumFractionDigits = 4) {
+  if (typeof value === "string") {
+    return `${viewQuantity(value).text} ${symbol}`;
+  }
   if (!Number.isFinite(value)) {
     return "-";
   }
@@ -1876,6 +1994,10 @@ function formatSignedAssetAmount(value, symbol) {
   }
   const sign = value > 0 ? "+" : value < 0 ? "-" : "";
   return `${sign}${formatAmount(Math.abs(value), 4)} ${symbol}`;
+}
+
+function formatSwapPnl(value, symbol, metrics) {
+  return metrics.realizedPnlBase === null ? "Unknown" : formatSignedAssetAmount(value, symbol);
 }
 
 function formatPercent(ratio) {
@@ -1947,6 +2069,14 @@ function findPayloadInteger(payload, names) {
   return null;
 }
 
+function findPayloadAmount(payload, names, type = "quantity") {
+  for (const name of names) {
+    const amount = canonicalManifestNumericArgument(payload[name], type);
+    if (amount !== null) return quantityFormatter.format(amount);
+  }
+  return null;
+}
+
 function findPayloadString(payload, names) {
   if (!payload || typeof payload !== "object") {
     return null;
@@ -1974,6 +2104,7 @@ function humanizeEntrypoint(entrypoint) {
     open_position: "Opened perp",
     modify_position: "Modified perp",
     close_position: "Closed perp",
+    claim_funding_owed: "Claimed funding",
     add_margin: "Added margin",
     remove_margin: "Removed margin",
     sync_funding: "Synced funding",
@@ -1981,9 +2112,9 @@ function humanizeEntrypoint(entrypoint) {
     stake: "Staked farm",
     unstake: "Unstaked farm",
     claim: "Claimed rewards",
-    buy: "Bought allocation",
-    claim_sale: "Claimed launchpad",
-    refund: "Refunded launchpad",
+    contribute_recorded: "Contributed to sale",
+    claim_allocation: "Claimed tokens",
+    refund_allocation: "Refunded payment",
     create_series: "Created option series",
     buy_option: "Bought option",
     settle_series: "Settled series",
@@ -2110,12 +2241,8 @@ function actionDraftFor(action) {
 }
 
 function applyModuleSelection(moduleKey, options = {}) {
-  const previousModuleKey = state.selectedModuleKey;
   state.selectedModuleKey = availableModuleKey(moduleKey);
   ensureSelectedAction(state.selectedModuleKey);
-  if (state.selectedModuleKey !== previousModuleKey) {
-    setBanner(tradeResult, "No trade submitted.", "muted");
-  }
   if (options.syncActivityFilter !== false) {
     state.activityFilterKey = state.selectedModuleKey;
   }
@@ -2185,21 +2312,29 @@ function buildErrorModule(definition, contract, error) {
   });
 }
 
-function parseRouterAssets(raw) {
-  const value = unwrapProxyValue(raw);
-  if (Array.isArray(value) && value.length >= 2) {
-    return {
-      baseAssetId: String(value[0]),
-      quoteAssetId: String(value[1]),
-    };
+async function resolveSwapAssets(environment, contract, authority, account, fills) {
+  const accountPair = account.assets && [account.assets.baseAssetId, account.assets.quoteAssetId];
+  const historyPair = (fills.base_asset_id != null || fills.quote_asset_id != null)
+    ? [fills.base_asset_id, fills.quote_asset_id] : null;
+  for (const pair of [accountPair, historyPair]) {
+    if (pair && !pair.every((asset) => typeof asset === "string" && asset.trim())) {
+      throw new Error("The trading pair is incomplete.");
+    }
   }
-  if (value && typeof value === "object") {
-    return {
-      baseAssetId: String(value.base_asset || value.baseAsset || value[0] || "xor#universal"),
-      quoteAssetId: String(value.quote_asset || value.quoteAsset || value[1] || "quote"),
-    };
+  if (accountPair && historyPair && accountPair.some((asset, index) => asset !== historyPair[index])) {
+    throw new Error("The account and swap history returned different trading pairs.");
   }
-  throw new Error("router_assets returned an unexpected shape");
+  if (accountPair || historyPair) {
+    const [baseAssetId, quoteAssetId] = accountPair || historyPair;
+    return { baseAssetId, quoteAssetId };
+  }
+
+  // Torii omits the pair when the authority has no visible swap events.
+  const pair = await callView(environment.name, contract.contract_address, authority, "router_assets");
+  if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((asset) => typeof asset === "string" && asset.trim())) {
+    throw new Error("router_assets must return both asset identifiers.");
+  }
+  return { baseAssetId: pair[0], quoteAssetId: pair[1] };
 }
 
 function normalizeEnvironmentSelection(catalog) {
@@ -2303,9 +2438,11 @@ function rememberAuthority() {
 }
 
 function clearTraderState() {
-  for (const key of Object.values(STORAGE_KEYS)) {
-    clearStorage(key);
-  }
+  state.tradeDraftScope = null;
+  cancelTradeStatusChecks();
+  state.tradeSessions.clear();
+  persistPendingTrades();
+  const clearedPreferences = Object.values(STORAGE_KEYS).map(clearStorage).every(Boolean);
   stopLiveInfrastructure();
   state.refreshToken += 1;
   state.local.selectedEnvironment = "";
@@ -2321,8 +2458,13 @@ function clearTraderState() {
   renderWorkspace();
   syncTradeControls();
   ensureLiveFollow();
-  setBanner(statusBanner, "Cleared browser-local trader state.", "success");
-  setBanner(tradeResult, "No trade submitted.", "muted");
+  if (state.tradeStorageIssue) {
+    setBanner(statusBanner, "Could not clear saved trade reminders. They may return on reload.", "warning");
+  } else if (!clearedPreferences) {
+    setBanner(statusBanner, "Could not clear every saved trader preference. Check the selected account after reloading.", "warning");
+  } else {
+    setBanner(statusBanner, "Cleared browser-local trader state.", "success");
+  }
 }
 
 function selectedTradeModule() {
@@ -2330,21 +2472,21 @@ function selectedTradeModule() {
 }
 
 function currentChainHeight() {
-  return state.chainHeight.environment === (state.currentEnvironment?.name || "")
+  return state.chainHeight?.identity === workspaceIdentity()
     ? state.chainHeight.height
     : null;
 }
 
 async function refreshChainHeight() {
   const environmentName = state.currentEnvironment?.name || "";
-  if (!environmentName) {
-    return null;
-  }
+  const read = { identity: workspaceIdentity(), height: null };
+  state.chainHeight = read;
+  if (!read.identity) return null;
   try {
     const result = await fetchProxyGet("/api/status/blocks", { environment: environmentName });
-    const height = result?.ok ? result.block_height : null;
-    if (Number.isSafeInteger(height) && height > 0 && state.currentEnvironment?.name === environmentName) {
-      state.chainHeight = { environment: environmentName, height };
+    const height = requireProxySuccess(result, "current height").block_height;
+    if (Number.isSafeInteger(height) && height > 0 && state.chainHeight === read && read.identity === workspaceIdentity()) {
+      read.height = height;
       return height;
     }
   } catch (error) {
@@ -2375,6 +2517,8 @@ async function refreshTwammStartSlot() {
   await refreshChainHeight();
   if (applyTwammStartSlotDefault()) {
     syncTradeControls();
+  } else {
+    renderTradeResult();
   }
 }
 
@@ -2382,7 +2526,7 @@ function buildTradePreview() {
   const environment = state.currentEnvironment;
   const module = selectedTradeModule();
   const action = currentActionDefinition();
-  const gasLimit = tradeGasLimitInput.value ? normalizeInteger(tradeGasLimitInput.value) : "auto";
+  const gasLimit = tradeGasLimitInput.value ? tradeGasLimitInput.valueAsNumber : "auto";
   const draft = actionDraftFor(action);
   return {
     environment: environment?.name || "",
@@ -2399,7 +2543,6 @@ function tradeValidationError() {
   const module = selectedTradeModule();
   const action = currentActionDefinition();
   const authority = currentAuthority();
-  const gasLimit = normalizeInteger(tradeGasLimitInput.value);
   const preview = buildTradePreview();
 
   if (!environment) {
@@ -2407,6 +2550,12 @@ function tradeValidationError() {
   }
   if (!authority) {
     return "Enter an authority to load trader state and submit actions.";
+  }
+  if (environment.signer?.call_enabled && authority !== environment.signer.authority) {
+    return "Authority must match the configured signer to submit actions.";
+  }
+  if (!state.catalogReady || !state.workspaceReady || !workspaceMatchesIdentity(workspaceIdentity())) {
+    return "Refresh the workspace successfully before submitting.";
   }
   if (!module?.contractAddress) {
     return "The selected product is not deployed in this environment.";
@@ -2439,11 +2588,17 @@ function tradeValidationError() {
   if (!environment.mutation_policy?.allowed) {
     return environment.mutation_policy?.reason || "Signed mutations are disabled for this environment.";
   }
-  if (tradeGasLimitInput.value && (!Number.isSafeInteger(gasLimit) || gasLimit <= 0)) {
+  if (tradeGasLimitInput.validity.badInput || (
+    preview.gas_limit !== "auto" && (!Number.isSafeInteger(preview.gas_limit) || preview.gas_limit <= 0)
+  )) {
     return "Gas limit must be a positive integer.";
   }
+  if (tradeGasLimitInput.validity.rangeOverflow) {
+    return `Gas limit must not exceed ${tradeGasLimitInput.max}.`;
+  }
   const chainHeight = currentChainHeight();
-  if (action.key === "hook_twamm" && chainHeight !== null) {
+  if (action.key === "hook_twamm") {
+    if (chainHeight === null) return "Select TWAMM again to verify the current block height.";
     const startSlot = normalizeInteger(actionDraftFor(action).start_slot);
     if (startSlot !== null && startSlot <= chainHeight) {
       return `Start Slot must be after the current height ${chainHeight}: the order starts at or after the block that includes it.`;
@@ -2453,9 +2608,11 @@ function tradeValidationError() {
     const value = preview.payload[field.key];
     if (field.type === "number") {
       const typeName = manifestParameterTypes.get(field.key) || "int";
-      const canonical = canonicalManifestNumericArgument(value, typeName);
-      if (canonical === null) {
-        return `${field.label} must be a canonical ${typeName}.`;
+      // The preview uses null for rejected inputs. Validate the original draft
+      // so the form can still explain the exact reason.
+      const { canonical, error } = parseManifestNumericArgument(value ?? actionDraftFor(action)[field.key], typeName);
+      if (error) {
+        return `${field.label} ${error}`;
       }
       if (typeName === "quantity" && field.assetScale) {
         const scale = field.assetScale === "base"
@@ -2466,8 +2623,8 @@ function tradeValidationError() {
         }
         if (canonicalFractionalDigits(canonical) > scale) {
           const symbol = field.assetScale === "base"
-            ? currentSymbols().baseSymbol
-            : currentSymbols().quoteSymbol;
+            ? state.workspace.assets.baseSymbol
+            : state.workspace.assets.quoteSymbol;
           return `${field.label} exceeds the current ${symbol} scale of ${scale} fractional digits.`;
         }
       }
@@ -2494,9 +2651,23 @@ function tradeValidationError() {
     if (field.type === "text" && !String(value || "").trim()) {
       return `${field.label} is required.`;
     }
+    if (field.type === "text" && action.key.startsWith("launchpad_")) {
+      if (new TextEncoder().encode(value).length > 255) return `${field.label} ID exceeds 255 UTF-8 bytes.`;
+      if (/[\p{White_Space}\p{Cc}\p{Cs}\p{Bidi_Control}@#$]/u.test(value)) {
+        return `${field.label} ID cannot contain spaces, control characters, @, # or $.`;
+      }
+      if (value.normalize("NFC") !== value) return `${field.label} ID must use its exact NFC spelling.`;
+    }
+  }
+  if (action.key === "hook_twamm") {
+    if (!["0", "1"].includes(preview.payload.input_is_base)) return "Input Is Base must be 0 or 1.";
+    if (quantityUnits(preview.payload.slice_in) > quantityUnits(preview.payload.total_in)) return "Slice In must not exceed Total In.";
   }
   return null;
 }
+
+let renderedTradeRail = null;
+let renderedTradeDraft = null;
 
 function syncTradeControls() {
   const rail = ensureSelectedAction();
@@ -2514,29 +2685,37 @@ function syncTradeControls() {
   tradeKicker.textContent = selectedTradeModule()?.label || "Action Rail";
   tradeTitle.textContent = rail.title;
   tradeCopy.textContent = rail.copy;
-  tradeModeBar.replaceChildren();
-  rail.actions.forEach((item) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "segment";
-    button.classList.toggle("active", item.key === state.selectedActionKey);
-    button.textContent = item.label;
-    button.addEventListener("click", () => {
-      if (item.key !== state.selectedActionKey) {
-        setBanner(tradeResult, "No trade submitted.", "muted");
-      }
-      state.selectedActionKey = item.key;
-      syncTradeControls();
-      if (item.key === "hook_twamm") {
-        refreshTwammStartSlot();
-      }
+  if (renderedTradeRail !== rail) {
+    renderedTradeRail = rail;
+    tradeModeBar.replaceChildren();
+    rail.actions.forEach((item) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "segment";
+      button.textContent = item.label;
+      button.addEventListener("click", () => {
+        state.selectedActionKey = item.key;
+        syncTradeControls();
+        if (item.key === "hook_twamm") {
+          refreshTwammStartSlot();
+        }
+      });
+      tradeModeBar.append(button);
     });
-    tradeModeBar.append(button);
+  }
+  rail.actions.forEach((item, index) => {
+    const active = item.key === state.selectedActionKey;
+    const button = tradeModeBar.children[index];
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
   });
 
-  tradeFields.replaceChildren();
-  if (action) {
-    action.fields.forEach((field) => {
+  // A fresh draft marks an action or wallet change. Preserve the input nodes
+  // on live refresh so the caret and any unfinished decimal stay intact.
+  if (renderedTradeDraft !== draft) {
+    renderedTradeDraft = draft;
+    tradeFields.replaceChildren();
+    action?.fields.forEach((field) => {
       const wrapper = document.createElement("label");
       wrapper.className = "field";
 
@@ -2545,27 +2724,15 @@ function syncTradeControls() {
       wrapper.append(label);
 
       const input = document.createElement("input");
-      input.type = field.type === "number" ? "number" : "text";
-      if (field.type === "number") {
-        const typeName = parameterTypes.get(field.key) || "int";
-        if (["quantity", "decimal"].includes(typeName)) {
-          input.step = "any";
-          if (!field.signed) {
-            input.min = "0";
-          }
-        } else if (field.min !== undefined) {
-          input.min = String(field.min);
-          if (field.step !== undefined) {
-            input.step = String(field.step);
-          }
-        } else if (field.step !== undefined) {
-          input.step = String(field.step);
-        }
-      }
-      input.value = String(draft[field.key] ?? field.defaultValue ?? "");
+      // Keep exact manifest digits as text, including quantities too precise
+      // for a browser number control. Signed fields need a minus key.
+      input.type = "text";
+      input.autocomplete = "off";
+      input.autocapitalize = "off";
+      input.spellcheck = false;
       input.addEventListener("input", () => {
-        state.tradeDrafts[action.key][field.key] = input.value;
-        syncTradeControls();
+        draft[field.key] = input.value;
+        renderTradePreview();
       });
       wrapper.append(input);
 
@@ -2579,172 +2746,17 @@ function syncTradeControls() {
     });
   }
 
-  tradePreview.textContent = JSON.stringify(buildTradePreview(), null, 2);
-  const error = tradeValidationError();
-  tradeSubmit.disabled = Boolean(error);
-  tradeSubmit.title = error || "";
-  tradeSubmit.textContent = action?.submitLabel || "Submit Action";
-}
-
-async function loadSwapHistory(environmentName, contractAddress, authority, historyHead) {
-  const visible = [];
-  let scanned = 0;
-  let cursor = historyHead;
-
-  while (
-    cursor > 0
-    && scanned < DEFAULT_HISTORY_SCAN_LIMIT
-    && visible.length < DEFAULT_VISIBLE_FILL_LIMIT
-  ) {
-    const batchIds = [];
-    while (cursor > 0 && batchIds.length < HISTORY_BATCH_SIZE && scanned < DEFAULT_HISTORY_SCAN_LIMIT) {
-      batchIds.push(cursor);
-      cursor -= 1;
-      scanned += 1;
+  action?.fields.forEach((field, index) => {
+    const input = tradeFields.children[index].querySelector("input");
+    if (field.type === "number" && !field.signed) {
+      const decimal = ["quantity", "decimal"].includes(parameterTypes.get(field.key));
+      input.inputMode = decimal ? "decimal" : "numeric";
     }
-
-    const batchValues = await Promise.all(
-      batchIds.map(async (recordId) => {
-        try {
-          const raw = await callView(
-            environmentName,
-            contractAddress,
-            authority,
-            "mirror_swap_history",
-            { record_id: recordId },
-          );
-          return normalizeHistoryRecord(recordId, raw);
-        } catch (error) {
-          console.warn(`failed to load swap history ${recordId}`, error);
-          return null;
-        }
-      }),
-    );
-
-    batchValues.forEach((record) => {
-      if (!record) {
-        return;
-      }
-      if (authority && record.trader !== authority) {
-        return;
-      }
-      visible.push(record);
-    });
-  }
-
-  return visible;
-}
-
-function activityMatchesRecord(activity, record) {
-  const payload = activity?.contractPayload;
-  if (!payload || typeof payload !== "object") {
-    return false;
-  }
-  const payloadAmountIn = normalizeInteger(payload.amount_in ?? payload.amountIn);
-  const payloadMinOut = normalizeInteger(payload.min_out ?? payload.minOut);
-  const payloadInputIsBase = normalizeInteger(payload.input_is_base ?? payload.inputIsBase);
-  return (
-    payloadAmountIn === record.amountIn
-    && payloadMinOut === record.minOut
-    && (payloadInputIsBase === null || payloadInputIsBase === record.inputIsBase)
-  );
-}
-
-function stitchRecords(records, activities) {
-  const remaining = activities.slice();
-  return records.map((record) => {
-    let activityIndex = remaining.findIndex((activity) => activityMatchesRecord(activity, record));
-    if (activityIndex < 0 && remaining.length > 0) {
-      activityIndex = 0;
-    }
-    const activity = activityIndex >= 0 ? remaining.splice(activityIndex, 1)[0] : null;
-    const side = record.inputIsBase === 1 ? "buy" : "sell";
-    const price = record.inputIsBase === 1
-      ? record.amountIn / Math.max(record.amountOut, 1)
-      : record.amountOut / Math.max(record.amountIn, 1);
-    const protectionRatio = record.minOut > 0
-      ? (record.amountOut - record.minOut) / record.minOut
-      : null;
-    return {
-      ...record,
-      side,
-      price,
-      protectionRatio,
-      timestampMs: activity?.timestampMs ?? null,
-      executionHash: activity?.entrypointHash ?? null,
-    };
+    const value = String(draft[field.key] ?? field.defaultValue ?? "");
+    if (input.value !== value) input.value = value;
   });
-}
-
-function computeAnalytics(fills) {
-  let quoteInventory = 0;
-  let costBasisBase = 0;
-  let realizedPnlBase = 0;
-  let totalBaseSpent = 0;
-  let totalBaseRealized = 0;
-  let totalQuoteBought = 0;
-  let totalQuoteSold = 0;
-  let winCount = 0;
-  let sellCount = 0;
-  let cushionRatioSum = 0;
-  let cushionCount = 0;
-
-  fills
-    .slice()
-    .reverse()
-    .forEach((fill) => {
-      if (fill.side === "buy") {
-        totalBaseSpent += fill.amountIn;
-        totalQuoteBought += fill.amountOut;
-        quoteInventory += fill.amountOut;
-        costBasisBase += fill.amountIn;
-      } else {
-        totalBaseRealized += fill.amountOut;
-        totalQuoteSold += fill.amountIn;
-        sellCount += 1;
-
-        const inventoryBefore = quoteInventory;
-        const basisBefore = costBasisBase;
-        const soldQuote = Math.min(fill.amountIn, inventoryBefore);
-        const costPortion = inventoryBefore > 0
-          ? (basisBefore * soldQuote) / inventoryBefore
-          : 0;
-        const tradeRealized = fill.amountOut - costPortion;
-        realizedPnlBase += tradeRealized;
-        if (tradeRealized > 0) {
-          winCount += 1;
-        }
-        quoteInventory = Math.max(0, inventoryBefore - fill.amountIn);
-        costBasisBase = Math.max(0, basisBefore - costPortion);
-      }
-
-      if (Number.isFinite(fill.protectionRatio)) {
-        cushionRatioSum += fill.protectionRatio;
-        cushionCount += 1;
-      }
-    });
-
-  const avgEntry = totalQuoteBought > 0 ? totalBaseSpent / totalQuoteBought : null;
-  const avgExit = totalQuoteSold > 0 ? totalBaseRealized / totalQuoteSold : null;
-  const lastPrice = fills.length > 0 ? fills[0].price : null;
-  const unrealizedPnlBase =
-    Number.isFinite(lastPrice) ? (quoteInventory * lastPrice) - costBasisBase : null;
-  const totalPnlBase =
-    Number.isFinite(unrealizedPnlBase) ? realizedPnlBase + unrealizedPnlBase : realizedPnlBase;
-
-  return {
-    avgEntry,
-    avgExit,
-    openQuoteAmount: quoteInventory,
-    realizedPnlBase,
-    unrealizedPnlBase,
-    totalPnlBase,
-    totalBaseSpent,
-    totalBaseRealized,
-    lastPrice,
-    winRate: sellCount > 0 ? winCount / sellCount : null,
-    avgCushionRatio: cushionCount > 0 ? cushionRatioSum / cushionCount : null,
-  };
+  renderTradeResult();
+  tradeSubmit.textContent = action?.submitLabel || "Submit Action";
 }
 
 function buildSwapModule(fills, metrics, symbols, contract) {
@@ -2754,8 +2766,8 @@ function buildSwapModule(fills, metrics, symbols, contract) {
     {
       statusTone: fills.length ? "live" : "watch",
       statusLabel: fills.length ? "Trading" : "Awaiting flow",
-      hero: Number.isFinite(metrics.totalPnlBase)
-        ? formatSignedAssetAmount(metrics.totalPnlBase, symbols.baseSymbol)
+      hero: fills.length
+        ? formatSwapPnl(metrics.totalPnlBase, symbols.baseSymbol, metrics)
         : "No personal PnL yet",
       blurb: fills.length
         ? joinCompact([
@@ -2771,7 +2783,7 @@ function buildSwapModule(fills, metrics, symbols, contract) {
         ),
         createMetric(
           "Realized",
-          formatSignedAssetAmount(metrics.realizedPnlBase, symbols.baseSymbol),
+          formatSwapPnl(metrics.realizedPnlBase, symbols.baseSymbol, metrics),
         ),
         createMetric(
           "Open Quote",
@@ -2802,10 +2814,10 @@ async function loadN3xModule(environment, authority) {
     ]);
     const config = normalizeTupleValue(configRaw) || [];
     const tuple = normalizeTupleValue(stateRaw) || [];
-    const totalN3x = normalizeInteger(tuple[4]) ?? 0;
-    const basketUsdt = normalizeInteger(tuple[1]) ?? 0;
-    const basketUsdc = normalizeInteger(tuple[2]) ?? 0;
-    const basketKusd = normalizeInteger(tuple[3]) ?? 0;
+    const totalN3x = viewQuantity(tuple[4]);
+    const basketUsdt = viewQuantity(tuple[1]);
+    const basketUsdc = viewQuantity(tuple[2]);
+    const basketKusd = viewQuantity(tuple[3]);
     const mintFeeBps = normalizeInteger(config[5]) ?? normalizeInteger(tuple[5]) ?? 0;
     const redeemFeeBps = normalizeInteger(config[6]) ?? normalizeInteger(tuple[6]) ?? 0;
     const n3xSymbol = assetTicker(config[3] || "n3x#soraswap.universal");
@@ -2813,18 +2825,18 @@ async function loadN3xModule(environment, authority) {
     return buildModuleCard(definition, contract, {
       statusTone: "live",
       statusLabel: "Basket live",
-      hero: `${formatAmount(totalN3x)} ${n3xSymbol}`,
+      hero: `${totalN3x.text} ${n3xSymbol}`,
       blurb: joinCompact([
-        `Basket ${formatAmount(basketUsdt)} USDT / ${formatAmount(basketUsdc)} USDC / ${formatAmount(basketKusd)} KUSD`,
+        `Basket ${basketUsdt.text} USDT / ${basketUsdc.text} USDC / ${basketKusd.text} KUSD`,
         `Mint ${formatBasisPoints(mintFeeBps)}`,
         `Redeem ${formatBasisPoints(redeemFeeBps)}`,
       ]),
       metrics: [
-        createMetric("Supply", `${formatAmount(totalN3x)} ${n3xSymbol}`),
+        createMetric("Supply", `${totalN3x.text} ${n3xSymbol}`),
         createMetric("Mint Fee", formatBasisPoints(mintFeeBps)),
         createMetric("Redeem Fee", formatBasisPoints(redeemFeeBps)),
       ],
-      radarValue: `${formatAmount(totalN3x)} ${n3xSymbol}`,
+      radarValue: `${totalN3x.text} ${n3xSymbol}`,
       rawActivities: activities,
     });
   } catch (error) {
@@ -2973,32 +2985,270 @@ async function loadFarmsModule(environment, authority) {
         }),
       )
       : null;
-    const staked = normalizeInteger(positionState?.[1]) ?? 0;
-    const accrued = normalizeInteger(positionState?.[2]) ?? 0;
-    const claimed = normalizeInteger(positionState?.[3]) ?? 0;
-    const rewardRate = normalizeInteger(config[3]) ?? normalizeInteger(positionState?.[7]) ?? 0;
+    const staked = viewQuantity(positionState?.[1]);
+    const accrued = viewQuantity(positionState?.[2]);
+    const claimed = viewQuantity(positionState?.[3]);
+    const rewardRate = viewQuantity(config[3] ?? positionState?.[7]);
     const stakeSymbol = assetTicker(config[0] || "stake");
     const rewardSymbol = assetTicker(config[1] || "reward");
     return buildModuleCard(definition, contract, {
-      statusTone: rewardRate > 0 ? "live" : "watch",
-      statusLabel: rewardRate > 0 ? "Yielding" : "Idle",
-      hero: staked > 0 ? `${formatAmount(staked)} ${stakeSymbol}` : `Reward rate ${formatAmount(rewardRate)}`,
+      statusTone: rewardRate.positive ? "live" : "watch",
+      statusLabel: rewardRate.positive ? "Yielding" : "Idle",
+      hero: staked.positive ? `${staked.text} ${stakeSymbol}` : `Reward rate ${rewardRate.text}`,
       blurb: joinCompact([
         positionName ? `Position ${positionName}` : "No tracked farm position",
-        `Accrued ${formatAmount(accrued)} ${rewardSymbol}`,
+        `Accrued ${accrued.text} ${rewardSymbol}`,
         `Slot ${formatCount(normalizeInteger(stateTuple[0]) ?? 0)}`,
       ]),
       metrics: [
-        createMetric("Staked", `${formatAmount(staked)} ${stakeSymbol}`),
-        createMetric("Accrued", `${formatAmount(accrued)} ${rewardSymbol}`),
-        createMetric("Claimed", `${formatAmount(claimed)} ${rewardSymbol}`),
+        createMetric("Staked", `${staked.text} ${stakeSymbol}`),
+        createMetric("Accrued", `${accrued.text} ${rewardSymbol}`),
+        createMetric("Claimed", `${claimed.text} ${rewardSymbol}`),
       ],
-      radarValue: staked > 0 ? `${formatAmount(staked)} staked` : "No stake",
+      radarValue: staked.positive ? `${staked.text} staked` : "No stake",
       rawActivities: activities,
     });
   } catch (error) {
     return buildErrorModule(definition, contract, error);
   }
+}
+
+function launchpadViewReader(environment, address, authority, signal = AbortSignal.timeout(15_000)) {
+  return async (entrypoint, size, payload) => {
+    const tuple = normalizeTupleValue(await callView(environment, address, authority, entrypoint, payload, signal));
+    if (tuple?.length !== size || tuple.some((value) => value == null)) {
+      throw new Error(`Incomplete Launchpad ${entrypoint} response.`);
+    }
+    return tuple;
+  };
+}
+
+function launchpadFlag(value) {
+  if (![0, 1, "0", "1"].includes(value)) throw new Error("Invalid Launchpad status.");
+  return String(value) === "1";
+}
+
+async function readLaunchpadAllocation(view, allocation) {
+  const [exists, paid, purchased, collected, refunded] = await view("mirror_allocation", 5, { allocation });
+  if (!launchpadFlag(exists)) return null;
+  const [payment, amount, claimed] = [paid, purchased, collected].map((value) =>
+    typeof value === "string" || Number.isSafeInteger(value)
+      ? canonicalManifestNumericArgument(value, "quantity")
+      : null);
+  if (!payment || !amount || !claimed || payment === "0" || amount === "0"
+      || quantityUnits(claimed) > quantityUnits(amount)) {
+    throw new Error("Invalid Launchpad allocation amounts.");
+  }
+  return { payment, amount, claimed, refunded: launchpadFlag(refunded) };
+}
+
+// An allocation name alone says nothing about its buyer, sale or assets.
+// Use the signer's exact factory records, independent of activity history.
+function launchpadPayoutRecord(result, { environment, contract_address, authority, payload }) {
+  const record = result.state;
+  if (result.environment !== environment || result.contract_address !== contract_address
+      || result.allocation !== payload.allocation || record?.AllocationBuyer !== authority) {
+    throw new Error("Could not verify this allocation for the signing account.");
+  }
+  const { AllocationSale: sale, SaleAsset: asset, PaymentAsset: paymentAsset,
+    AllocationPaymentAmount: payment, AllocationSaleAmount: total, AllocationClaimed: claimed,
+    ClaimInventory: inventory, ClaimStartSlot: start, ClaimEndSlot: end, SeedDeadlineSlot: deadline } = record;
+  const flags = [record.AllocationRefunded, record.Closed, record.Successful, record.Seeded];
+  if (![sale, asset, paymentAsset].every((name) => typeof name === "string" && name && name.trim() === name)
+      || !flags.every((value) => value === "0" || value === "1")) {
+    throw new Error("Invalid Launchpad allocation or sale details.");
+  }
+  const [refunded, closed, successful, seeded] = flags.map(launchpadFlag);
+  if (![payment, total, claimed, inventory].every((value) =>
+    typeof value === "string" && canonicalManifestNumericArgument(value, "quantity") === value)
+      || payment === "0" || total === "0" || quantityUnits(claimed) > quantityUnits(total)) {
+    throw new Error("Invalid Launchpad allocation amounts.");
+  }
+  const validBlock = (value) => typeof value === "string"
+    && canonicalManifestNumericArgument(value, "int") === value && BigInt(value) > 0n;
+  if (!validBlock(start) || !validBlock(end) || BigInt(end) <= BigInt(start)
+      || (successful ? !validBlock(deadline) || !closed : deadline !== undefined || seeded)) {
+    throw new Error("Invalid Launchpad sale schedule.");
+  }
+  return { sale, asset, paymentAsset, payment, total, claimed, inventory, refunded, closed, successful, seeded,
+    start: BigInt(start), end: BigInt(end), deadline: successful ? BigInt(deadline) : null,
+    identity: [authority, sale, asset, paymentAsset, payment, total, claimed, ...flags, start, end, deadline] };
+}
+
+async function launchpadBlock(environment, signal) {
+  const blocks = await fetchProxyGet("/api/status/blocks", { environment }, signal);
+  const height = requireProxySuccess(blocks, "Launchpad block height").block_height;
+  if (!Number.isSafeInteger(height) || height <= 0) throw new Error("Launchpad block height is unavailable.");
+  return BigInt(height);
+}
+
+async function launchpadAllocationTerms(request) {
+  const { environment, contract_address, authority, payload: { allocation }, entrypoint } = request;
+  // The proxy performs two sequential reads with ten-second limits. Give
+  // later block and precision lookups their own bounded read windows.
+  const result = requireProxySuccess(await fetchProxyPost("/api/launchpad/allocation",
+    { environment, contract_address, authority, allocation }, AbortSignal.timeout(25_000)), "Launchpad allocation");
+  const position = launchpadPayoutRecord(result, request);
+  const { sale, asset, paymentAsset, payment, total, claimed, start, end, deadline, identity } = position;
+  if (position.refunded) throw new Error(`Allocation ${allocation} was already refunded.`);
+  if (!position.closed) throw new Error(`Sale ${sale} is open. Close Due is available from block ${start}.`);
+  const rows = [["Sale", sale], ["Allocation", allocation]];
+  if (entrypoint === "refund_allocation") {
+    if (claimed !== "0") throw new Error("An allocation cannot be refunded after a claim.");
+    if (position.seeded) throw new Error("This sale was seeded. Use Claim to collect vested tokens.");
+    const height = position.successful ? await launchpadBlock(environment, AbortSignal.timeout(15_000)) : null;
+    if (position.successful && height <= deadline) {
+      throw new Error(`If this sale stays unseeded, refunds start at block ${deadline + 1n}.`);
+    }
+    rows.push(["Refund", `${payment} ${paymentAsset}`],
+      ["Reason", position.successful ? `Seeding deadline passed at block ${deadline}` : "Sale closed below its soft cap"]);
+    return { rows, identity, height, amount: quantityUnits(payment) };
+  }
+
+  if (claimed === total) throw new Error(`Allocation ${allocation} is fully claimed.`);
+  if (!position.seeded) throw new Error(position.successful
+    ? `This sale is unseeded. Use Refund from block ${deadline + 1n} if it remains unseeded.`
+    : "The sale closed below its soft cap. Use Refund to recover your payment.");
+  const height = await launchpadBlock(environment, AbortSignal.timeout(15_000));
+  let vested = quantityUnits(total);
+  const collected = quantityUnits(claimed);
+  let definition;
+  if (height < end) {
+    const network = state.environments.find((item) => item.name === environment);
+    if (!network) throw new Error("The selected network changed. Review it again.");
+    definition = await fetchAssetDefinition(network, asset, { launchpadRole: "Sale", signal: AbortSignal.timeout(15_000) });
+    // Mirror vested_amount's floor at the sale token's precision.
+    const unit = 10n ** BigInt(MANIFEST_MAX_SCALE - definition.scale);
+    if (vested % unit || collected % unit) throw new Error("Allocation amounts exceed the sale asset precision.");
+    const tokens = vested / unit;
+    const duration = end - start;
+    vested = height <= start ? 0n : tokens * (height - start) / duration * unit;
+    if (vested <= collected) {
+      const next = start + ((collected / unit + 1n) * duration + tokens - 1n) / tokens;
+      throw new Error(`Nothing is claimable yet. Next unlock at block ${next}.`);
+    }
+  }
+  const amount = vested - collected;
+  if (quantityUnits(position.inventory) < amount) throw new Error("The sale has insufficient claim inventory.");
+  rows.push(["Estimated claim", `${quantityFromUnits(amount)} ${asset}`],
+    ["Claimed / allocated", `${claimed} / ${total} ${asset}`],
+    ["Original payment", `${payment} ${paymentAsset}`],
+    ["Estimate at block", height < end ? `${height}. You receive all tokens vested through execution, less prior claims.`
+      : `${height}. Fully vested.`]);
+  return { rows, identity, height, amount, definition };
+}
+
+function payoutChanged(previous, fresh) {
+  // More tokens can vest while the dialog is open. Recheck inventory but
+  // allow time to advance, including crossing the final vesting block.
+  return JSON.stringify(previous.identity) !== JSON.stringify(fresh.identity)
+    || fresh.height < previous.height || fresh.amount < previous.amount
+    || (fresh.definition !== undefined && (fresh.definition.id !== previous.definition?.id
+      || fresh.definition.scale !== previous.definition?.scale));
+}
+
+// The most recent wallet event can refer to a different sale from the draft.
+// Always use the explicit sale and allocation names for these reads.
+async function readLaunchpadState(environment, address, authority, { sale, allocation }) {
+  const signal = AbortSignal.timeout(15_000);
+  const view = launchpadViewReader(environment, address, authority, signal);
+  const [factory, saleState, config, allocationState, blocks] = await Promise.all([
+    view("factory_config", 5),
+    sale && view("mirror_sale", 13, { sale }),
+    sale && view("sale_config", 8, { sale }),
+    allocation && readLaunchpadAllocation(view, allocation),
+    sale && fetchProxyGet("/api/status/blocks", { environment }, signal),
+  ]);
+  if (!factory[2] || !factory[3]) throw new Error("Launchpad factory setup is incomplete.");
+  const withdrawalOnly = launchpadFlag(factory[4]);
+  if (!sale) return { withdrawalOnly, allocationState };
+  if (!launchpadFlag(saleState[0])) throw new Error(`Sale ${sale} does not exist.`);
+  const height = requireProxySuccess(blocks, "Launchpad block height").block_height;
+  if (!Number.isSafeInteger(height) || height <= 0) throw new Error("Launchpad block height is unavailable.");
+  const [asset, paymentAsset, , price, soft, hard, start, end] = config;
+  const unitPrice = canonicalManifestNumericArgument(price, "quantity");
+  const softCap = canonicalManifestNumericArgument(soft, "quantity");
+  const hardCap = canonicalManifestNumericArgument(hard, "quantity");
+  const raised = canonicalManifestNumericArgument(saleState[1], "quantity");
+  const claimStart = canonicalIntegerArgument(start);
+  const claimEnd = canonicalIntegerArgument(end);
+  if (![asset, paymentAsset].every((id) => typeof id === "string" && id && id.trim() === id)
+      || ![price, soft, hard, saleState[1]].every((value) => typeof value === "string" || Number.isSafeInteger(value))
+      || [unitPrice, softCap, hardCap, claimStart, claimEnd].some((value) => !value || value === "0")
+      || !raised || BigInt(claimStart) < 0n || BigInt(claimEnd) <= BigInt(claimStart)
+      || quantityUnits(softCap) > quantityUnits(hardCap)) {
+    throw new Error("Invalid Launchpad sale terms.");
+  }
+  return {
+    withdrawalOnly, allocationState, asset, paymentAsset, unitPrice, softCap, hardCap, raised, claimStart, claimEnd,
+    sold: viewQuantity(saleState[2]).text,
+    remaining: quantityUnits(hardCap) - quantityUnits(raised),
+    closed: launchpadFlag(saleState[3]), successful: launchpadFlag(saleState[4]), seeded: launchpadFlag(saleState[5]),
+    // Torii reports the last committed block. A new contribution has to
+    // land strictly before claim start, even with next-block inclusion.
+    canLand: BigInt(height) + 1n < BigInt(claimStart),
+    due: BigInt(height) >= BigInt(claimStart),
+  };
+}
+
+async function launchpadSaleTerms(request) {
+  const { environment, contract_address, authority, payload, entrypoint } = request;
+  const sale = await readLaunchpadState(environment, contract_address, authority, payload);
+  if (sale.closed) throw new Error("This sale is already closed.");
+  if (entrypoint === "close_due_sale") {
+    if (!sale.due) throw new Error(`Close Due starts at block ${sale.claimStart}.`);
+    return [
+      ["Claim start block", sale.claimStart],
+      ["Raised", `${sale.raised} ${sale.paymentAsset}`],
+      ["Soft cap", `${sale.softCap} ${sale.paymentAsset}`],
+    ];
+  }
+  if (sale.withdrawalOnly) throw new Error("Launchpad is in withdrawal only mode.");
+  if (!sale.canLand) throw new Error(`The contribution window has ended. Close Due starts at block ${sale.claimStart}.`);
+  if (sale.allocationState) throw new Error("This allocation already exists. Enter a new allocation name.");
+  const paid = quantityUnits(payload.payment_amount);
+  if (paid > sale.remaining) throw new Error("This payment would exceed the hard cap.");
+  const network = state.environments.find((item) => item.name === environment);
+  if (!network) throw new Error("The selected network changed. Review it again.");
+  const signal = AbortSignal.timeout(15_000);
+  const [payment, token] = await Promise.all([
+    fetchAssetDefinition(network, sale.paymentAsset, { launchpadRole: "Payment", signal }),
+    fetchAssetDefinition(network, sale.asset, { launchpadRole: "Sale", signal }),
+  ]);
+  if (canonicalFractionalDigits(payload.payment_amount) > payment.scale) {
+    throw new Error(`Payment Amount exceeds the ${sale.paymentAsset} scale of ${payment.scale} fractional digits.`);
+  }
+  // contribute_recorded divides by the unit price and floors once, at
+  // the sale token's scale. Both operands use the same exact ABI units.
+  const numerator = paid * 10n ** BigInt(token.scale);
+  const price = quantityUnits(sale.unitPrice);
+  const atoms = numerator / price;
+  if (atoms === 0n) throw new Error("This payment rounds down to zero sale tokens. Increase the payment.");
+  const allocation = quantityFromUnits(atoms * 10n ** BigInt(MANIFEST_MAX_SCALE - token.scale));
+  if (!fitsManifestMantissa(allocation)) throw new Error("The allocation exceeds the contract quantity range.");
+  return {
+    // An alias can be rebound or precision can change without changing the displayed amounts.
+    identity: [payment.id, payment.scale, token.id, token.scale],
+    rows: [
+      ["Pay", `${payload.payment_amount} ${sale.paymentAsset}`],
+      ["Expected allocation", `${allocation} ${sale.asset}${numerator % price ? " (rounded down)" : ""}`],
+      ["Unit price", `${sale.unitPrice} ${sale.paymentAsset} per ${sale.asset}`],
+      ["Soft / hard cap", `${sale.softCap} / ${sale.hardCap}`],
+      ["Claim blocks", `${sale.claimStart} – ${sale.claimEnd}`],
+      ["Claim conditions", "The sale must be seeded before you can claim vested tokens."],
+    ],
+  };
+}
+
+function launchpadStatus(sale, snapshot) {
+  if (snapshot.withdrawalOnly) return ["Withdrawal only", "guarded"];
+  if (!sale) return ["No recent sale", "watch"];
+  if (snapshot.seeded) return ["Seeded", "live"];
+  if (snapshot.closed) return [snapshot.successful ? "Unseeded" : "Closed", "guarded"];
+  if (snapshot.due) return ["Due to close", "guarded"];
+  if (!snapshot.canLand) return ["Closing", "watch"];
+  if (snapshot.remaining <= 0n) return ["Cap reached", "watch"];
+  return ["Sale open", "live"];
 }
 
 async function loadLaunchpadModule(environment, authority) {
@@ -3009,64 +3259,34 @@ async function loadLaunchpadModule(environment, authority) {
   }
 
   try {
-    const [bindingRaw, activityRaw] = await Promise.all([
-      callView(environment.name, contract.contract_address, authority, "factory_config"),
-      listContractActivity(environment.name, contract.contract_address, authority, {
-        limit: DEFAULT_MODULE_ACTIVITY_LIMIT,
-      }),
-    ]);
-    const binding = normalizeTupleValue(bindingRaw) || [];
-    const activities = normalizeActivityItems(activityRaw);
-    const saleName = findPayloadString(activities[0]?.contractPayload, ["sale", "sale_name"]);
-    const allocationName = findPayloadString(activities[0]?.contractPayload, ["allocation", "allocation_name"]);
-    const saleState = saleName
-      ? normalizeTupleValue(
-        await callViewOptional(environment.name, contract.contract_address, authority, "mirror_sale", {
-          sale: saleName,
-        }),
-      )
-      : null;
-    const saleConfig = saleName
-      ? normalizeTupleValue(
-        await callViewOptional(environment.name, contract.contract_address, authority, "sale_config", {
-          sale: saleName,
-        }),
-      )
-      : null;
-    const allocationState = allocationName
-      ? normalizeTupleValue(
-        await callViewOptional(environment.name, contract.contract_address, authority, "mirror_allocation", {
-          allocation: allocationName,
-        }),
-      )
-      : null;
-    const raised = normalizeInteger(saleState?.[1]) ?? 0;
-    const sold = normalizeInteger(saleState?.[2]) ?? 0;
-    const closed = normalizeInteger(saleState?.[3]) ?? 0;
-    const successful = normalizeInteger(saleState?.[4]) ?? 0;
-    const softCap = normalizeInteger(saleConfig?.[4]) ?? 0;
-    const hardCap = normalizeInteger(saleConfig?.[5]) ?? 0;
-    const allocationClaimed = normalizeInteger(allocationState?.[3]) ?? 0;
+    const address = contract.contract_address;
+    const activities = normalizeActivityItems(await listContractActivity(environment.name, address, authority, {
+      limit: DEFAULT_MODULE_ACTIVITY_LIMIT,
+    }));
+    const sale = findPayloadString(activities[0]?.contractPayload, ["sale"]);
+    const allocation = findPayloadString(activities[0]?.contractPayload, ["allocation"]);
+    const snapshot = await readLaunchpadState(environment.name, address, authority, { sale, allocation });
+    const { allocationState } = snapshot;
+    const [statusLabel, statusTone] = launchpadStatus(sale, snapshot);
+    const raised = sale && viewQuantity(snapshot.raised).text;
+    const progress = sale && `${raised} / ${viewQuantity(snapshot.hardCap).text}`;
     return buildModuleCard(definition, contract, {
-      statusTone:
-        !binding[2] || !binding[3] || (normalizeInteger(binding[4]) ?? 1) !== 0
-          ? "guarded"
-          : "live",
-      statusLabel: closed > 0 ? (successful > 0 ? "Successful" : "Closed") : "Sale live",
-      hero: saleName ? `${saleName}` : "Factory ready",
-      blurb: saleName
-        ? joinCompact([
-            `Raised ${formatAmount(raised)} / ${formatAmount(hardCap || softCap)}`,
-            `Sold ${formatAmount(sold)}`,
-            allocationName ? `Claimed ${formatAmount(allocationClaimed)}` : null,
-          ])
-        : "Bindings are deployed; waiting for a sale or wallet allocation to summarize.",
+      statusTone,
+      statusLabel,
+      hero: sale || allocation || "Launchpad",
+      blurb: joinCompact([
+        sale ? `Raised ${progress}` : "No sale in the latest wallet activity.",
+        sale ? `Sold ${snapshot.sold}` : null,
+        allocationState ? allocationState.refunded ? "Refunded" : `Claimed ${viewQuantity(allocationState.claimed).text}` : null,
+      ]),
       metrics: [
-        createMetric("Raised", hardCap > 0 ? `${formatAmount(raised)} / ${formatAmount(hardCap)}` : formatAmount(raised)),
-        createMetric("Soft Cap", softCap > 0 ? formatAmount(softCap) : "-"),
-        createMetric("Allocation", allocationName ? formatAmount(allocationClaimed) : "No allocation"),
+        ...(sale ? [
+          createMetric("Raised", progress),
+          createMetric("Soft Cap", viewQuantity(snapshot.softCap).text),
+        ] : []),
+        createMetric("Allocation", allocationState ? viewQuantity(allocationState.amount).text : "No allocation"),
       ],
-      radarValue: saleName ? `${formatAmount(raised)} raised` : "Factory ready",
+      radarValue: sale ? `${raised} raised` : statusLabel,
       rawActivities: activities,
     });
   } catch (error) {
@@ -3116,8 +3336,8 @@ async function loadOptionsFactoryModule(environment, authority) {
     const withdrawalOnly = normalizeInteger(config[3]) ?? 0;
     const safeMode = normalizeInteger(automation[5]) ?? normalizeInteger(config[8]) ?? 0;
     const utilisationBps = normalizeInteger(seriesState?.[6]) ?? 0;
-    const premiumPaid = normalizeInteger(positionState?.[4]) ?? 0;
-    const collateralLocked = normalizeInteger(positionState?.[5]) ?? 0;
+    const premiumPaid = viewQuantity(positionState?.[4]);
+    const collateralLocked = viewQuantity(positionState?.[5]);
     const positionRegistered = (normalizeInteger(positionState?.[0]) ?? 0) === 1;
     return buildModuleCard(definition, contract, {
       statusTone: withdrawalOnly > 0 || safeMode > 0 ? "guarded" : "live",
@@ -3126,12 +3346,12 @@ async function loadOptionsFactoryModule(environment, authority) {
       blurb: joinCompact([
         seriesId !== null ? `Series #${seriesId}` : "No tracked series",
         `Utilisation ${formatRatioBasisPoints(utilisationBps)}`,
-        `Premium ${formatAmount(premiumPaid)}`,
+        `Premium ${premiumPaid.text}`,
       ]),
       metrics: [
         createMetric("Utilisation", formatRatioBasisPoints(utilisationBps)),
-        createMetric("Premium Paid", formatAmount(premiumPaid)),
-        createMetric("Collateral", formatAmount(collateralLocked)),
+        createMetric("Premium Paid", premiumPaid.text),
+        createMetric("Collateral", collateralLocked.text),
       ],
       radarValue: positionRegistered ? `#${positionId}` : "No position",
       rawActivities: activities,
@@ -3169,21 +3389,21 @@ async function loadCoverModule(environment, authority) {
       : null;
     const withdrawalOnly = normalizeInteger(config[3]) ?? 0;
     const safeMode = normalizeInteger(automation[5]) ?? 0;
-    const payout = normalizeInteger(policyState?.[3]) ?? 0;
-    const coveredNotional = normalizeInteger(policyState?.[6]) ?? 0;
+    const payout = viewQuantity(policyState?.[3]);
+    const coveredNotional = viewQuantity(policyState?.[6]);
     const observationCount = normalizeInteger(policyState?.[10]) ?? 0;
     return buildModuleCard(definition, contract, {
       statusTone: withdrawalOnly > 0 || safeMode > 0 ? "guarded" : "live",
       statusLabel: withdrawalOnly > 0 || safeMode > 0 ? "Guarded" : "Monitoring",
       hero: policyId !== null ? `Policy #${policyId}` : "Cover ready",
       blurb: joinCompact([
-        `Payout ${formatAmount(payout)}`,
-        `Notional ${formatAmount(coveredNotional)}`,
+        `Payout ${payout.text}`,
+        `Notional ${coveredNotional.text}`,
         policyState ? `Status ${normalizeInteger(policyState[8]) ?? 0}` : null,
       ]),
       metrics: [
-        createMetric("Payout", formatAmount(payout)),
-        createMetric("Covered", formatAmount(coveredNotional)),
+        createMetric("Payout", payout.text),
+        createMetric("Covered", coveredNotional.text),
         createMetric("Observations", formatCount(observationCount)),
       ],
       radarValue: policyId !== null ? `#${policyId}` : "Ready",
@@ -3258,23 +3478,6 @@ async function loadProductModules(environment, authority, fills, metrics, symbol
   });
 }
 
-function buildSwapActivityFeed(fills, symbols) {
-  return fills.map((fill) => ({
-    moduleKey: "swaps",
-    moduleLabel: "Swaps",
-    timestampMs: fill.timestampMs,
-    action: fill.side === "buy" ? "Bought quote" : "Sold quote",
-    exposure: fill.side === "buy"
-      ? `${formatAssetAmount(fill.amountIn, symbols.baseSymbol)} -> ${formatAssetAmount(fill.amountOut, symbols.quoteSymbol)}`
-      : `${formatAssetAmount(fill.amountIn, symbols.quoteSymbol)} -> ${formatAssetAmount(fill.amountOut, symbols.baseSymbol)}`,
-    context: joinCompact([
-      `Price ${formatAmount(fill.price, 4)} ${symbols.baseSymbol}`,
-      `Min out ${fill.side === "buy" ? formatAssetAmount(fill.minOut, symbols.quoteSymbol) : formatAssetAmount(fill.minOut, symbols.baseSymbol)}`,
-    ]),
-    executionHash: fill.executionHash || `record-${fill.recordId}`,
-  }));
-}
-
 function describeContractActivity(module, activity) {
   const payload = activity.contractPayload || {};
   const entrypoint = activity.contractEntrypoint || "";
@@ -3282,38 +3485,45 @@ function describeContractActivity(module, activity) {
   switch (module.key) {
     case "batchAuction": {
       const orderId = findPayloadString(payload, ["order_id", "orderId"]);
-      const amount = findPayloadInteger(payload, ["amount"]);
+      const amount = findPayloadAmount(payload, ["amount"]);
       const limitTick = findPayloadInteger(payload, ["limit_tick", "limitTick"]);
       const side = findPayloadInteger(payload, ["side"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          amount !== null ? `${formatAmount(amount)} ${side === 2 ? "base" : "quote"}` : null,
+          amount !== null ? `${amount} ${side === 2 ? "base" : "quote"}` : null,
           limitTick !== null ? `tick ${formatAmount(limitTick)}` : null,
         ]) || "Auction order",
         context: orderId ? `Order ${orderId}` : "Epoch auction",
       };
     }
     case "n3x": {
-      const usdt = findPayloadInteger(payload, ["usdt_in"]);
-      const usdc = findPayloadInteger(payload, ["usdc_in"]);
-      const kusd = findPayloadInteger(payload, ["kusd_in"]);
-      const n3xAmount = findPayloadInteger(payload, ["n3x_amount"]);
       if (entrypoint === "deposit_and_mint") {
+        // Sum the three legs at ABI scale before formatting any of them.
+        let total = 0n;
+        const legs = [];
+        for (const symbol of ["USDT", "USDC", "KUSD"]) {
+          const amount = canonicalManifestNumericArgument(payload[`${symbol.toLowerCase()}_in`], "quantity");
+          if (!amount || amount === "0") continue;
+          const [whole, fraction = ""] = amount.split(".");
+          total += BigInt(whole + fraction.padEnd(MANIFEST_MAX_SCALE, "0"));
+          legs.push(`${quantityFormatter.format(amount)} ${symbol}`);
+        }
+        if (!legs.length) break;
+        const digits = total.toString().padStart(MANIFEST_MAX_SCALE + 1, "0");
+        const basket = `${digits.slice(0, -MANIFEST_MAX_SCALE)}.${digits.slice(-MANIFEST_MAX_SCALE)}`;
         return {
           action: "Minted n3x",
-          exposure: `${formatAmount((usdt || 0) + (usdc || 0) + (kusd || 0))} basket in`,
-          context: joinCompact([
-            usdt ? `${formatAmount(usdt)} USDT` : null,
-            usdc ? `${formatAmount(usdc)} USDC` : null,
-            kusd ? `${formatAmount(kusd)} KUSD` : null,
-          ]),
+          exposure: `${quantityFormatter.format(basket)} basket in`,
+          context: joinCompact(legs),
         };
       }
       if (entrypoint === "burn_and_redeem") {
+        const n3xAmount = findPayloadAmount(payload, ["n3x_amount"]);
+        if (n3xAmount === null) break;
         return {
           action: "Redeemed n3x",
-          exposure: `${formatAmount(n3xAmount || 0)} N3X`,
+          exposure: `${n3xAmount} N3X`,
           context: "Redeem basket",
         };
       }
@@ -3339,24 +3549,24 @@ function describeContractActivity(module, activity) {
       };
     }
     case "farms": {
-      const amount = findPayloadInteger(payload, ["amount"]);
+      const amount = findPayloadAmount(payload, ["amount"]);
       const position = findPayloadString(payload, ["position"]);
       return {
         action: humanizeEntrypoint(entrypoint),
-        exposure: amount !== null ? formatAmount(amount) : "Farm action",
+        exposure: amount ?? "Farm action",
         context: position ? `Position ${position}` : "Farm position",
       };
     }
     case "launchpad": {
-      const paymentAmount = findPayloadInteger(payload, ["payment_amount"]);
-      const saleAmount = findPayloadInteger(payload, ["sale_amount"]);
+      const paymentAmount = findPayloadAmount(payload, ["payment_amount"]);
+      const saleAmount = findPayloadAmount(payload, ["sale_amount"]);
       const sale = findPayloadString(payload, ["sale"]);
       const allocation = findPayloadString(payload, ["allocation"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          paymentAmount !== null ? `${formatAmount(paymentAmount)} pay` : null,
-          saleAmount !== null ? `${formatAmount(saleAmount)} sale` : null,
+          paymentAmount !== null ? `${paymentAmount} pay` : null,
+          saleAmount !== null ? `${saleAmount} sale` : null,
         ]) || "Launchpad action",
         context: joinCompact([
           sale ? `${sale}` : null,
@@ -3367,13 +3577,13 @@ function describeContractActivity(module, activity) {
     case "options": {
       const seriesId = findPayloadInteger(payload, ["series_id", "seriesId"]);
       const positionId = findPayloadInteger(payload, ["position_id", "positionId"]);
-      const notional = findPayloadInteger(payload, ["notional"]);
-      const collateral = findPayloadInteger(payload, ["amount"]);
+      const notional = findPayloadAmount(payload, ["notional"]);
+      const collateral = findPayloadAmount(payload, ["amount"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          notional !== null ? `${formatAmount(notional)} notional` : null,
-          collateral !== null ? `${formatAmount(collateral)} collateral` : null,
+          notional !== null ? `${notional} notional` : null,
+          collateral !== null ? `${collateral} collateral` : null,
         ]) || "Option action",
         context: joinCompact([
           seriesId !== null ? `Series #${seriesId}` : null,
@@ -3383,26 +3593,26 @@ function describeContractActivity(module, activity) {
     }
     case "cover": {
       const policyId = findPayloadInteger(payload, ["policy_id", "policyId"]);
-      const covered = findPayloadInteger(payload, ["covered_notional"]);
-      const payout = findPayloadInteger(payload, ["payout_amount"]);
+      const covered = findPayloadAmount(payload, ["covered_notional"]);
+      const payout = findPayloadAmount(payload, ["payout_amount"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          covered !== null ? `${formatAmount(covered)} covered` : null,
-          payout !== null ? `${formatAmount(payout)} payout` : null,
+          covered !== null ? `${covered} covered` : null,
+          payout !== null ? `${payout} payout` : null,
         ]) || "Policy action",
         context: policyId !== null ? `Policy #${policyId}` : "Cover policy",
       };
     }
     case "intents": {
       const intentId = findPayloadString(payload, ["intent_id", "intentId"]);
-      const amountIn = findPayloadInteger(payload, ["amount_in", "amountIn"]);
-      const amountOut = findPayloadInteger(payload, ["amount_out", "amountOut"]);
+      const amountIn = findPayloadAmount(payload, ["amount_in", "amountIn"]);
+      const amountOut = findPayloadAmount(payload, ["amount_out", "amountOut"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          amountIn !== null ? `${formatAmount(amountIn)} in` : null,
-          amountOut !== null ? `${formatAmount(amountOut)} out` : null,
+          amountIn !== null ? `${amountIn} in` : null,
+          amountOut !== null ? `${amountOut} out` : null,
         ]) || "Intent action",
         context: intentId ? `Intent ${intentId}` : "Solver intent",
       };
@@ -3410,21 +3620,21 @@ function describeContractActivity(module, activity) {
     case "vaults": {
       const vaultId = findPayloadString(payload, ["vault_id", "vaultId"]);
       const requestId = findPayloadString(payload, ["request_id", "requestId"]);
-      const amount = findPayloadInteger(payload, ["amount", "shares"]);
+      const amount = findPayloadAmount(payload, ["amount", "shares"]);
       return {
         action: humanizeEntrypoint(entrypoint),
-        exposure: amount !== null ? formatAmount(amount) : "Vault action",
+        exposure: amount ?? "Vault action",
         context: joinCompact([vaultId, requestId]) || "Vault shares",
       };
     }
     case "escrow": {
       const escrowId = findPayloadString(payload, ["escrow_id", "escrowId"]);
-      const amount = findPayloadInteger(payload, ["amount"]);
+      const amount = findPayloadAmount(payload, ["amount"]);
       const conditionCode = findPayloadInteger(payload, ["condition_code", "conditionCode"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          amount !== null ? formatAmount(amount) : null,
+          amount,
           conditionCode !== null ? `condition ${conditionCode}` : null,
         ]) || "Escrow action",
         context: escrowId ? `Escrow ${escrowId}` : "Conditional escrow",
@@ -3432,12 +3642,12 @@ function describeContractActivity(module, activity) {
     }
     case "operators": {
       const service = findPayloadString(payload, ["service"]);
-      const amount = findPayloadInteger(payload, ["amount", "min_bond"]);
-      const health = findPayloadInteger(payload, ["health_bps", "healthBps"]);
+      const amount = findPayloadAmount(payload, ["amount", "min_bond"]);
+      const health = normalizePrice(payload.health_bps ?? payload.healthBps);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          amount !== null ? formatAmount(amount) : null,
+          amount,
           health !== null ? `${formatBasisPoints(health)} health` : null,
         ]) || "Operator action",
         context: service ? `Service ${service}` : "Bonded operator",
@@ -3446,23 +3656,23 @@ function describeContractActivity(module, activity) {
     case "margin": {
       const marketId = findPayloadString(payload, ["market_id", "marketId"]);
       const accountKey = findPayloadString(payload, ["account_key", "accountKey"]);
-      const amount = findPayloadInteger(payload, ["amount", "exposure_delta", "exposureDelta", "max_exposure"]);
+      const amount = findPayloadAmount(payload, ["amount", "exposure_delta", "exposureDelta", "max_exposure"]);
       return {
         action: humanizeEntrypoint(entrypoint),
-        exposure: amount !== null ? formatAmount(amount) : "Margin action",
+        exposure: amount ?? "Margin action",
         context: joinCompact([marketId, accountKey]) || "Portfolio margin",
       };
     }
     case "rwa": {
       const marketId = findPayloadString(payload, ["market_id", "marketId"]);
       const redemptionId = findPayloadString(payload, ["redemption_id", "redemptionId"]);
-      const shares = findPayloadInteger(payload, ["shares", "total_shares", "totalShares"]);
-      const nav = findPayloadInteger(payload, ["nav_per_share", "initial_nav_per_share"]);
+      const shares = findPayloadAmount(payload, ["shares", "total_shares", "totalShares"]);
+      const nav = findPayloadAmount(payload, ["nav_per_share", "initial_nav_per_share"], "decimal");
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          shares !== null ? `${formatAmount(shares)} shares` : null,
-          nav !== null ? `${formatAmount(nav)} NAV` : null,
+          shares !== null ? `${shares} shares` : null,
+          nav !== null ? `${nav} NAV` : null,
         ]) || "RWA action",
         context: joinCompact([marketId, redemptionId]) || "RWA market",
       };
@@ -3470,13 +3680,13 @@ function describeContractActivity(module, activity) {
     case "dlmmHooks": {
       const hookId = findPayloadString(payload, ["hook_id", "hookId"]);
       const orderId = findPayloadString(payload, ["order_id", "orderId"]);
-      const amountIn = findPayloadInteger(payload, ["amount_in", "amountIn"]);
-      const minOut = findPayloadInteger(payload, ["min_out", "minOut", "amount_out", "amountOut"]);
+      const amountIn = findPayloadAmount(payload, ["amount_in", "amountIn"]);
+      const minOut = findPayloadAmount(payload, ["min_out", "minOut", "amount_out", "amountOut"]);
       return {
         action: humanizeEntrypoint(entrypoint),
         exposure: joinCompact([
-          amountIn !== null ? `${formatAmount(amountIn)} in` : null,
-          minOut !== null ? `${formatAmount(minOut)} out` : null,
+          amountIn !== null ? `${amountIn} in` : null,
+          minOut !== null ? `${minOut} out` : null,
         ]) || "Hook action",
         context: joinCompact([hookId, orderId]) || "DLMM hook",
       };
@@ -3494,30 +3704,6 @@ function describeContractActivity(module, activity) {
     exposure: summarizePayload(payload),
     context: module.label,
   };
-}
-
-function buildUnifiedActivityFeed(modules, fills, symbols) {
-  const items = buildSwapActivityFeed(fills, symbols);
-  modules
-    .filter((module) => module.key !== "swaps")
-    .forEach((module) => {
-      (module.rawActivities || []).forEach((activity) => {
-        const description = describeContractActivity(module, activity);
-        items.push({
-          moduleKey: module.key,
-          moduleLabel: module.label,
-          timestampMs: activity.timestampMs,
-          action: description.action,
-          exposure: description.exposure,
-          context: description.context,
-          executionHash: activity.entrypointHash || activity.contractEntrypoint || module.key,
-        });
-      });
-    });
-
-  return items
-    .sort((left, right) => (right.timestampMs || 0) - (left.timestampMs || 0))
-    .slice(0, DEFAULT_UNIFIED_ACTIVITY_LIMIT);
 }
 
 function createSvgElement(tagName, attributes = {}) {
@@ -3821,6 +4007,7 @@ function renderJournal(fills, symbols) {
 
     const protectionCell = document.createElement("td");
     protectionCell.textContent = formatPercent(fill.protectionRatio);
+    protectionCell.title = `Min out ${formatAssetAmount(fill.minOut, fill.side === "buy" ? symbols.quoteSymbol : symbols.baseSymbol)}`;
     row.append(protectionCell);
 
     const hashCell = document.createElement("td");
@@ -4130,7 +4317,7 @@ function renderWorkspace() {
 
   if (!state.workspace) {
     pairSymbol.textContent = "XOR / ???";
-    pairCopy.textContent = "Swap history is stitched from the router journal plus Torii contract events.";
+    pairCopy.textContent = "Swap fills and account metrics come from Torii rollups.";
     metricAvgEntry.textContent = "-";
     metricAvgExit.textContent = "-";
     metricOpenPosition.textContent = "-";
@@ -4171,7 +4358,7 @@ function renderWorkspace() {
   }
 
   const {
-    assets,
+    assets: symbols,
     historyHead,
     fills,
     candles,
@@ -4180,12 +4367,6 @@ function renderWorkspace() {
     modules,
     unifiedActivities,
   } = state.workspace;
-  const symbols = {
-    baseAssetId: assets.baseAssetId,
-    quoteAssetId: assets.quoteAssetId,
-    baseSymbol: assetTicker(assets.baseAssetId),
-    quoteSymbol: assetTicker(assets.quoteAssetId),
-  };
   const newestVisibleRecord = fills[0]?.recordId ?? null;
   const oldestVisibleRecord = fills[fills.length - 1]?.recordId ?? null;
   state.selectedModuleKey = availableModuleKey(state.selectedModuleKey);
@@ -4210,23 +4391,27 @@ function renderWorkspace() {
     ? `${formatAmount(metrics.avgExit, 4)} ${symbols.baseSymbol}`
     : "-";
   metricOpenPosition.textContent = formatAssetAmount(metrics.openQuoteAmount, symbols.quoteSymbol);
-  metricRealizedPnl.textContent = formatSignedAssetAmount(metrics.realizedPnlBase, symbols.baseSymbol);
-  metricTotalPnl.textContent = formatSignedAssetAmount(metrics.totalPnlBase, symbols.baseSymbol);
+  metricRealizedPnl.textContent = formatSwapPnl(metrics.realizedPnlBase, symbols.baseSymbol, metrics);
+  metricTotalPnl.textContent = formatSwapPnl(metrics.totalPnlBase, symbols.baseSymbol, metrics);
   applySignedClass(metricRealizedPnl, metrics.realizedPnlBase);
   applySignedClass(metricTotalPnl, metrics.totalPnlBase);
 
   insightLastPrice.textContent = Number.isFinite(metrics.lastPrice)
     ? `${formatAmount(metrics.lastPrice, 4)} ${symbols.baseSymbol}`
     : "-";
-  insightUnrealizedPnl.textContent = formatSignedAssetAmount(metrics.unrealizedPnlBase, symbols.baseSymbol);
+  insightUnrealizedPnl.textContent = formatSwapPnl(metrics.unrealizedPnlBase, symbols.baseSymbol, metrics);
   applySignedClass(insightUnrealizedPnl, metrics.unrealizedPnlBase);
-  insightWinRate.textContent = formatPercent(metrics.winRate);
+  insightWinRate.textContent = metrics.realizedPnlBase === null ? "Unknown" : formatPercent(metrics.winRate);
   insightCushion.textContent = formatPercent(metrics.avgCushionRatio);
   insightBaseSpent.textContent = formatAssetAmount(metrics.totalBaseSpent, symbols.baseSymbol);
   insightBaseRealized.textContent = formatAssetAmount(metrics.totalBaseRealized, symbols.baseSymbol);
   insightNote.textContent = fills.length
     ? `Showing ${formatCount(fills.length)} exact fills through router journal head ${historyHead}; newest visible record #${newestVisibleRecord}, oldest visible record #${oldestVisibleRecord}. The chart is sourced from ${formatCount(candles.length)} rollup candle${candles.length === 1 ? "" : "s"} while ${formatCount(modules.length)} trader surfaces stay live beside it.`
     : `No successful router fills are visible for this wallet yet. ${formatCount(modules.length)} trader surfaces are still summarized so the user can see product posture and submit from one frame.`;
+
+  if (metrics.realizedPnlBase === null) {
+    insightNote.textContent = "PnL and win rate are unknown because the visible history does not include the cost basis for all sales. Open quote reflects visible fills only.";
+  }
 
   historyHeadDisplay.textContent = formatCount(historyHead);
   historyCountDisplay.textContent = formatCount(fills.length);
@@ -4250,18 +4435,30 @@ function stageWorkspaceForLoading(identity, message) {
   setBanner(statusBanner, message, "muted");
 }
 
-async function refreshWorkspace(options = {}) {
+function refreshWorkspace(options = {}) {
+  state.workspaceRefresh = loadWorkspace(options);
+  return state.workspaceRefresh;
+}
+
+async function loadWorkspace(options) {
   const token = ++state.refreshToken;
-  const reloadCatalog = options.reloadCatalog !== false;
+  const reloadCatalog = options.reloadCatalog !== false || !state.catalogReady;
+  state.workspaceReady = false;
   let identity = "";
 
   try {
     if (reloadCatalog) {
+      state.catalogReady = false;
+      renderTradeResult();
       const catalog = await fetchCatalog();
       if (token !== state.refreshToken) {
         return;
       }
+      if (!Array.isArray(catalog?.environments) || catalog.ok === false || catalog.incomplete) {
+        throw new Error("Deployment catalog is unavailable or incomplete.");
+      }
       normalizeEnvironmentSelection(catalog);
+      state.catalogReady = true;
     }
 
     const environment = state.currentEnvironment;
@@ -4333,39 +4530,60 @@ async function refreshWorkspace(options = {}) {
       requireProxySuccess(activityResult, "trader activity").response_json,
     ) || {};
 
-    const assetIds = {
-      baseAssetId: accountPayload?.assets?.baseAssetId || fillsPayload.base_asset_id || "xor#universal",
-      quoteAssetId: accountPayload?.assets?.quoteAssetId || fillsPayload.quote_asset_id || "quote",
-    };
-    const [baseAssetScale, quoteAssetScale] = await Promise.all([
-      fetchAssetDefinitionScale(environment, assetIds.baseAssetId, "Base"),
-      fetchAssetDefinitionScale(environment, assetIds.quoteAssetId, "Quote"),
+    for (const rollup of [accountPayload, fillsPayload, candlesPayload, activityPayload]) {
+      if (rollup.ok !== true || rollup.incomplete || (rollup.authority != null && rollup.authority !== authority)) {
+        throw new Error("Trader data is incomplete or belongs to a different authority.");
+      }
+    }
+    if (fillsPayload.contract_address && fillsPayload.contract_address !== contract.contract_address) {
+      throw new Error("Swap history belongs to a different router.");
+    }
+    // The account and journal are independent reads. A trade may have landed
+    // between them. Never combine the newer position with the older history.
+    const fills = normalizeRollupFills(fillsPayload.items);
+    const candles = normalizeRollupCandles(candlesPayload.items);
+    const { historyHead, fillCount, metrics } = accountPayload;
+    if (!Number.isSafeInteger(historyHead) || historyHead < 0 || historyHead !== fillsPayload.history_head
+        || !Number.isSafeInteger(fillCount) || Math.min(fillCount, DEFAULT_VISIBLE_FILL_LIMIT) !== fills.length) {
+      throw new Error("The account and swap history are out of sync.");
+    }
+    if (fills.some((fill) => fill.trader !== authority)) {
+      throw new Error("Swap history contains fills for a different authority.");
+    }
+    // The account can include more history than the visible fills page. Keep
+    // legitimate nulls for unknown cost basis, but never invent missing metrics.
+    const totals = ["openQuoteAmount", "totalBaseSpent", "totalBaseRealized"];
+    const nullable = ["avgEntry", "avgExit", "lastPrice", "realizedPnlBase", "unrealizedPnlBase",
+      "totalPnlBase", "winRate", "avgCushionRatio"];
+    if (!metrics || totals.some((key) => !Number.isFinite(metrics[key]))
+        || nullable.some((key) => metrics[key] !== null && !Number.isFinite(metrics[key]))) {
+      throw new Error("Trader account returned incomplete swap metrics.");
+    }
+    const assetIds = await resolveSwapAssets(environment, contract, authority, accountPayload, fillsPayload);
+    if (token !== state.refreshToken || identity !== workspaceIdentity()) {
+      return;
+    }
+    const [base, quote] = await Promise.all([
+      fetchAssetDefinition(environment, assetIds.baseAssetId, { isBase: true }),
+      fetchAssetDefinition(environment, assetIds.quoteAssetId, { isBase: false }),
     ]);
     if (token !== state.refreshToken || identity !== workspaceIdentity()) {
       return;
     }
     const assets = {
       ...assetIds,
-      baseAssetScale,
-      quoteAssetScale,
+      baseAssetScale: base.scale,
+      quoteAssetScale: quote.scale,
+      baseSymbol: base.symbol,
+      quoteSymbol: quote.symbol,
     };
-    const symbols = {
-      baseAssetId: assets.baseAssetId,
-      quoteAssetId: assets.quoteAssetId,
-      baseSymbol: assetTicker(assets.baseAssetId),
-      quoteSymbol: assetTicker(assets.quoteAssetId),
-    };
-    const fills = normalizeRollupFills(fillsPayload.items);
-    const candles = normalizeRollupCandles(candlesPayload.items);
-    const metrics = accountPayload?.metrics && typeof accountPayload.metrics === "object"
-      ? accountPayload.metrics
-      : computeAnalytics(fills);
+    const unifiedActivities = normalizeTraderActivityItems(activityPayload.items, environment.contracts, assets);
     let modules = normalizeModuleCards(accountPayload.modules);
     const missingModuleKeys = PRODUCT_DEFINITIONS
       .map((definition) => definition.key)
       .filter((key) => !modules.some((module) => module.key === key));
     if (missingModuleKeys.length) {
-      const fallbackModules = await loadProductModules(environment, authority, fills, metrics, symbols);
+      const fallbackModules = await loadProductModules(environment, authority, fills, metrics, assets);
       const fallbackByKey = new Map(fallbackModules.map((module) => [module.key, module]));
       modules = modules.concat(
         missingModuleKeys
@@ -4373,9 +4591,6 @@ async function refreshWorkspace(options = {}) {
           .filter(Boolean),
       );
     }
-    const unifiedActivities = normalizeTraderActivityItems(activityPayload.items);
-    const historyHead = normalizeInteger(accountPayload.historyHead ?? fillsPayload.history_head) ?? 0;
-
     if (token !== state.refreshToken || identity !== workspaceIdentity()) {
       return;
     }
@@ -4392,6 +4607,7 @@ async function refreshWorkspace(options = {}) {
       modules,
       unifiedActivities,
     };
+    state.workspaceReady = true;
     renderWorkspace();
 
     setBanner(
@@ -4407,102 +4623,408 @@ async function refreshWorkspace(options = {}) {
       return;
     }
     console.error(error);
+    state.workspaceReady = false;
     renderWorkspace();
     setBanner(
       statusBanner,
-      `${error.message || "Failed to load trader cockpit."}${state.workspace ? " Retaining the last complete workspace." : ""}`,
+      `${error.message || "Failed to load trader cockpit."}${state.workspace ? " Retaining the last complete workspace. Refresh successfully to submit." : ""}`,
       state.workspace ? "warning" : "error",
     );
     ensureLiveFollow();
   }
 }
 
-async function waitForTransaction(environmentName, txHashHex) {
-  const deadline = Date.now() + DEFAULT_TRANSACTION_POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const statusKind = await fetchTransactionStatus(environmentName, txHashHex);
-    if (SUCCESS_STATUSES.has(statusKind) || FAILURE_STATUSES.has(statusKind)) {
-      return statusKind;
+function tradeScope() {
+  const env = state.currentEnvironment;
+  return JSON.stringify([env?.name, env?.chain_fingerprint?.chain, env?.torii_url, currentAuthority()]);
+}
+
+function loadPendingTrades() {
+  const labels = new Set(Object.values(ACTION_RAILS).flatMap((rail) => rail.actions.map((action) => action.label)));
+  try {
+    const entries = JSON.parse(sessionStorage.getItem(PENDING_TRADES_KEY) || "[]");
+    for (const entry of entries) {
+      const { scope, receipt } = entry || {};
+      if (typeof scope !== "string" || !receipt) continue;
+      const { hash, startedAtMs } = receipt;
+      const label = labels.has(receipt.label) ? receipt.label : "Trade";
+      const session = state.tradeSessions.get(scope) || { scope, receipts: [] };
+      if (typeof hash === "string" && TRANSACTION_HASH.test(hash)) {
+        // A local reminder cannot prove submission, acceptance or finality.
+        session.receipts.push({ hash, label, restored: true });
+      } else if (hash == null && Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && startedAtMs <= 8.64e15) {
+        session.receipts.push({ label, startedAtMs });
+      } else {
+        continue;
+      }
+      state.tradeSessions.set(scope, session);
     }
-    await new Promise((resolve) => {
-      window.setTimeout(resolve, DEFAULT_TRANSACTION_POLL_INTERVAL_MS);
-    });
+  } catch (error) {
+    state.tradeStorageIssue = "read";
+    console.warn("Could not restore pending transactions.", error);
   }
-  return "TimedOut";
+}
+
+function persistPendingTrades() {
+  // Save the action before dispatch so a reload cannot erase an uncertain submission.
+  // Never store the signed request or raw proxy errors.
+  const entries = [];
+  for (const { scope, receipts } of state.tradeSessions.values()) {
+    for (const { hash, label, outcome, startedAtMs } of receipts) {
+      if (!outcome) entries.push({ scope, receipt: hash ? { hash, label } : { label, startedAtMs } });
+    }
+  }
+  try {
+    if (entries.length) sessionStorage.setItem(PENDING_TRADES_KEY, JSON.stringify(entries));
+    else sessionStorage.removeItem(PENDING_TRADES_KEY);
+    state.tradeStorageIssue = "";
+  } catch (error) {
+    state.tradeStorageIssue = entries.length ? "save" : "clear";
+    console.warn("Could not save pending transactions.", error);
+  }
+}
+
+function renderTradeStorageWarning(session) {
+  const hasPending = Array.from(state.tradeSessions.values()).some(
+    (item) => item.receipts.some((receipt) => !receipt.outcome),
+  );
+  clearTraderWarning.hidden = !hasPending;
+  if (hasPending) clearTraderStateButton.setAttribute("aria-describedby", clearTraderWarning.id);
+  else clearTraderStateButton.removeAttribute("aria-describedby");
+  let message = "";
+  if (state.tradeStorageIssue === "read") {
+    message = "This tab could not load trade reminders. Check activity before submitting again.";
+  } else if (state.tradeStorageIssue === "clear") {
+    message = "This tab could not clear saved trade reminders. They may return on reload.";
+  } else if (state.tradeStorageIssue === "save") {
+    const pending = session?.receipts.filter((receipt) => !receipt.outcome) || [];
+    if (pending.length) {
+      const count = pending.filter((receipt) => receipt.hash).length;
+      let instructions = "Note the action and time before reloading.";
+      if (session.dispatching) instructions = "Keep this tab open until the response arrives.";
+      else if (count === pending.length) instructions = `Copy the ${count > 1 ? "hashes" : "hash"} before reloading.`;
+      else if (count) instructions = "Copy any hashes and note the other actions before reloading.";
+      message = `This tab could not save pending trades. ${instructions}`;
+    }
+  }
+  if (tradeStorageWarning.textContent !== message) {
+    tradeStorageWarning.textContent = message;
+    tradeStorageWarning.hidden = !message;
+  }
+}
+
+function renderTradePreview() {
+  tradePreview.textContent = JSON.stringify(buildTradePreview(), null, 2);
+  const error = tradeValidationError();
+  tradeSubmit.disabled = Boolean(error || state.tradeSessions.get(tradeScope())?.busy);
+  tradeSubmit.title = error || "";
+  if (tradeValidation.textContent !== (error || "")) {
+    tradeValidation.hidden = !error;
+    tradeValidation.textContent = error || "";
+  }
+}
+
+function appendContributionReference(card, receipt) {
+  if (!receipt.contribution || (receipt.outcome && receipt.outcome.kind !== "Applied")) return;
+  const { sale, allocation } = receipt.contribution;
+  const reference = document.createElement("div");
+  reference.className = "contribution-reference";
+  const saleName = document.createElement("bdi");
+  saleName.textContent = sale;
+  const id = document.createElement("code");
+  id.dir = "auto";
+  id.textContent = allocation;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "Copy allocation ID";
+  const feedback = document.createElement("span");
+  feedback.setAttribute("role", "status");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(allocation);
+      feedback.textContent = "Allocation ID copied.";
+    } catch {
+      feedback.textContent = "Select the allocation ID above to copy it manually.";
+    }
+  });
+  reference.append("Allocation ID for ", saleName, id, copy, feedback);
+  card.append(reference);
+}
+
+function renderTradeResult() {
+  renderTradePreview();
+  const session = state.tradeSessions.get(tradeScope());
+  renderTradeStorageWarning(session);
+  const receipts = session?.receipts || [];
+  const latest = receipts.at(-1);
+  // During confirmation and the final workspace check, no new call has
+  // been sent. An earlier outcome belongs in history, not the live banner.
+  const reviewing = session?.busy && !session.dispatching && !session.checking;
+  const current = reviewing || (latest?.outcome && session.notice) ? null : latest;
+  earlierTrades.replaceChildren();
+  earlierTrades.hidden = receipts.length <= (current ? 1 : 0);
+  if (!earlierTrades.hidden) {
+    const heading = document.createElement("h3");
+    heading.className = "eyebrow small";
+    heading.textContent = "Earlier transactions";
+    earlierTrades.append(heading);
+  }
+  if (!current) {
+    const fallback = reviewing ? "Reviewing trade…" : "No trade receipt to display.";
+    setBanner(tradeResult, session?.notice || fallback, session?.tone || "muted");
+  }
+  for (const receipt of receipts) {
+    const card = receipt === current ? tradeResult : document.createElement("div");
+    if (card !== tradeResult) earlierTrades.append(card);
+    const { hash, label, attempted, outcome } = receipt;
+    const notice = receipt === current ? session.notice : "";
+    if (!hash) {
+      if (session.dispatching === receipt) {
+        setBanner(card, `Submitting ${label}…`, "muted");
+        continue;
+      }
+      const message = `${label} submission unconfirmed (${formatTimestamp(receipt.startedAtMs)}). No verified hash received. Check activity before sending again.`;
+      setBanner(card, [notice, message].filter(Boolean).join(" "), "warning");
+      appendContributionReference(card, receipt);
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss after checking activity";
+      dismiss.disabled = session.busy;
+      dismiss.addEventListener("click", () => {
+        session.receipts = session.receipts.filter((item) => item !== receipt);
+        session.notice = "Warning dismissed. No transaction was cancelled.";
+        persistPendingTrades();
+        renderTradeResult();
+      });
+      card.append(dismiss);
+      continue;
+    }
+    const pending = attempted || receipt.restored ? "submission unconfirmed" : "submitted";
+    const statusHint = !state.catalogReady ? "Refresh the deployment catalog before checking status."
+      : session.checking?.receipt === receipt ? "Checking global status…" : "Check status before sending again.";
+    const summary = outcome?.kind === "Applied" ? `${label} applied in committed block ${outcome.blockHeight}.`
+      : outcome ? `${label} ${outcome.kind.toLowerCase()}.`
+      : `${label} ${pending}. ${statusHint}`;
+    const tone = outcome?.kind === "Applied" ? "success" : outcome ? "error" : "warning";
+    setBanner(card, [notice, receipt.note, receipt.restored && "Restored hash.", summary].filter(Boolean).join(" "), tone);
+    const code = document.createElement("code");
+    code.textContent = hash;
+    card.append(code);
+    appendContributionReference(card, receipt);
+    if (!outcome) {
+      const check = document.createElement("button");
+      check.type = "button";
+      check.textContent = "Check status";
+      check.disabled = session.busy || !state.catalogReady;
+      check.addEventListener("click", () => checkTradeStatus(session, receipt, false));
+      card.append(check);
+    }
+  }
+}
+
+function cancelTradeStatusChecks() {
+  for (const session of state.tradeSessions.values()) session.checking?.controller.abort();
+}
+
+function waitForNextStatusCheck(signal) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, DEFAULT_TRANSACTION_POLL_INTERVAL_MS);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+async function checkTradeStatus(session, receipt, poll) {
+  const { scope } = session;
+  if (!state.catalogReady || !receipt.hash || receipt.outcome || session.checking || !session.receipts.includes(receipt)
+      || scope !== tradeScope() || state.tradeSessions.get(scope) !== session) return;
+  const environment = state.currentEnvironment.name;
+  const controller = new AbortController();
+  const { signal } = controller;
+  // Bound the whole read, including a stalled response body. The signed call
+  // has already left the browser and must never be cancelled or retried here.
+  const timer = window.setTimeout(() => {
+    controller.abort(new DOMException("Status check timed out.", "TimeoutError"));
+  }, DEFAULT_TRANSACTION_POLL_TIMEOUT_MS);
+  session.busy = true;
+  session.checking = { receipt, controller };
+  receipt.note = "";
+  session.notice = "";
+  renderTradeResult();
+  try {
+    while (state.catalogReady && state.tradeSessions.get(scope) === session && tradeScope() === scope) {
+      signal.throwIfAborted();
+      const outcome = await fetchTransactionStatus(environment, receipt.hash, signal);
+      signal.throwIfAborted();
+      if (!state.catalogReady || state.tradeSessions.get(scope) !== session || tradeScope() !== scope) return;
+      if (outcome) {
+        receipt.outcome = outcome;
+        persistPendingTrades();
+        if (outcome.kind === "Applied") void refreshWorkspace({ reloadCatalog: false });
+        return;
+      }
+      if (!poll) {
+        receipt.note = "Still awaiting confirmation.";
+        return;
+      }
+      await waitForNextStatusCheck(signal);
+    }
+  } catch {
+    if (!signal.aborted) receipt.note = "Status unavailable.";
+    else if (signal.reason?.name === "TimeoutError") receipt.note = "Status check timed out.";
+  } finally {
+    window.clearTimeout(timer);
+    session.checking = null;
+    session.busy = false;
+    if (tradeScope() === scope) renderTradeResult();
+  }
+}
+
+function pendingTradeWarning(receipts) {
+  const pending = receipts.filter((receipt) => !receipt.outcome);
+  if (!pending.length) return "";
+  return [
+    pending.length === 1 ? "An earlier trade is still unconfirmed." : `${pending.length} earlier trades are still unconfirmed.`,
+    ...pending.map(({ label, hash, startedAtMs, contribution }) => {
+      const action = contribution ? `${label} · Sale ${contribution.sale} · Allocation ${contribution.allocation}` : label;
+      return hash ? `${action} · ${hash}` : `${action} submission has no verified hash (${formatTimestamp(startedAtMs)}).`;
+    }),
+    "Check status or activity before sending again.",
+  ].join("\n");
 }
 
 async function submitTrade() {
-  if (currentActionDefinition()?.key === "hook_twamm") {
-    await refreshTwammStartSlot();
-  }
-  const validationError = tradeValidationError();
-  if (validationError) {
-    setBanner(tradeResult, validationError, "error");
-    return;
-  }
-
-  const environment = state.currentEnvironment;
+  const scope = tradeScope();
+  const session = state.tradeSessions.get(scope) || { scope, receipts: [] };
+  if (session.busy) return;
+  state.tradeSessions.set(scope, session);
+  session.busy = true;
+  session.notice = "";
+  session.tone = "muted";
   const action = currentActionDefinition();
-  const module = selectedTradeModule();
-  const requestPayload = buildTradePreview();
-  const confirmed = await confirmSignedMutation({
-    environment: environment?.name,
-    authority: requestPayload.authority,
-    contract: module?.contractKey || selectedTradeModule()?.label || "Selected product",
-    contractAddress: requestPayload.contract_address,
-    action: action?.label || "Trader action",
-    entrypoint: requestPayload.entrypoint,
-    gasLimit: requestPayload.gas_limit === "auto" ? "Automatic (up to 50,000,000)" : requestPayload.gas_limit,
-    payload: requestPayload.payload,
-  });
-  if (!confirmed) {
-    setBanner(tradeResult, "Cancelled before submission. No signed call was sent.", "muted");
-    return;
-  }
-
-  tradeSubmit.disabled = true;
-  setBanner(tradeResult, `Submitting ${action?.label || "action"}…`, "muted");
-
+  const drafts = state.tradeDrafts;
+  let restoreFocus = false;
+  const isCurrent = () => tradeScope() === scope && state.tradeSessions.get(scope) === session
+    && currentActionDefinition() === action && state.tradeDrafts === drafts;
   try {
-    const result = requireProxySuccess(
-      await fetchProxyPost("/api/call", requestPayload),
-      action?.entrypoint || "trader action",
-    );
-    const txHashHex = requireCurrentTransactionHash(result);
+    renderTradeResult();
+    if (action?.key === "hook_twamm") await refreshTwammStartSlot();
+    if (!isCurrent()) return;
+    const validationError = tradeValidationError();
+    if (validationError) {
+      session.notice = validationError;
+      session.tone = "error";
+      return;
+    }
+    const requestPayload = buildTradePreview();
+    const reviewedAssets = JSON.stringify(state.workspace.assets);
+    const stillCurrent = () => isCurrent() && JSON.stringify(state.workspace?.assets) === reviewedAssets
+      && JSON.stringify(buildTradePreview()) === JSON.stringify(requestPayload);
+    let terms;
+    const verifyTerms = async () => {
+      try {
+        const fresh = await action.reviewTerms(requestPayload);
+        const payout = action.reviewTerms === launchpadAllocationTerms;
+        if (terms && (payout ? payoutChanged(terms, fresh) : JSON.stringify(terms) !== JSON.stringify(fresh))) {
+          throw new Error(payout
+            ? "The allocation changed. Review it again."
+            : "The sale terms changed. Review them again.");
+        }
+        if (!stillCurrent() || tradeValidationError()) throw new Error("The trade changed. Review it again.");
+        terms = fresh;
+        return true;
+      } catch (error) {
+        const reason = error.name === "TimeoutError" ? "Launchpad verification timed out. Review again." : error.message;
+        session.notice = `No signed call was sent. ${reason}`;
+        session.tone = "warning";
+        return false;
+      }
+    };
+    if (action.reviewTerms && !await verifyTerms()) return;
+    const label = action.label;
+    const confirmed = await confirmSignedMutation({
+      environment: requestPayload.environment,
+      authority: requestPayload.authority,
+      contract: selectedTradeModule()?.contractKey || "Selected product",
+      contractAddress: requestPayload.contract_address,
+      action: label,
+      entrypoint: requestPayload.entrypoint,
+      gasLimit: requestPayload.gas_limit === "auto" ? "Automatic (up to 50,000,000)" : requestPayload.gas_limit,
+      payload: requestPayload.payload,
+      terms: terms?.rows ?? terms,
+      warningText: pendingTradeWarning(session.receipts),
+    });
+    if (!confirmed) {
+      restoreFocus = true;
+      session.notice = "Cancelled before submission. No signed call was sent.";
+      return;
+    }
+    // A live update may have started while the confirmation dialog was open.
+    // Recheck the reviewed slot, never silently advance it after approval.
+    await state.workspaceRefresh;
+    if (action.key === "hook_twamm" && isCurrent()) await refreshChainHeight();
+    if (terms && stillCurrent() && !await verifyTerms()) return;
+    const validation = tradeValidationError();
+    if (!stillCurrent() || validation) {
+      session.notice = validation || "The trade changed. Review it again before submitting.";
+      session.tone = "warning";
+      return;
+    }
 
-    setBanner(
-      tradeResult,
-      `${action?.label || "Action"} submitted. Waiting for ${truncateMiddle(txHashHex, 12, 10)}…`,
-      "muted",
-    );
-    const statusKind = await waitForTransaction(environment.name, txHashHex);
-    if (SUCCESS_STATUSES.has(statusKind)) {
-      await refreshWorkspace({ reloadCatalog: false });
-      setBanner(
-        tradeResult,
-        `${action?.label || "Action"} committed as ${truncateMiddle(txHashHex, 12, 10)}.`,
-        "success",
-      );
-      return;
+    const receipt = { label, startedAtMs: Date.now() };
+    if (requestPayload.entrypoint === "contribute_recorded") {
+      const { sale, allocation } = requestPayload.payload;
+      // Keep the exact submitted ID in memory even if the response is lost.
+      receipt.contribution = { sale, allocation };
     }
-    if (FAILURE_STATUSES.has(statusKind)) {
-      setBanner(
-        tradeResult,
-        `${action?.label || "Action"} ${statusKind.toLowerCase()} for ${truncateMiddle(txHashHex, 12, 10)}.`,
-        "error",
-      );
-      return;
+    session.dispatching = receipt;
+    session.receipts.push(receipt);
+    persistPendingTrades();
+    renderTradeResult();
+    let hash;
+    let attempted = false;
+    try {
+      const result = await fetchProxyPost("/api/call", requestPayload);
+      if (result?.ok !== true || result.incomplete || result.submitted !== true) {
+        const error = new Error("Submission unconfirmed.");
+        error.attemptedTxHash = result?.attempted_tx_hash;
+        throw error;
+      }
+      hash = requireCurrentTransactionHash(result);
+    } catch (error) {
+      if (error.beforeSubmission) {
+        session.receipts = session.receipts.filter((item) => item !== receipt);
+        session.notice = `${label} stopped before submission. ${error.message}`;
+        session.tone = "error";
+        persistPendingTrades();
+        return;
+      }
+      hash = error.attemptedTxHash;
+      if (typeof hash !== "string" || !TRANSACTION_HASH.test(hash)) {
+        return;
+      }
+      attempted = true;
+    } finally {
+      session.dispatching = null;
     }
-    setBanner(
-      tradeResult,
-      `${action?.label || "Action"} submitted as ${truncateMiddle(txHashHex, 12, 10)}, but status polling timed out.`,
-      "muted",
-    );
-  } catch (error) {
-    console.error(error);
-    setBanner(tradeResult, error.message || "Trader action submission failed.", "error");
+    if (state.tradeSessions.get(scope) !== session) return;
+    // Only replace completed receipts once a new transaction hash arrives.
+    session.receipts = session.receipts.filter((entry) => !entry.outcome && entry.hash !== hash);
+    receipt.hash = hash;
+    receipt.attempted = attempted;
+    session.notice = "";
+    persistPendingTrades();
+    await checkTradeStatus(session, receipt, true);
   } finally {
-    syncTradeControls();
+    session.busy = false;
+    if (tradeScope() === scope) renderTradeResult();
+    if (restoreFocus && isCurrent()) {
+      tradeSubmit.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -4534,7 +5056,7 @@ function attachEventListeners() {
     refreshWorkspace({ reloadCatalog: false });
   });
 
-  tradeGasLimitInput.addEventListener("input", syncTradeControls);
+  tradeGasLimitInput.addEventListener("input", renderTradePreview);
 
   liveToggle.addEventListener("click", () => {
     state.liveModeEnabled = !state.liveModeEnabled;
@@ -4556,6 +5078,7 @@ function attachEventListeners() {
 }
 
 async function init() {
+  loadPendingTrades();
   tradeGasLimitInput.value = String(DEFAULT_GAS_LIMIT);
   attachEventListeners();
   renderLiveStatus();

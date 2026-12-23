@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// The hub redeems n3x from any holder, so units issued outside it are paid for
+// by its depositors.
+module N3xIssuanceRegressions {
+    koto_test { target: "../../contracts/n3x/n3x_hub.ko" }
+
+    // `seeded` holds n3x issued by the asset definition's owner.
+    fixture seeded_hub {
+        actor("owner");
+        actor("vault");
+        actor("depositor");
+        actor("seeded");
+        caller("owner");
+        grant_permission("owner", "mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_permission("owner", "burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_permission("owner", "read_assets:vault");
+        grant_permission("owner", "read_assets:depositor");
+        grant_permission("owner", "read_assets:seeded");
+        grant_seiyaku_lifecycle_permission("owner", "hajimari");
+        grant_seiyaku_permission("owner", "AssetOps");
+        grant_seiyaku_permission("depositor", "AssetOps");
+        grant_seiyaku_permission("seeded", "AssetOps");
+        set_balance("seeded", AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"), 1000000);
+        set_balance("depositor", AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"), 1000);
+        set_balance("depositor", AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"), 1000);
+        set_balance("depositor", AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"), 1000);
+        grant_seiyaku_effect_permission("transfer_asset:62Fk4FPcMuLvW5QjDGNF2a4jAmjM");
+        grant_seiyaku_effect_permission("transfer_asset:6TEAJqbb8oEPmLncoNiMRbLEK6tw");
+        grant_seiyaku_effect_permission("transfer_asset:5N3DQmQr8sx9bKRU87WVkqQR6D2j");
+        grant_seiyaku_effect_permission("mint_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+        grant_seiyaku_effect_permission("burn_asset:6pEP9RjNoZ7beWkT3pLfKoM1dyfi");
+    }
+
+    fn usdt() -> AssetDefinitionId { return AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"); }
+    fn usdc() -> AssetDefinitionId { return AssetDefinitionId::parse("6TEAJqbb8oEPmLncoNiMRbLEK6tw"); }
+    fn kusd() -> AssetDefinitionId { return AssetDefinitionId::parse("5N3DQmQr8sx9bKRU87WVkqQR6D2j"); }
+    fn n3x() -> AssetDefinitionId { return AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"); }
+
+    fn held(AccountId who, AssetDefinitionId coin) -> int {
+        return decimal::to_int_exact(
+            value: decimal::from_quantity(
+                value: ledger::asset::balance(account: who, asset_definition: coin),
+            ),
+        );
+    }
+
+    #[test(fixture = "seeded_hub")]
+    fn hub_refuses_a_token_that_already_has_supply() {
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                usdt_asset: usdt(), usdc_asset: usdc(), kusd_asset: kusd(), n3x_asset: n3x(),
+                vault_account: test::actor_account("vault"),
+                target_usdt_bps: 3334, target_usdc_bps: 3333, target_kusd_bps: 3333,
+                mint_fee_bps: 0, redeem_fee_bps: 0,
+            },
+            expected: N3xHubError::UnbackedSupply,
+        );
+    }
+
+    #[test(fixture = "seeded_hub")]
+    fn deposits_stop_once_n3x_is_issued_outside_the_hub() {
+        ledger::asset::burn(account: test::actor_account("seeded"), asset_definition: n3x(), amount: 1000000);
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "hajimari",
+            arguments: {
+                usdt_asset: usdt(), usdc_asset: usdc(), kusd_asset: kusd(), n3x_asset: n3x(),
+                vault_account: test::actor_account("vault"),
+                target_usdt_bps: 3334, target_usdc_bps: 3333, target_kusd_bps: 3333,
+                mint_fee_bps: 0, redeem_fee_bps: 0,
+            },
+        );
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "set_target_tolerance_bps",
+            arguments: { tolerance_bps: 1 },
+        );
+        test::invoke_kotoage_as(
+            actor: "depositor",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: 100, usdc_in: 100, kusd_in: 100 },
+        );
+        // A direct burn by a holder leaves the supply below the hub's count.
+        ledger::asset::burn(account: test::actor_account("depositor"), asset_definition: n3x(), amount: 5);
+        test::invoke_kotoage_as(
+            actor: "depositor",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: 100, usdc_in: 100, kusd_in: 100 },
+        );
+        ledger::asset::mint(account: test::actor_account("seeded"), asset_definition: n3x(), amount: 6);
+        test::expect_reject_as(
+            actor: "depositor",
+            kotoage: "deposit_and_mint",
+            arguments: { usdt_in: 100, usdc_in: 100, kusd_in: 100 },
+            expected: N3xHubError::UnbackedSupply,
+        );
+        // Holders can still leave.
+        test::invoke_kotoage_as(
+            actor: "depositor",
+            kotoage: "burn_and_redeem",
+            arguments: { n3x_amount: 595 },
+        );
+    }
+}

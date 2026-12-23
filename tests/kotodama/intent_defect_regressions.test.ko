@@ -4,17 +4,14 @@ module IntentDefectRegressions {
     // Custody and fee accounts are separate accounts. The trader escrows the
     // input asset and the solver delivers the output asset.
     fixture intent_market {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("custody", AccountId::parse("sorauﾛ1PﾈﾈｲPｹﾙﾄﾒﾜｻヱﾉBﾅQUﾅｹcDﾂPbﾂｵsyZﾘｻﾉcﾂYDｼﾇヱRW66MF"));
-        actor("trader", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
-        actor("solver", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
-        actor("fees", AccountId::parse("sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D"));
+        actor("owner");
+        actor("custody");
+        actor("trader");
+        actor("solver");
+        actor("fees");
         caller("owner");
         grant_permission("owner", "read_assets:trader");
+        grant_permission("owner", "read_assets:custody");
         grant_permission("owner", "read_assets:solver");
         grant_permission("owner", "read_assets:fees");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
@@ -123,6 +120,44 @@ module IntentDefectRegressions {
                 asset_definition: input_asset(),
             ),
             expected: 1,
+        );
+    }
+
+    #[test(fixture = "intent_market")]
+    fn full_fee_keeps_custody_separate_from_the_solver() {
+        open_router();
+        let id = Name::parse("fullfee");
+        test::invoke_kotoage_as(
+            actor: "trader", kotoage: "open_intent",
+            arguments: {
+                intent_id: id, input_asset: input_asset(), output_asset: output_asset(),
+                amount_in: 100, min_out: 50, solver_fee_bps: 10000,
+                deadline_slot: 10, nonce: 0,
+            },
+        );
+        test::expect_reject_as(
+            actor: "custody", kotoage: "fill_intent",
+            arguments: { intent_id: id, amount_out: 50 },
+            expected: IntentError::SelfTransfer,
+        );
+        test::assert_eq(actual: IntentStatus.get(id).unwrap_or(0), expected: 1);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("custody"), asset_definition: output_asset()),
+            expected: 60,
+        );
+        // A normal solver can still deliver the output when the entire input is a fee.
+        test::invoke_kotoage_as(
+            actor: "solver", kotoage: "fill_intent",
+            arguments: { intent_id: id, amount_out: 50 },
+        );
+        test::assert_eq(actual: IntentSolverFee.get(id).unwrap_or(0), expected: 100);
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("fees"), asset_definition: input_asset()),
+            expected: 100,
+        );
+        test::assert_eq(
+            actual: ledger::asset::balance(account: test::actor_account("trader"), asset_definition: output_asset()),
+            expected: 50,
         );
     }
 

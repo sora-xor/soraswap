@@ -139,6 +139,8 @@ seiyaku PerpsEngine {
     state StateMap<int, int> PerpsMarketLastNativePassSlot;
     state StateMap<int, int> PerpsMarketFundingIndex;
     state StateMap<int, int> PerpsMarketFundingSlot;
+    // The part of the index below one bps, in units of 1 / interval.
+    state StateMap<int, int> PerpsMarketFundingRemainder;
     state StateMap<int, int> PerpsMarketFundingBalance;
     state StateMap<int, int> PerpsMarketPendingActivationSlot;
     state StateMap<int, int> PerpsMarketPendingMaxLeverageBps;
@@ -201,21 +203,27 @@ seiyaku PerpsEngine {
         require(PerpsAutomationSafeMode == 0, PerpsEngineError::AutomationSafeMode);
     }
 
-    fn abs_int(int value) -> int {
+    fn abs_int(int value) -> int
+        ensures(result == (value < 0 ? 0 - value : value))
+    {
         if value < 0 {
             return 0 - value;
         }
         return value;
     }
 
-    fn max_int(int a, int b) -> int {
+    fn max_int(int a, int b) -> int
+        ensures(result == (a >= b ? a : b))
+    {
         if a >= b {
             return a;
         }
         return b;
     }
 
-    fn min_int(int a, int b) -> int {
+    fn min_int(int a, int b) -> int
+        ensures(result == (a <= b ? a : b))
+    {
         if a <= b {
             return a;
         }
@@ -226,7 +234,9 @@ seiyaku PerpsEngine {
         return market_id * 1_000_000_000 + slot;
     }
 
-    fn normalized_scan_cursor(int cursor, int active_count) -> int {
+    fn normalized_scan_cursor(int cursor, int active_count) -> int
+        ensures(active_count <= 0 || (0 <= result && result < active_count))
+    {
         if active_count <= 0 {
             return 0;
         }
@@ -236,7 +246,13 @@ seiyaku PerpsEngine {
         return cursor;
     }
 
-    fn wrapped_market_slot(int cursor, int offset, int active_count) -> int {
+    fn wrapped_market_slot(int cursor, int offset, int active_count) -> int
+        ensures(
+            result == (active_count <= 0
+                ? 0
+                : (cursor + offset >= active_count ? cursor + offset - active_count : cursor + offset))
+        )
+    {
         if active_count <= 0 {
             return 0;
         }
@@ -247,48 +263,32 @@ seiyaku PerpsEngine {
         return slot;
     }
 
-    fn liquidation_action_for_offset(
-        int market_id,
-        int cursor,
-        int active_count,
-        int offset,
-        int mark_price_bps,
-        int index_price_bps,
-        int current_slot,
-    ) -> int {
-        let slot = wrapped_market_slot(cursor: cursor, offset: offset, active_count: active_count);
-        let position_id = PerpsActivePositionBySlot
-            .get(key: market_slot_key(market_id: market_id, slot: slot))
-            .unwrap_or(default: 0);
-        return process_liquidation_candidate(
-            position_id: position_id,
-            market_id: market_id,
-            mark_price_bps: mark_price_bps,
-            index_price_bps: index_price_bps,
-            current_slot: current_slot,
+    // Removing a position moves the last active ID into its slot. Read the entire bounded
+    // batch before the first removal and let remove_active_position follow the next ID.
+    fn begin_liquidation_scan(int market_id, int limit) -> List<int, 4> {
+        let active_count = PerpsMarketActivePositionCount.get(key: market_id).unwrap_or(default: 0);
+        let cursor = normalized_scan_cursor(
+            cursor: PerpsMarketScanCursor.get(key: market_id).unwrap_or(default: 0),
+            active_count: active_count,
         );
-    }
-
-    fn liquidation_action_for_offset_native(
-        int market_id,
-        int cursor,
-        int active_count,
-        int offset,
-        int mark_price_bps,
-        int index_price_bps,
-        int current_slot,
-    ) -> int {
-        let slot = wrapped_market_slot(cursor: cursor, offset: offset, active_count: active_count);
-        let position_id = PerpsActivePositionBySlot
-            .get(key: market_slot_key(market_id: market_id, slot: slot))
-            .unwrap_or(default: 0);
-        return process_liquidation_candidate_native(
-            position_id: position_id,
-            market_id: market_id,
-            mark_price_bps: mark_price_bps,
-            index_price_bps: index_price_bps,
-            current_slot: current_slot,
-        );
+        let scan_limit = min_int(a: limit, b: active_count);
+        var List<int, 4> candidates = [];
+        for offset in range(4) {
+            if offset >= scan_limit { break; }
+            let slot = wrapped_market_slot(cursor: cursor, offset: offset, active_count: active_count);
+            let position_id = PerpsActivePositionBySlot
+                .get(key: market_slot_key(market_id: market_id, slot: slot))
+                .expect(PerpsEngineError::PositionMissing);
+            candidates.try_push(position_id).expect(PerpsEngineError::ScanSizeExceedsCap);
+        }
+        if scan_limit < active_count {
+            PerpsMarketScanCursor[market_id] = wrapped_market_slot(
+                cursor: cursor, offset: scan_limit, active_count: active_count,
+            );
+        } else {
+            PerpsMarketScanCursor[market_id] = 0;
+        }
+        return candidates;
     }
 
     fn position_registered(int position_id) -> int {
@@ -345,6 +345,23 @@ seiyaku PerpsEngine {
                 );
             }
         }
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(account: from, asset_definition: asset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: from, asset_definition:
+                asset))) - (from != to && amount > 0 ? decimal::from_int(value: amount) : 0.0)
+        );
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(account: to, asset_definition: asset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: to, asset_definition:
+                asset))) + (from != to && amount > 0 ? decimal::from_int(value: amount) : 0.0)
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
+        prove(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance));
+        prove(PerpsCollateralAsset == old(PerpsCollateralAsset));
+        prove(PerpsCustodyAccount == old(PerpsCustodyAccount));
     }
 
     fn checked_quantity(int value) -> quantity {
@@ -432,8 +449,39 @@ seiyaku PerpsEngine {
             amount: amount,
         );
         PerpsCollateralPoolBalance = PerpsCollateralPoolBalance + amount;
+        prove(amount > 0);
+        prove(payer != old(PerpsCustodyAccount));
+        prove(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) + amount);
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: payer,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: payer,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: amount)
+        );
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: amount)
+        );
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
     }
 
+    // The final assertions for each reserve helper and collateral movement check the
+    // same entry-to-exit deltas while keeping the sequence of effects visible to callers.
     fn reserve_margin(int amount) {
         require(amount >= 0, PerpsEngineError::InvalidMargin);
         let next_reserved = PerpsReservedMargin + amount;
@@ -442,6 +490,8 @@ seiyaku PerpsEngine {
             PerpsEngineError::CollateralPoolSettle,
         );
         PerpsReservedMargin = next_reserved;
+        prove(PerpsReservedMargin == old(PerpsReservedMargin) + amount);
+        prove(PerpsReservedMargin <= PerpsCollateralPoolBalance);
     }
 
     fn release_margin_reserve(int amount) {
@@ -454,6 +504,8 @@ seiyaku PerpsEngine {
             PerpsCollateralPoolBalance >= PerpsReservedMargin,
             PerpsEngineError::CollateralPoolSettle,
         );
+        prove(PerpsReservedMargin == old(PerpsReservedMargin) - amount);
+        prove(PerpsReservedMargin <= PerpsCollateralPoolBalance);
     }
 
     fn settle_collateral(AccountId recipient, int amount) -> int {
@@ -469,6 +521,39 @@ seiyaku PerpsEngine {
             amount: settled,
         );
         PerpsCollateralPoolBalance = PerpsCollateralPoolBalance - settled;
+        prove(settled <= amount);
+        prove(settled <= old(PerpsCollateralPoolBalance));
+        prove(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) - settled);
+        prove(settled == amount || settled == old(PerpsCollateralPoolBalance));
+        prove(settled <= 0 || recipient != old(PerpsCustodyAccount));
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: recipient,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: recipient,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + (settled > 0 ? decimal::from_int(value: settled) : 0.0)
+        );
+        prove(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - (settled > 0 ? decimal::from_int(value: settled) : 0.0)
+        );
+        prove(old(PerpsCollateralPoolBalance) < 0 || settled >= 0);
+        prove(PerpsCollateralPoolBalance >= 0);
+        prove(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        );
         return settled;
     }
 
@@ -517,7 +602,10 @@ seiyaku PerpsEngine {
     // A trader's gain of `scaled / 10_000`, rounded toward minus infinity: a fractional gain
     // is dropped and a fractional loss is charged as a whole unit. Integer division truncates
     // toward zero, so a negative amount is divided as a magnitude rounded up.
-    fn trader_gain(int scaled) -> int {
+    fn trader_gain(int scaled) -> int
+        ensures(result * 10_000 <= scaled)
+        ensures(scaled < (result + 1) * 10_000)
+    {
         if scaled >= 0 {
             return scaled / 10_000;
         }
@@ -536,6 +624,50 @@ seiyaku PerpsEngine {
     fn market_funding_rate_bps(int market_id, int mark_price_bps, int index_price_bps) -> int {
         let funding_bps = PerpsMarketFundingBps.get(key: market_id).unwrap_or(default: 0);
         return (funding_bps * (mark_price_bps - index_price_bps)) / 10_000;
+    }
+
+    // The slots funding is due for: those since the last advance, at most one interval, and none
+    // while the tick is disabled, in safe mode or in a paused market. The flags are 0 or 1.
+    fn funded_slots(int market_id, int interval_slots) -> int
+        ensures(PerpsLifecycleEnabled != 0 || result == 0)
+        ensures(PerpsAutomationSafeMode != 1 || result == 0)
+    {
+        let running = PerpsLifecycleEnabled * (1 - PerpsAutomationSafeMode);
+        prove(PerpsLifecycleEnabled != 0 || running == 0);
+        prove(PerpsAutomationSafeMode != 1 || running == 0);
+        let funded = running * PerpsMarketActive.get(key: market_id).unwrap_or(default: 0);
+        prove(running != 0 || funded == 0);
+        prove(PerpsMarketActive.get(key: market_id).unwrap_or(default: 0) != 0 || funded == 0);
+        return funded
+            * min_int(
+                a: context::block_height()
+                    - PerpsMarketFundingSlot.get(key: market_id).unwrap_or(default: 0),
+                b: interval_slots,
+            );
+    }
+
+    // Advances the funding index to the current slot. The tick calls it, and so does every call
+    // that changes a size before it changes it: a position earns and pays only for the slots it
+    // was open. The index counts whole bps; the remainder is in units of 1 / interval bps.
+    fn accrue_market_funding(int market_id, int mark_price_bps, int index_price_bps) {
+        let interval_slots = max_int(
+            a: PerpsMarketFundingIntervalSlots.get(key: market_id).unwrap_or(default: 0),
+            b: 1,
+        );
+        let accrued = PerpsMarketFundingRemainder.get(key: market_id).unwrap_or(default: 0)
+            + market_funding_rate_bps(
+                market_id: market_id,
+                mark_price_bps: mark_price_bps,
+                index_price_bps: index_price_bps,
+            )
+                * funded_slots(market_id: market_id, interval_slots: interval_slots);
+        let advance_bps = accrued / interval_slots;
+        PerpsMarketFundingRemainder[market_id] = accrued - advance_bps * interval_slots;
+        PerpsMarketFundingIndex[market_id] = PerpsMarketFundingIndex
+                .get(key: market_id)
+                .unwrap_or(default: 0)
+            + advance_bps;
+        PerpsMarketFundingSlot[market_id] = context::block_height();
     }
 
     // Funding the position has earned (positive) or owes (negative) and has not settled: its
@@ -558,7 +690,46 @@ seiyaku PerpsEngine {
     // and is paid by a later settlement, or by `claim_funding_owed` once it is closed. A
     // payment larger than the margin is left pending and 0 is returned: it still counts in
     // the equity and comes out of the payout of a close or a liquidation.
-    fn settle_position_funding(int position_id) -> int {
+    // Settlement only reallocates pool claims. Preserve the account and pool frames
+    // used by the enclosing margin, payout and liquidation proofs.
+    fn settle_position_funding(int position_id) -> int
+        ensures(result == 0 || result == 1)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance))
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(PerpsCustodyAccount == old(PerpsCustodyAccount))
+        ensures(PerpsCollateralAsset == old(PerpsCollateralAsset))
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         let funding = pending_funding(position_id: position_id);
         let margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
         if margin + funding < 0 {
@@ -648,6 +819,7 @@ seiyaku PerpsEngine {
             PerpsMarketFundingIntervalSlots[market_id] = PerpsMarketPendingFundingIntervalSlots
                 .get(key: market_id)
                 .unwrap_or(default: 0);
+            PerpsMarketFundingRemainder[market_id] = 0;
             PerpsMarketPendingActivationSlot[market_id] = 0;
         }
     }
@@ -681,7 +853,9 @@ seiyaku PerpsEngine {
         return (mark_price_bps, index_price_bps, oracle_slot, current_slot, attestation_hash);
     }
 
-    fn assert_market_accepts_risk(int market_id, int projected_open_interest) {
+    fn assert_market_accepts_risk(int market_id, int projected_open_interest)
+        ensures(PerpsMarketActive.get(key: market_id).unwrap_or(default: 0) == 1)
+    {
         assert_market_registered(market_id);
         require(
             PerpsMarketActive.get(key: market_id).unwrap_or(default: 0) == 1,
@@ -796,12 +970,94 @@ seiyaku PerpsEngine {
 
     fn append_active_position(int market_id, int position_id) {
         let slot = PerpsMarketActivePositionCount.get(key: market_id).unwrap_or(default: 0);
+        // Keep the packed key inside this market's range even with a higher interest cap.
+        require(slot >= 0 && slot < 1_000_000_000, PerpsEngineError::OpenInterestCap);
         PerpsActivePositionBySlot[market_slot_key(market_id: market_id, slot: slot)] = position_id;
         PerpsPositionActiveSlot[position_id] = slot;
         PerpsMarketActivePositionCount[market_id] = slot + 1;
+        prove(
+            PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)
+                == old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)) + 1
+        );
+        prove(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0) <= 1_000_000_000);
+        prove(PerpsPositionActiveSlot.get(position_id).unwrap_or(-1) >= 0);
+        prove(
+            PerpsPositionActiveSlot.get(position_id).unwrap_or(-1)
+                == old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0))
+        );
+        prove(
+            PerpsActivePositionBySlot.get(
+                market_id * 1_000_000_000
+                    + old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0))
+            ).unwrap_or(0) == position_id
+        );
     }
 
-    fn remove_active_position(int market_id, int position_id) {
+    fn remove_active_position(int market_id, int position_id)
+        ensures(PerpsPositionActiveSlot.get(position_id).unwrap_or(0) == -1)
+        ensures(
+            PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)
+                <= old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0))
+        )
+        ensures(
+            old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)) < 0
+                || PerpsMarketActivePositionCount.get(market_id).unwrap_or(0) >= 0
+        )
+        ensures(
+            old(PerpsPositionActiveSlot.get(position_id).unwrap_or(-1)) < 0
+                || old(PerpsPositionActiveSlot.get(position_id).unwrap_or(-1))
+                    >= old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0))
+                || PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)
+                    == old(PerpsMarketActivePositionCount.get(market_id).unwrap_or(0)) - 1
+        )
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance))
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                ))
+                == old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+        )
+        ensures(PerpsCustodyAccount == old(PerpsCustodyAccount))
+        ensures(PerpsCollateralAsset == old(PerpsCollateralAsset))
+        ensures(
+            PerpsPositionLastKeeperReward.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionLastKeeperReward.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            PerpsPositionLastOwnerResidual.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionLastOwnerResidual.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         let count = PerpsMarketActivePositionCount.get(key: market_id).unwrap_or(default: 0);
         if count <= 0 {
             PerpsPositionActiveSlot[position_id] = -1;
@@ -813,15 +1069,14 @@ seiyaku PerpsEngine {
             return;
         }
         let last_slot = count - 1;
+        let last_key = market_slot_key(market_id: market_id, slot: last_slot);
+        let removed_key = market_slot_key(market_id: market_id, slot: slot);
         if slot != last_slot {
-            let moved_position_id = PerpsActivePositionBySlot
-                .get(key: market_slot_key(market_id: market_id, slot: last_slot))
-                .unwrap_or(default: 0);
-            PerpsActivePositionBySlot[market_slot_key(market_id: market_id, slot: slot)] =
-                moved_position_id;
+            let moved_position_id = PerpsActivePositionBySlot.get(key: last_key).unwrap_or(default: 0);
+            PerpsActivePositionBySlot[removed_key] = moved_position_id;
             PerpsPositionActiveSlot[moved_position_id] = slot;
         }
-        PerpsActivePositionBySlot[market_slot_key(market_id: market_id, slot: last_slot)] = 0;
+        PerpsActivePositionBySlot[last_key] = 0;
         PerpsMarketActivePositionCount[market_id] = last_slot;
         PerpsPositionActiveSlot[position_id] = -1;
         if last_slot <= 0 {
@@ -829,7 +1084,7 @@ seiyaku PerpsEngine {
             return;
         }
         let cursor = PerpsMarketScanCursor.get(key: market_id).unwrap_or(default: 0);
-        if cursor == last_slot {
+        if cursor == last_slot && slot != last_slot {
             PerpsMarketScanCursor[market_id] = slot;
             return;
         }
@@ -866,7 +1121,32 @@ seiyaku PerpsEngine {
         );
     }
 
-    fn liquidate_position(int position_id, int market_id, int mark_price_bps, int index_price_bps) {
+    fn liquidate_position(int position_id, int market_id, int mark_price_bps, int index_price_bps)
+        ensures(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0) == 0
+                && PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == 0
+        )
+        ensures(
+            PerpsCollateralPoolBalance
+                + PerpsPositionLastKeeperReward.get(key: position_id).unwrap_or(default: 0)
+                + PerpsPositionLastOwnerResidual.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsCollateralPoolBalance)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) == old(decimal::from_quantity(value:
+                        ledger::asset::balance(account: PerpsCustodyAccount, asset_definition:
+                        PerpsCollateralAsset))) + decimal::from_int(value: PerpsCollateralPoolBalance -
+                        old(PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         settle_position_funding(position_id: position_id);
         let margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
         let equity = position_equity(position_id: position_id, mark_price_bps: mark_price_bps);
@@ -927,7 +1207,34 @@ seiyaku PerpsEngine {
         int market_id,
         int mark_price_bps,
         int index_price_bps,
-    ) {
+    )
+        ensures(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0) == 0
+                && PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == 0
+        )
+        ensures(
+            PerpsCollateralPoolBalance
+                + PerpsPositionLastKeeperReward.get(key: position_id).unwrap_or(default: 0)
+                + PerpsPositionLastOwnerResidual.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsCollateralPoolBalance)
+        )
+        ensures(PerpsPositionLastKeeperReward.get(key: position_id).unwrap_or(default: 0) == 0)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)))
+                + decimal::from_int(value: PerpsCollateralPoolBalance)
+                - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         settle_position_funding(position_id: position_id);
         let margin = PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0);
         let equity = position_equity(position_id: position_id, mark_price_bps: mark_price_bps);
@@ -979,7 +1286,38 @@ seiyaku PerpsEngine {
         int mark_price_bps,
         int index_price_bps,
         int current_slot,
-    ) -> int {
+    ) -> int
+        ensures(result >= 0 && result <= 3)
+        ensures(
+            result != 1 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 1
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 3)
+        )
+        ensures(
+            result != 2 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 3
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 1)
+        )
+        ensures(
+            result != 3 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 3
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
+        )
+        ensures(
+            result != 3 || current_slot > old(PerpsPositionQueuedSlot.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)))
+                + decimal::from_int(value: PerpsCollateralPoolBalance)
+                - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
         if status != 1 && status != 3 {
             return 0;
@@ -1034,7 +1372,38 @@ seiyaku PerpsEngine {
         int mark_price_bps,
         int index_price_bps,
         int current_slot,
-    ) -> int {
+    ) -> int
+        ensures(result >= 0 && result <= 3)
+        ensures(
+            result != 1 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 1
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 3)
+        )
+        ensures(
+            result != 2 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 3
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 1)
+        )
+        ensures(
+            result != 3 || (old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 3
+                && PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 4)
+        )
+        ensures(
+            result != 3 || current_slot > old(PerpsPositionQueuedSlot.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)))
+                + decimal::from_int(value: PerpsCollateralPoolBalance)
+                - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
         if status != 1 && status != 3 {
             return 0;
@@ -1176,7 +1545,38 @@ seiyaku PerpsEngine {
         );
     }
 
-    kotoage fn native_lifecycle_tick() authorize(AssetOps) {
+    kotoage fn native_lifecycle_tick() authorize(AssetOps)
+        ensures(
+            PerpsLifecycleLastSlot == (old(PerpsInitialized) != 0
+                && old(PerpsLifecycleEnabled) != 0
+                && old(PerpsAutomationSafeMode) == 0
+                && (old(PerpsLifecycleNextSlot) <= 0
+                    || context::block_height() >= old(PerpsLifecycleNextSlot))
+                ? context::block_height() : old(PerpsLifecycleLastSlot))
+        )
+        ensures(
+            !(old(PerpsInitialized) != 0
+                && old(PerpsLifecycleEnabled) != 0
+                && old(PerpsAutomationSafeMode) == 0
+                && (old(PerpsLifecycleNextSlot) <= 0
+                    || context::block_height() >= old(PerpsLifecycleNextSlot)))
+                || (0 <= PerpsLifecycleLastProcessed && PerpsLifecycleLastProcessed <= 4)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)))
+                + decimal::from_int(value: PerpsCollateralPoolBalance)
+                - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         if PerpsInitialized == 0 {
             return;
         }
@@ -1193,9 +1593,8 @@ seiyaku PerpsEngine {
         }
         var processed = 0;
         activate_due_market_terms(market_id: market_id);
-        if market_id < PerpsNextMarketId
-            && PerpsMarketActive.get(key: market_id).unwrap_or(default: 0) == 1
-        {
+        // A pause stops funding and new risk. Open positions stay liquidatable.
+        if market_id < PerpsNextMarketId {
             let mark_price_bps = PerpsMarketLastMarkPrice.get(key: market_id).unwrap_or(default: 0);
             let index_price_bps = PerpsMarketLastIndexPrice
                 .get(key: market_id)
@@ -1208,131 +1607,34 @@ seiyaku PerpsEngine {
                 && current_slot - oracle_slot
                     <= PerpsMarketOracleStaleSlots.get(key: market_id).unwrap_or(default: 0)
             {
-                let funding_rate_bps = market_funding_rate_bps(
+                PerpsMarketLastNativeFundingDelta[market_id] = market_funding_rate_bps(
                     market_id: market_id,
                     mark_price_bps: mark_price_bps,
                     index_price_bps: index_price_bps,
                 );
-                PerpsMarketLastNativeFundingDelta[market_id] = funding_rate_bps;
-                // One accrual for each funding interval at most, and never two in a slot,
-                // however often the tick runs. A late tick accrues once, not for the gap.
-                if current_slot
-                    >= PerpsMarketFundingSlot.get(key: market_id).unwrap_or(default: 0)
-                        + max_int(
-                            a: PerpsMarketFundingIntervalSlots
-                                .get(key: market_id)
-                                .unwrap_or(default: 0),
-                            b: 1,
-                        )
-                {
-                    PerpsMarketFundingIndex[market_id] = PerpsMarketFundingIndex
-                            .get(key: market_id)
-                            .unwrap_or(default: 0)
-                        + funding_rate_bps;
-                    PerpsMarketFundingSlot[market_id] = current_slot;
-                }
-                let active_count = PerpsMarketActivePositionCount
-                    .get(key: market_id)
-                    .unwrap_or(default: 0);
-                let cursor = normalized_scan_cursor(
-                    cursor: PerpsMarketScanCursor.get(key: market_id).unwrap_or(default: 0),
-                    active_count: active_count,
+                accrue_market_funding(
+                    market_id: market_id,
+                    mark_price_bps: mark_price_bps,
+                    index_price_bps: index_price_bps,
                 );
-                let scan_limit = min_int(a: PerpsLifecycleMaxItems, b: active_count);
                 var queued = 0;
                 var recovered = 0;
                 var liquidated = 0;
-                if scan_limit > 0 {
-                    let action0 = liquidation_action_for_offset_native(
+                let candidates = begin_liquidation_scan(market_id: market_id, limit: PerpsLifecycleMaxItems);
+                for position_id in candidates {
+                    let action = process_liquidation_candidate_native(
+                        position_id: position_id,
                         market_id: market_id,
-                        cursor: cursor,
-                        active_count: active_count,
-                        offset: 0,
                         mark_price_bps: mark_price_bps,
                         index_price_bps: index_price_bps,
                         current_slot: current_slot,
                     );
-                    if action0 == 1 {
-                        queued = queued + 1;
-                    }
-                    if action0 == 2 {
-                        recovered = recovered + 1;
-                    }
-                    if action0 == 3 {
-                        liquidated = liquidated + 1;
-                    }
+                    processed = processed + 1;
+                    if action == 1 { queued = queued + 1; }
+                    if action == 2 { recovered = recovered + 1; }
+                    if action == 3 { liquidated = liquidated + 1; }
                 }
-                if scan_limit > 1 {
-                    let action1 = liquidation_action_for_offset_native(
-                        market_id: market_id,
-                        cursor: cursor,
-                        active_count: active_count,
-                        offset: 1,
-                        mark_price_bps: mark_price_bps,
-                        index_price_bps: index_price_bps,
-                        current_slot: current_slot,
-                    );
-                    if action1 == 1 {
-                        queued = queued + 1;
-                    }
-                    if action1 == 2 {
-                        recovered = recovered + 1;
-                    }
-                    if action1 == 3 {
-                        liquidated = liquidated + 1;
-                    }
-                }
-                if scan_limit > 2 {
-                    let action2 = liquidation_action_for_offset_native(
-                        market_id: market_id,
-                        cursor: cursor,
-                        active_count: active_count,
-                        offset: 2,
-                        mark_price_bps: mark_price_bps,
-                        index_price_bps: index_price_bps,
-                        current_slot: current_slot,
-                    );
-                    if action2 == 1 {
-                        queued = queued + 1;
-                    }
-                    if action2 == 2 {
-                        recovered = recovered + 1;
-                    }
-                    if action2 == 3 {
-                        liquidated = liquidated + 1;
-                    }
-                }
-                if scan_limit > 3 {
-                    let action3 = liquidation_action_for_offset_native(
-                        market_id: market_id,
-                        cursor: cursor,
-                        active_count: active_count,
-                        offset: 3,
-                        mark_price_bps: mark_price_bps,
-                        index_price_bps: index_price_bps,
-                        current_slot: current_slot,
-                    );
-                    if action3 == 1 {
-                        queued = queued + 1;
-                    }
-                    if action3 == 2 {
-                        recovered = recovered + 1;
-                    }
-                    if action3 == 3 {
-                        liquidated = liquidated + 1;
-                    }
-                }
-                processed = scan_limit;
-                let next_cursor = cursor + scan_limit;
-                let next_active_count = PerpsMarketActivePositionCount
-                    .get(key: market_id)
-                    .unwrap_or(default: 0);
-                if next_active_count <= 0 || next_cursor >= next_active_count {
-                    PerpsMarketScanCursor[market_id] = 0;
-                } else {
-                    PerpsMarketScanCursor[market_id] = next_cursor;
-                }
-                PerpsMarketLastPassScanned[market_id] = scan_limit;
+                PerpsMarketLastPassScanned[market_id] = processed;
                 PerpsMarketLastPassQueued[market_id] = queued;
                 PerpsMarketLastPassRecovered[market_id] = recovered;
                 PerpsMarketLastPassLiquidated[market_id] = liquidated;
@@ -1569,7 +1871,37 @@ seiyaku PerpsEngine {
         );
     }
 
-    kotoage fn fund_collateral_pool(int amount) authorize(AssetOps) -> int {
+    kotoage fn fund_collateral_pool(int amount) authorize(AssetOps) -> int
+        ensures(amount > 0)
+        ensures(result == PerpsCollateralPoolBalance)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) + amount)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: amount)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: amount)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         collect_collateral(payer: context::authority(), amount: amount);
         return PerpsCollateralPoolBalance;
@@ -1620,7 +1952,49 @@ seiyaku PerpsEngine {
     kotoage fn withdraw_collateral_surplus(
         AccountId recipient,
         int amount,
-    ) authorize(AssetOps) -> int {
+    ) authorize(AssetOps) -> int
+        ensures(amount > 0)
+        ensures(result == PerpsCollateralPoolBalance)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) - amount)
+        // What is left covers the margins, the funding balances and the receipts still owed.
+        ensures(
+            PerpsCollateralPoolBalance
+                >= PerpsReservedMargin + PerpsFundingBalanceTotal + PerpsFundingOwedTotal
+        )
+        ensures(
+            PerpsReservedMargin == old(PerpsReservedMargin)
+                && PerpsFundingBalanceTotal == old(PerpsFundingBalanceTotal)
+                && PerpsFundingOwedTotal == old(PerpsFundingOwedTotal)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: recipient,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: recipient,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: amount)
+        )
+        ensures(context::authority() == old(PerpsOwner))
+        ensures(old(PerpsWithdrawalOnly) == 1)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: amount)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_owner();
         require(PerpsWithdrawalOnly == 1, PerpsEngineError::WithdrawalOnly);
         require(amount > 0, PerpsEngineError::InvalidAmount);
@@ -1635,7 +2009,48 @@ seiyaku PerpsEngine {
     // Pays a closed or liquidated position the funding receipt it is still owed, to its owner,
     // out of its market's funding balance and then the general surplus, as far as they cover
     // it. Anyone may push it, in any mode. Returns the amount paid.
-    kotoage fn claim_funding_owed(int position_id) authorize(AssetOps) -> int {
+    kotoage fn claim_funding_owed(int position_id) authorize(AssetOps) -> int
+        ensures(result > 0)
+        ensures(
+            PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0) + result
+                == old(PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0))
+        )
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) - result)
+        ensures(
+            old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 2
+                || old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 4
+        )
+        ensures(
+            PerpsPositionFundingAccrued.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionFundingAccrued.get(key: position_id).unwrap_or(default: 0)) + result
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: result)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: result)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         require(PerpsPositionOwner.contains(position_id), PerpsEngineError::PositionMissing);
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
@@ -1694,7 +2109,43 @@ seiyaku PerpsEngine {
         int size,
         int margin,
         int requested_leverage_bps,
-    ) authorize(AssetOps) -> int {
+    ) authorize(AssetOps) -> int
+        ensures(size != 0 && margin > 0)
+        ensures(PerpsPositionOwner.get(key: result).unwrap_or(default: PerpsOwner) == context::authority())
+        ensures(PerpsPositionStatus.get(key: result).unwrap_or(default: 0) == 1)
+        ensures(PerpsPositionSize.get(key: result).unwrap_or(default: 0) == size)
+        ensures(PerpsPositionMargin.get(key: result).unwrap_or(default: 0) == margin)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) + margin)
+        ensures(result == old(PerpsNextPositionId))
+        ensures(PerpsReservedMargin == old(PerpsReservedMargin) + margin)
+        ensures(PerpsPositionMarketId.get(key: result).unwrap_or(default: 0) == market_id)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: margin)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: margin)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         assert_risk_on();
         require(size != 0, PerpsEngineError::InvalidSize);
@@ -1703,6 +2154,11 @@ seiyaku PerpsEngine {
         let mark_price_bps = oracle.0;
         let index_price_bps = oracle.1;
         activate_due_market_terms(market_id: market_id);
+        accrue_market_funding(
+            market_id: market_id,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
+        );
         var effective_leverage = requested_leverage_bps;
         require(effective_leverage >= 0, PerpsEngineError::InvalidLeverage);
         if effective_leverage <= 0 {
@@ -1758,7 +2214,37 @@ seiyaku PerpsEngine {
         return position_id;
     }
 
-    kotoage fn add_margin(int position_id, int amount) authorize(AssetOps) -> int {
+    kotoage fn add_margin(int position_id, int amount) authorize(AssetOps) -> int
+        ensures(context::authority() == old(PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner)))
+        ensures(amount > 0)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) + amount)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: amount)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: amount)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         assert_position_owner_manageable(position_id);
         require(amount > 0, PerpsEngineError::InvalidAmount);
@@ -1779,7 +2265,39 @@ seiyaku PerpsEngine {
         );
     }
 
-    kotoage fn remove_margin(int position_id, int amount) authorize(AssetOps) -> int {
+    kotoage fn remove_margin(int position_id, int amount) authorize(AssetOps) -> int
+        ensures(context::authority() == old(PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner)))
+        ensures(amount > 0)
+        ensures(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == result)
+        ensures(result >= 0)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) - amount)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + decimal::from_int(value: amount)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - decimal::from_int(value: amount)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         assert_risk_on();
         assert_position_owner(position_id);
@@ -1789,6 +2307,11 @@ seiyaku PerpsEngine {
         let mark_price_bps = oracle.0;
         let index_price_bps = oracle.1;
         activate_due_market_terms(market_id: market_id);
+        accrue_market_funding(
+            market_id: market_id,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
+        );
         require(
             settle_position_funding(position_id: position_id) == 1,
             PerpsEngineError::InsufficientMargin,
@@ -1807,7 +2330,9 @@ seiyaku PerpsEngine {
                 ),
             PerpsEngineError::InitialMargin,
         );
+        // Settlement has already moved the paid portion into margin.
         let next_equity = next_margin
+            + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0)
             + unrealized_pnl(
                 size: PerpsPositionSize.get(key: position_id).unwrap_or(default: 0),
                 entry_price_bps: PerpsPositionEntryPrice
@@ -1844,7 +2369,26 @@ seiyaku PerpsEngine {
         );
     }
 
-    kotoage fn run_liquidation_pass(int market_id, int max_positions) authorize(AssetOps) -> int {
+    kotoage fn run_liquidation_pass(int market_id, int max_positions) authorize(AssetOps) -> int
+        ensures(max_positions > 0 && max_positions <= 4)
+        ensures(PerpsMarketLastPassLiquidated.get(key: market_id).unwrap_or(default: 0) == result)
+        ensures(context::authority() == old(PerpsOwner) || context::authority() == old(PerpsAutomationExecutor))
+        ensures(PerpsMarketLastPassScanned.get(key: market_id).unwrap_or(default: 0) <= max_positions)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)))
+                + decimal::from_int(value: PerpsCollateralPoolBalance)
+                - old(decimal::from_int(value: PerpsCollateralPoolBalance)))
+        )
+        ensures(old(PerpsCollateralPoolBalance) < 0 || PerpsCollateralPoolBalance >= 0)
+    {
         assert_initialized();
         assert_automation_runner();
         require(max_positions > 0, PerpsEngineError::InvalidScanSize);
@@ -1854,116 +2398,70 @@ seiyaku PerpsEngine {
         let index_price_bps = oracle.1;
         let current_slot = oracle.3;
         activate_due_market_terms(market_id: market_id);
-        let active_count = PerpsMarketActivePositionCount.get(key: market_id).unwrap_or(default: 0);
-        let cursor = normalized_scan_cursor(
-            cursor: PerpsMarketScanCursor.get(key: market_id).unwrap_or(default: 0),
-            active_count: active_count,
+        accrue_market_funding(
+            market_id: market_id,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
         );
-        let scan_limit = min_int(a: max_positions, b: active_count);
+        var scanned = 0;
         var queued = 0;
         var recovered = 0;
         var liquidated = 0;
-        if scan_limit > 0 {
-            let action0 = liquidation_action_for_offset(
+        let candidates = begin_liquidation_scan(market_id: market_id, limit: max_positions);
+        for position_id in candidates {
+            let action = process_liquidation_candidate(
+                position_id: position_id,
                 market_id: market_id,
-                cursor: cursor,
-                active_count: active_count,
-                offset: 0,
                 mark_price_bps: mark_price_bps,
                 index_price_bps: index_price_bps,
                 current_slot: current_slot,
             );
-            if action0 == 1 {
-                queued = queued + 1;
-            }
-            if action0 == 2 {
-                recovered = recovered + 1;
-            }
-            if action0 == 3 {
-                liquidated = liquidated + 1;
-            }
+            scanned = scanned + 1;
+            if action == 1 { queued = queued + 1; }
+            if action == 2 { recovered = recovered + 1; }
+            if action == 3 { liquidated = liquidated + 1; }
         }
-        if scan_limit > 1 {
-            let action1 = liquidation_action_for_offset(
-                market_id: market_id,
-                cursor: cursor,
-                active_count: active_count,
-                offset: 1,
-                mark_price_bps: mark_price_bps,
-                index_price_bps: index_price_bps,
-                current_slot: current_slot,
-            );
-            if action1 == 1 {
-                queued = queued + 1;
-            }
-            if action1 == 2 {
-                recovered = recovered + 1;
-            }
-            if action1 == 3 {
-                liquidated = liquidated + 1;
-            }
-        }
-        if scan_limit > 2 {
-            let action2 = liquidation_action_for_offset(
-                market_id: market_id,
-                cursor: cursor,
-                active_count: active_count,
-                offset: 2,
-                mark_price_bps: mark_price_bps,
-                index_price_bps: index_price_bps,
-                current_slot: current_slot,
-            );
-            if action2 == 1 {
-                queued = queued + 1;
-            }
-            if action2 == 2 {
-                recovered = recovered + 1;
-            }
-            if action2 == 3 {
-                liquidated = liquidated + 1;
-            }
-        }
-        if scan_limit > 3 {
-            let action3 = liquidation_action_for_offset(
-                market_id: market_id,
-                cursor: cursor,
-                active_count: active_count,
-                offset: 3,
-                mark_price_bps: mark_price_bps,
-                index_price_bps: index_price_bps,
-                current_slot: current_slot,
-            );
-            if action3 == 1 {
-                queued = queued + 1;
-            }
-            if action3 == 2 {
-                recovered = recovered + 1;
-            }
-            if action3 == 3 {
-                liquidated = liquidated + 1;
-            }
-        }
-        let next_cursor = cursor + scan_limit;
-        let next_active_count = PerpsMarketActivePositionCount
-            .get(key: market_id)
-            .unwrap_or(default: 0);
-        if next_active_count <= 0 {
-            PerpsMarketScanCursor[market_id] = 0;
-        } else {
-            if next_cursor >= next_active_count {
-                PerpsMarketScanCursor[market_id] = 0;
-            } else {
-                PerpsMarketScanCursor[market_id] = next_cursor;
-            }
-        }
-        PerpsMarketLastPassScanned[market_id] = scan_limit;
+        PerpsMarketLastPassScanned[market_id] = scanned;
         PerpsMarketLastPassQueued[market_id] = queued;
         PerpsMarketLastPassRecovered[market_id] = recovered;
         PerpsMarketLastPassLiquidated[market_id] = liquidated;
         return liquidated;
     }
 
-    kotoage fn close_position(int position_id) authorize(AssetOps) -> int {
+    kotoage fn close_position(int position_id) authorize(AssetOps) -> int
+        ensures(context::authority() == old(PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner)))
+        ensures(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0) == 2)
+        ensures(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == 0)
+        ensures(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0) == 0)
+        ensures(PerpsCollateralPoolBalance == old(PerpsCollateralPoolBalance) - result)
+        ensures(old(PerpsCollateralPoolBalance) < 0 || result >= 0)
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: context::authority(),
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    + (result > 0 ? decimal::from_int(value: result) : 0.0)
+        )
+        ensures(
+            decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )) ==
+                old(decimal::from_quantity(value: ledger::asset::balance(
+                    account: PerpsCustodyAccount,
+                    asset_definition: PerpsCollateralAsset
+                )))
+                    - (result > 0 ? decimal::from_int(value: result) : 0.0)
+        )
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+    {
         assert_initialized();
         assert_position_owner_manageable(position_id);
         let market_id = PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0);
@@ -1971,6 +2469,11 @@ seiyaku PerpsEngine {
         let mark_price_bps = oracle.0;
         let index_price_bps = oracle.1;
         activate_due_market_terms(market_id: market_id);
+        accrue_market_funding(
+            market_id: market_id,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
+        );
         settle_position_funding(position_id: position_id);
         let status = PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0);
         let payout = max_int(
@@ -2093,6 +2596,7 @@ seiyaku PerpsEngine {
         PerpsMarketFundingIndex[market_id] = 0;
         // The first funding interval starts at registration.
         PerpsMarketFundingSlot[market_id] = context::block_height();
+        PerpsMarketFundingRemainder[market_id] = 0;
         PerpsMarketFundingBalance[market_id] = 0;
         PerpsMarketPendingActivationSlot[market_id] = 0;
         return market_id;
@@ -2157,6 +2661,7 @@ seiyaku PerpsEngine {
             PerpsMarketLiquidationFeeBps[market_id] = liquidation_fee_bps;
             PerpsMarketFundingBps[market_id] = funding_bps;
             PerpsMarketFundingIntervalSlots[market_id] = funding_interval_slots;
+            PerpsMarketFundingRemainder[market_id] = 0;
             PerpsMarketPendingActivationSlot[market_id] = 0;
             return;
         }
@@ -2210,7 +2715,36 @@ seiyaku PerpsEngine {
         int size_delta,
         int margin_delta,
         int requested_leverage_bps,
-    ) authorize(AssetOps) -> int {
+    ) authorize(AssetOps) -> int
+        ensures(context::authority() == old(PerpsPositionOwner.get(key: position_id).unwrap_or(default: PerpsOwner)))
+        ensures(PerpsPositionMargin.get(key: position_id).unwrap_or(default: 0) == result)
+        ensures(
+            PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)
+                == old(PerpsPositionSize.get(key: position_id).unwrap_or(default: 0)) + size_delta
+        )
+        ensures(result > 0)
+        ensures(old(PerpsPositionStatus.get(key: position_id).unwrap_or(default: 0)) == 1)
+        ensures(
+            forall(AssetDefinitionId coin: ledger::asset::total_supply(asset_definition: coin) ==
+                old(ledger::asset::total_supply(asset_definition: coin)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: context::authority(),
+                        asset_definition: PerpsCollateralAsset)) == old(decimal::from_quantity(value:
+                        ledger::asset::balance(account: context::authority(), asset_definition:
+                        PerpsCollateralAsset))) - decimal::from_int(value: PerpsCollateralPoolBalance -
+                        old(PerpsCollateralPoolBalance)))
+        )
+        ensures(
+            implies(old(PerpsCollateralPoolBalance) >= 0,
+                decimal::from_quantity(value: ledger::asset::balance(account: PerpsCustodyAccount,
+                        asset_definition: PerpsCollateralAsset)) == old(decimal::from_quantity(value:
+                        ledger::asset::balance(account: PerpsCustodyAccount, asset_definition:
+                        PerpsCollateralAsset))) + decimal::from_int(value: PerpsCollateralPoolBalance -
+                        old(PerpsCollateralPoolBalance)))
+        )
+    {
         assert_initialized();
         assert_position_owner(position_id);
         let market_id = PerpsPositionMarketId.get(key: position_id).unwrap_or(default: 0);
@@ -2218,6 +2752,11 @@ seiyaku PerpsEngine {
         let mark_price_bps = oracle.0;
         let index_price_bps = oracle.1;
         activate_due_market_terms(market_id: market_id);
+        accrue_market_funding(
+            market_id: market_id,
+            mark_price_bps: mark_price_bps,
+            index_price_bps: index_price_bps,
+        );
         require(
             settle_position_funding(position_id: position_id) == 1,
             PerpsEngineError::InsufficientMargin,
@@ -2282,7 +2821,9 @@ seiyaku PerpsEngine {
                 PerpsEngineError::InitialMargin,
             );
         }
+        // Settlement has already moved the paid portion into margin.
         let next_equity = next_margin
+            + PerpsPositionFundingOwed.get(key: position_id).unwrap_or(default: 0)
             + unrealized_pnl(
                 size: next_size,
                 entry_price_bps: entry_price_bps,

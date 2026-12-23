@@ -4,13 +4,9 @@ module LaunchpadLiquidityExecutorV1Regressions {
     }
 
     fixture executor_actors {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
-        actor("factory", AccountId::parse("sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV"));
-        actor("guardian", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
+        actor("owner");
+        actor("factory");
+        actor("guardian");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Admin");
         grant_seiyaku_permission("owner", "AssetOps");
@@ -27,10 +23,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::assert(ExecutorInitialized == 1);
@@ -54,10 +48,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("owner"),
+                guardian: test::actor_account("guardian"),
             },
             expected: LaunchpadLiquidityExecutorError::InvalidAuthoritySeparation,
         );
@@ -72,10 +64,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(
@@ -99,10 +89,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
@@ -127,10 +115,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
@@ -165,10 +151,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::invoke_kotoage_as(actor: "owner", kotoage: "set_paused", arguments: { paused: 0 });
@@ -191,10 +175,8 @@ module LaunchpadLiquidityExecutorV1Regressions {
                 pool_contract: b"\x01",
                 base_asset: AssetDefinitionId::parse("62Fk4FPcMuLvW5QjDGNF2a4jAmjM"),
                 quote_asset: AssetDefinitionId::parse("6pEP9RjNoZ7beWkT3pLfKoM1dyfi"),
-                sale_factory_account: AccountId::parse(
-                    "sorauﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV",
-                ),
-                guardian: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                sale_factory_account: test::actor_account("factory"),
+                guardian: test::actor_account("guardian"),
             },
         );
         test::expect_reject_as(

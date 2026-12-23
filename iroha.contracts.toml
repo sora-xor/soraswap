@@ -246,3 +246,45 @@ path = "tests/kotodama/sccp_bridge_defect_regressions.test.ko"
 
 [[tests]]
 path = "tests/kotodama/vaults_manager_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/automation_retry_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/cover_backlog_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/cover_tick_limit_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/dlmm_hooks_tick_limit_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/dlmm_share_floor_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/epoch_auction_close_memory_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/epoch_auction_native_close_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/launchpad_tick_limit_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/launchpad_withdrawal_only_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/n3x_issuance_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/perps_funding_accrual_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/perps_paused_liquidation_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/rwa_payout_bound_regressions.test.ko"
+
+[[tests]]
+path = "tests/kotodama/vaults_issuance_regressions.test.ko"

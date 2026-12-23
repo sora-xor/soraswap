@@ -9,6 +9,7 @@ import { writeTelemetrySnapshot } from "../shared/telemetry";
 export type CoverManagerConfig = {
   defaultRequiredObservations: number;
   oracleStaleSlots: number;
+  settlementScale?: number;
 };
 
 // `configure_product_terms`.
@@ -75,14 +76,16 @@ export class CoverManagerModel {
   private readonly policies = new Map<number, PolicyState>();
   private terms: CoverProductTerms | undefined;
   private oracleStaleSlots: number;
+  private readonly settlementScale: number;
   private withdrawalOnly = true;
   private automationBacklogCap = 0;
   private automationBacklog = 0;
   private automationSafeMode = false;
-  private balance = 0;
-  private reservedPayout = 0;
-  private premiumCollected = 0;
-  private settledPayouts = 0;
+  // Keep reserve arithmetic exact in the settlement asset's smallest units.
+  private balance = 0n;
+  private reservedPayout = 0n;
+  private premiumCollected = 0n;
+  private settledPayouts = 0n;
 
   constructor(config: CoverManagerConfig) {
     if (config.defaultRequiredObservations <= 0) {
@@ -92,6 +95,10 @@ export class CoverManagerModel {
       throw new Error("invalid oracle stale slots");
     }
     this.oracleStaleSlots = config.oracleStaleSlots;
+    this.settlementScale = config.settlementScale ?? 0;
+    if (!Number.isInteger(this.settlementScale) || this.settlementScale < 0 || this.settlementScale > 28) {
+      throw new Error("invalid settlement scale");
+    }
   }
 
   exitWithdrawalOnly(): void {
@@ -104,18 +111,13 @@ export class CoverManagerModel {
 
   syncAutomation(backlogCap: number, safeMode: boolean): void {
     this.assertNonNegative(backlogCap, "automation backlog cap");
-    if (this.automationBacklog > backlogCap) {
-      throw new Error("automation backlog exceeds cap");
-    }
     this.automationBacklogCap = backlogCap;
     this.automationSafeMode = safeMode;
   }
 
+  // A backlog above the cap is recorded: `assertRiskOn` refuses new policies on it.
   heartbeat(backlog: number, safeMode: boolean): void {
     this.assertNonNegative(backlog, "automation backlog");
-    if (backlog > this.automationBacklogCap) {
-      throw new Error("automation backlog exceeds cap");
-    }
     this.automationBacklog = backlog;
     this.automationSafeMode = safeMode;
   }
@@ -136,8 +138,8 @@ export class CoverManagerModel {
   // policies bought afterwards.
   configureProductTerms(terms: CoverProductTerms): void {
     if (
-      terms.minPremiumRateBps < 1 || terms.minPremiumRateBps > BPS ||
-      terms.minTermSlots < 1 || terms.maxTermSlots < terms.minTermSlots ||
+      !Number.isInteger(terms.minPremiumRateBps) || terms.minPremiumRateBps < 1 || terms.minPremiumRateBps > BPS ||
+      terms.minTermSlots < 2 || terms.maxTermSlots < terms.minTermSlots ||
       terms.minBreachDurationSlots < 1 || terms.minBreachDurationSlots > terms.maxTermSlots ||
       terms.minRequiredObservations < 1 || terms.minRequiredObservations > 64 ||
       terms.minPayout <= 0 ||
@@ -149,17 +151,16 @@ export class CoverManagerModel {
   }
 
   fundReserve(amount: number): CoverReserveState {
-    this.assertPositive(amount, "invalid payout");
-    this.balance += amount;
+    this.balance += this.settlementUnits(amount);
     return this.reserveState();
   }
 
   withdrawSurplus(amount: number): CoverReserveState {
-    this.assertPositive(amount, "invalid payout");
-    if (this.balance < this.reservedPayout + amount) {
+    const units = this.settlementUnits(amount);
+    if (this.balance < this.reservedPayout + units) {
       throw new Error("insufficient reserve");
     }
-    this.balance -= amount;
+    this.balance -= units;
     return this.reserveState();
   }
 
@@ -180,6 +181,7 @@ export class CoverManagerModel {
     if ((input.upperBound - input.lowerBound) * BPS < input.upperBound * terms.minRangeWidthBps) {
       throw new Error("range too narrow");
     }
+    const payout = this.settlementUnits(input.payoutAmount);
     if (input.payoutAmount < terms.minPayout) {
       throw new Error("invalid payout");
     }
@@ -197,7 +199,8 @@ export class CoverManagerModel {
     }
     // premium >= payout * rate / 10_000 without dividing: the smallest accepted premium is
     // that product rounded up.
-    if (input.premiumPaid * BPS < input.payoutAmount * terms.minPremiumRateBps) {
+    const premium = this.settlementUnits(input.premiumPaid, "invalid premium");
+    if (premium * BigInt(BPS) < payout * BigInt(terms.minPremiumRateBps)) {
       throw new Error("invalid premium");
     }
     if (this.livePolicies >= MAX_LIVE_POLICIES) {
@@ -206,15 +209,15 @@ export class CoverManagerModel {
     if (this.balance < this.reservedPayout) {
       throw new Error("insufficient reserve");
     }
-    const nextReserved = this.reservedPayout + input.payoutAmount;
-    if (this.balance + input.premiumPaid < nextReserved) {
+    const nextReserved = this.reservedPayout + payout;
+    if (this.balance + premium < nextReserved) {
       throw new Error("insufficient reserve");
     }
 
     const policyId = this.nextPolicyId++;
-    this.balance += input.premiumPaid;
+    this.balance += premium;
     this.reservedPayout = nextReserved;
-    this.premiumCollected += input.premiumPaid;
+    this.premiumCollected += premium;
     this.livePolicies += 1;
     this.policies.set(policyId, {
       policyId,
@@ -330,12 +333,13 @@ export class CoverManagerModel {
     if (policy.claimPayout !== 0) {
       throw new Error("policy already claimed");
     }
-    if (this.balance < policy.payoutAmount) {
+    const payout = this.settlementUnits(policy.payoutAmount);
+    if (this.balance < payout) {
       throw new Error("insufficient reserve");
     }
-    this.balance -= policy.payoutAmount;
     this.closePolicy(policy, "claimed");
-    this.settledPayouts += policy.payoutAmount;
+    this.balance -= payout;
+    this.settledPayouts += payout;
     policy.claimPayout = policy.payoutAmount;
     return policy.claimPayout;
   }
@@ -359,11 +363,11 @@ export class CoverManagerModel {
 
   reserveState(): CoverReserveState {
     return {
-      balance: this.balance,
-      reservedPayout: this.reservedPayout,
-      surplus: Math.max(this.balance - this.reservedPayout, 0),
-      premiumCollected: this.premiumCollected,
-      settledPayouts: this.settledPayouts
+      balance: this.settlementAmount(this.balance),
+      reservedPayout: this.settlementAmount(this.reservedPayout),
+      surplus: this.settlementAmount(this.balance > this.reservedPayout ? this.balance - this.reservedPayout : 0n),
+      premiumCollected: this.settlementAmount(this.premiumCollected),
+      settledPayouts: this.settlementAmount(this.settledPayouts)
     };
   }
 
@@ -372,13 +376,14 @@ export class CoverManagerModel {
   }
 
   assertInvariant(): void {
-    if (this.balance < 0 || this.reservedPayout < 0 || this.balance < this.reservedPayout) {
+    if (this.balance < 0n || this.reservedPayout < 0n || this.balance < this.reservedPayout) {
       throw new Error("cover reserve invariant");
     }
     const live = [...this.policies.values()].filter(
       (policy) => policy.status === "active" || policy.status === "claimable"
     );
-    if (live.reduce((total, policy) => total + policy.payoutAmount, 0) !== this.reservedPayout) {
+    const reserved = live.reduce((total, policy) => total + this.settlementUnits(policy.payoutAmount), 0n);
+    if (reserved !== this.reservedPayout) {
       throw new Error("cover reserved payout mismatch");
     }
     if (live.length !== this.livePolicies) {
@@ -461,13 +466,14 @@ export class CoverManagerModel {
 
   // `close_policy`: the payout leaves the reservation and the live place is freed.
   private closePolicy(policy: PolicyState, status: "claimed" | "expired"): void {
-    if (this.reservedPayout < policy.payoutAmount) {
+    const payout = this.settlementUnits(policy.payoutAmount);
+    if (this.reservedPayout < payout) {
       throw new Error("reserve invariant");
     }
     if (this.livePolicies <= 0) {
       throw new Error("index corrupt");
     }
-    this.reservedPayout -= policy.payoutAmount;
+    this.reservedPayout -= payout;
     this.livePolicies -= 1;
     policy.status = status;
   }
@@ -487,10 +493,23 @@ export class CoverManagerModel {
     }
   }
 
-  private assertPositive(value: number, message: string): void {
+  private settlementUnits(value: number, message = "invalid payout"): bigint {
     if (!Number.isFinite(value) || value <= 0) {
       throw new Error(message);
     }
+    // Parse the decimal input directly, including scientific notation for small
+    // amounts. Multiplication in floating point can lose a unit before conversion.
+    const [coefficient, exponent = "0"] = value.toString().split("e");
+    const [whole, fraction = ""] = coefficient.split(".");
+    const shift = this.settlementScale + Number(exponent) - fraction.length;
+    if (shift < 0) {
+      throw new Error(message);
+    }
+    return BigInt(whole + fraction) * 10n ** BigInt(shift);
+  }
+
+  private settlementAmount(units: bigint): number {
+    return Number(`${units}e-${this.settlementScale}`);
   }
 
   private assertNonNegative(value: number, name: string): void {

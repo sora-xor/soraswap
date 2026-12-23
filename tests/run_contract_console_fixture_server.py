@@ -183,7 +183,7 @@ class MockToriiState:
             self.history_items = self.history_items[:10]
             if terminal:
                 self.status_by_hash[tx_hash_hex] = {
-                    "status": {"kind": "Committed"},
+                    "status": {"kind": "Applied", "block_height": 42},
                 }
             else:
                 self.status_by_hash[tx_hash_hex] = {
@@ -218,6 +218,9 @@ class MockToriiHandler(BaseHTTPRequestHandler):
         if values["X-Iroha-Account"] != contract_console.canonical_ed25519_account_header(
             BRIDGE_TEST_PUBLIC_KEY
         ):
+            return False
+        raw_key = bytes.fromhex(BRIDGE_TEST_PUBLIC_KEY.removeprefix("ed0120"))
+        if values["X-Iroha-Public-Key"] != base64.b64encode(raw_key).decode("ascii"):
             return False
         timestamp_raw = values["X-Iroha-Timestamp-Ms"]
         try:
@@ -267,12 +270,16 @@ class MockToriiHandler(BaseHTTPRequestHandler):
             json_response(self, HTTPStatus.NOT_FOUND, {"code": "not_found"})
             return
         if parsed.path == "/v1/sccp/capabilities":
-            json_response(self, HTTPStatus.OK, {"committed_height": 42, "light_client_profiles": []})
+            json_response(self, HTTPStatus.OK, {
+                "committed_height": 42,
+                "light_client_profiles": [],
+                "limits": {"recent_messages": 50, "outbound_page": 256, "controls_page": 64, "rotations_page": 16},
+            })
             return
         if parsed.path == "/v1/sccp/registry":
             json_response(self, HTTPStatus.OK, [{
                 "network": {"network": "ethereum_mainnet", "profile": None},
-                "route_id": "fixture_lane",
+                "route_id": "taira_eth_xor",
                 "revisions": {"1": {"activation": {"activation": "bidirectional", "detail": None}}},
             }])
             return
@@ -284,9 +291,15 @@ class MockToriiHandler(BaseHTTPRequestHandler):
             if parsed.path.endswith("/proof"):
                 value = {"message_id": list(bytes.fromhex(message_id)), "leaf_index": 0,
                          "path": [], "payload": "AQ==", "deadline_ms": 42,
-                         "block": {"height": 1}, "certificate": {"height": 1}}
+                         "block": {"height": 2}, "certificate": {"height": 2}}
             else:
-                value = {"direction": "outbound", "detail": {"message_id": list(bytes.fromhex(message_id))}}
+                value = {
+                    "direction": "outbound",
+                    "detail": {
+                        "message_id": list(bytes.fromhex(message_id)),
+                        "state": {"state": "recorded", "detail": {"deadline_ms": 42, "provable": True}},
+                    },
+                }
             json_response(self, HTTPStatus.OK, value)
             return
         if parsed.path == "/v1/pipeline/transactions/status":
@@ -315,17 +328,28 @@ class MockToriiHandler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/contracts/view":
             entrypoint = request.get("entrypoint")
             payload = request.get("payload") or {}
+            account = request["authority"]
             response_map = {
-                "listing_config": {"listing_mode": "fixture"},
-                "mirror_asset": {"asset_key": payload.get("asset_key"), "home_domain": 0},
-                "asset_config": {"registered": True},
-                "mirror_route": [payload.get("route"), 1000],
-                "route_config": {"route": payload.get("route"), "enabled": True},
-                "mirror_outbound": {"transfer": payload.get("transfer"), "status": "prepared"},
-                "outbound_config": {"transfer": payload.get("transfer"), "finality_model": "safe_block_depth"},
-                "inbound_consumed": 0,
+                "listing_config": [XOR_ASSET_DEFINITION_ID, account, "0", "1"],
+                "mirror_asset": ["1", "0", "9", "0"],
+                "asset_config": [XOR_ASSET_DEFINITION_ID, account, "0", "9"],
+                "asset_vault_bound": "1",
+                "asset_vault_account": account,
+                "mirror_route": ["1", "1", "1", "2"],
+                "route_config": ["xor", "1", XOR_ASSET_DEFINITION_ID, account],
+                "route_provenance": ["0", payload.get("route")],
+                "mirror_outbound": ["1", "25", "1", "1"],
+                "outbound_config": ["fixture_lane", account, "0x" + "11" * 20, "25"],
+                "inbound_consumed": "0",
             }
-            json_response(self, HTTPStatus.OK, response_map.get(str(entrypoint), {"entrypoint": entrypoint}))
+            if entrypoint not in response_map:
+                json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "unknown bridge view"})
+                return
+            json_response(self, HTTPStatus.OK, {
+                "ok": True, "dataspace": "universal", "contract_address": BRIDGE_ADDRESS,
+                "code_hash_hex": BRIDGE_CODE_HASH, "abi_hash_hex": BRIDGE_ABI_HASH,
+                "entrypoint": entrypoint, "result": response_map[entrypoint],
+            })
             return
         if parsed.path == "/v1/contracts/call/simulate":
             json_response(self, HTTPStatus.OK, {
@@ -340,6 +364,8 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                 "contract_address",
                 "entrypoint",
                 "fee_payment",
+                "creation_time_ms",
+                "transaction_ttl_ms",
             }
             if "payload" in request:
                 preparation_keys.add("payload")
@@ -347,7 +373,6 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                 "transaction_payload_b64",
                 "public_key_hex",
                 "signature_b64",
-                "creation_time_ms",
             }
             request_keys = frozenset(request)
             if request_keys not in {
@@ -357,7 +382,11 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                 json_response(self, HTTPStatus.BAD_REQUEST, {"code": "closed_dto_violation"})
                 return
 
-            creation_time_ms = 1_750_000_000_002
+            creation_time_ms = request["creation_time_ms"]
+            if (type(creation_time_ms) is not int or creation_time_ms <= 0
+                    or type(request["transaction_ttl_ms"]) is not int or request["transaction_ttl_ms"] != 900_000):
+                json_response(self, HTTPStatus.BAD_REQUEST, {"code": "invalid_call_lifetime"})
+                return
             prepared_request = {key: request[key] for key in preparation_keys}
             transaction = json.dumps(
                 {
@@ -383,7 +412,6 @@ class MockToriiHandler(BaseHTTPRequestHandler):
             if submitted:
                 if (
                     request.get("transaction_payload_b64") != transaction_payload_b64
-                    or request.get("creation_time_ms") != creation_time_ms
                     or request.get("public_key_hex")
                     != contract_console.raw_ed25519_public_key_hex(BRIDGE_TEST_PUBLIC_KEY)
                     or not contract_console.verify_ed25519_signature_b64(
@@ -434,7 +462,7 @@ class MockToriiHandler(BaseHTTPRequestHandler):
                     "abi_hash_hex": BRIDGE_ABI_HASH,
                     "creation_time_ms": creation_time_ms,
                     "pipeline_status": None,
-                    "transaction_ttl_ms": None,
+                    "transaction_ttl_ms": request["transaction_ttl_ms"],
                     "tx_hash_hex": tx_hash_hex,
                     "entrypoint_hash_hex": entrypoint_hash_hex,
                     "transaction_payload_b64": None if submitted else transaction_payload_b64,

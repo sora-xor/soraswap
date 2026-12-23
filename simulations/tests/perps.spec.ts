@@ -45,15 +45,102 @@ function riskOnEngine(pool = 0): PerpsEngineModel {
 }
 
 describe("Perps simulations", () => {
+  test.each(["keeper", "native"])("%s visits the entire batch even when liquidations move the tail", (path) => {
+    const engine = riskOnEngine();
+    const marketId = engine.registerMarket(baseMarket, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    const ids = Array.from({ length: 4 }, () => engine.openPosition("alice", marketId, 1_000, 200, 0, 1));
+    engine.publishMarketOracle(marketId, oracle(2, 8_200));
+    const pass = (slot: number) => path === "keeper"
+      ? engine.runLiquidationPass(marketId, 4, slot)
+      : engine.runNativeLifecyclePass(marketId, 4, slot);
+    expect(pass(2).queued).toBe(4);
+    engine.addMargin("alice", ids[3], 21);
+    expect(pass(3)).toEqual({ scanned: 4, queued: 0, recovered: 1, liquidated: 3 });
+    expect(engine.position(ids[3])).toMatchObject({ status: "open", activeSlot: 0 });
+    for (const id of ids.slice(0, 3)) {
+      expect(engine.position(id)).toMatchObject({ status: "liquidated", lastKeeperReward: path === "keeper" ? 10 : 0 });
+    }
+    expect(engine.market(marketId)).toMatchObject({ openInterest: 1_000, queuedLiquidations: 0, scanCursor: 0 });
+    engine.assertInvariant();
+  });
+
+  test("the next scan follows a moved position and wraps when its tail is closed", () => {
+    const engine = riskOnEngine();
+    const marketId = engine.registerMarket(baseMarket, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    const ids = Array.from({ length: 3 }, () => engine.openPosition("alice", marketId, 1_000, 200, 0, 1));
+    expect(() => engine.runLiquidationPass(marketId, 1.5, 1)).toThrow("invalid scan size");
+    expect(() => engine.runNativeLifecyclePass(marketId, NaN, 1)).toThrow("native scan size");
+    expect(engine.market(marketId).scanCursor).toBe(0);
+    engine.runLiquidationPass(marketId, 2, 1);
+    engine.closePosition("alice", ids[0], 1);
+    expect(engine.market(marketId).scanCursor).toBe(0);
+    expect(engine.position(ids[2]).activeSlot).toBe(0);
+    engine.runLiquidationPass(marketId, 1, 1);
+    engine.closePosition("alice", ids[1], 1);
+    expect(engine.market(marketId).scanCursor).toBe(0);
+    engine.assertInvariant();
+  });
+
+  test.each(["remove", "modify"])("%s counts a partially paid receipt exactly once in equity", (path) => {
+    const engine = riskOnEngine(10);
+    const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 1_000, fundingIntervalSlots: 0 }, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    const id = engine.openPosition("alice", marketId, 1_000, 220, 0, 1);
+    engine.publishMarketOracle(marketId, oracle(2, 8_000, 12_000));
+    engine.runNativeLifecyclePass(marketId, 4, 2);
+    expect(engine.pendingFunding(id)).toBe(40);
+    const withdraw = (amount: number) => path === "remove"
+      ? engine.removeMargin("alice", id, amount, 2)
+      : engine.modifyPosition("alice", id, 0, -amount, 0, 2);
+    const before = engine.collateralPoolState();
+    expect(() => withdraw(21)).toThrow("maintenance margin");
+    expect(engine.collateralPoolState()).toEqual(before);
+    expect(engine.position(id)).toMatchObject({ margin: 220, fundingAccrued: 0, fundingOwed: 0 });
+    expect(withdraw(20).margin).toBe(210);
+    expect(engine.position(id)).toMatchObject({ fundingAccrued: 10, fundingOwed: 30 });
+    expect(engine.closePosition("alice", id, 2).payout).toBe(40);
+    engine.assertInvariant();
+  });
+
+  test("an unsuccessful queued close leaves the funding payment pending", () => {
+    const engine = riskOnEngine();
+    const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 1_000, fundingIntervalSlots: 0 }, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    const id = engine.openPosition("alice", marketId, 1_000, 200, 0, 1);
+    engine.publishMarketOracle(marketId, oracle(2, 8_200, 7_200));
+    expect(engine.runNativeLifecyclePass(marketId, 4, 2).queued).toBe(1);
+    expect(() => engine.closePosition("alice", id, 2)).toThrow("position queued");
+    expect(engine.pendingFunding(id)).toBe(-10);
+    expect(engine.collateralPoolState()).toMatchObject({ reservedMargin: 200, fundingBalanceTotal: 0 });
+    engine.addMargin("alice", id, 31);
+    expect(engine.closePosition("alice", id, 2).payout).toBe(41);
+    engine.assertInvariant();
+  });
+
+  test("a rejected order checks due terms but leaves them pending until a successful call", () => {
+    const engine = riskOnEngine();
+    const marketId = engine.registerMarket(baseMarket, 0);
+    engine.updateMarket(marketId, { ...baseMarket, maxLeverageBps: 40_000, active: true, guardFlags: 0 }, 1);
+    engine.publishMarketOracle(marketId, oracle(7_201, 10_000));
+    expect(() => engine.openPosition("alice", marketId, 1_000, 200, 0, 7_201)).toThrow("initial margin");
+    expect(engine.market(marketId)).toMatchObject({ maxLeverageBps: 50_000, pending: { activationSlot: 7_201 } });
+    expect(engine.openPosition("alice", marketId, 1_000, 250, 0, 7_201)).toBe(1);
+    expect(engine.market(marketId)).toMatchObject({ maxLeverageBps: 40_000, pending: { activationSlot: 0 } });
+    engine.assertInvariant();
+  });
+
   test("scenario covers stored oracle state, funding, liquidation, and local collateral accounting", () => {
     const payload = PerpsEngineModel.runScenario() as any;
 
     expect(payload.fundingCorrectness.fundingDeltaBps).toBe(15);
-    expect(payload.fundingCorrectness.fundingIndex).toBe(15);
+    // 1 bps by the open, then one slot in four at 15 bps. The long was open for the second only.
+    expect(payload.fundingCorrectness.fundingIndex).toBe(4);
     // 8_000 * 15 / 10_000 = 12, owed by the long and settled out of its margin at the close.
-    expect(payload.fundingCorrectness.fundingOwed).toBe(-12);
-    expect(payload.fundingCorrectness.fundingSettled).toBe(-12);
-    expect(payload.fundingCorrectness.payout).toBe(1_850 - 12 + 640);
+    expect(payload.fundingCorrectness.fundingOwed).toBe(-3);
+    expect(payload.fundingCorrectness.fundingSettled).toBe(-4);
+    expect(payload.fundingCorrectness.payout).toBe(1_850 - 4 + 640);
     expect(payload.liquidationShock.queuePass.queued).toBe(1);
     expect(payload.liquidationShock.queuePass.liquidated).toBe(0);
     expect(payload.liquidationShock.recoverPass.recovered).toBe(1);
@@ -191,24 +278,27 @@ describe("Perps simulations", () => {
     expect(engine.market(marketId).openInterest).toBe(8_000);
   });
 
-  test("the tick advances funding once per interval and positions settle it against the trader", () => {
+  test("funding accrues for the slots passed, at most one interval, and positions settle it against the trader", () => {
     const engine = riskOnEngine();
     const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 100 }, 0);
     engine.publishMarketOracle(marketId, oracle(1, 10_000));
     const longId = engine.openPosition("alice", marketId, 10_001, 2_100, 0, 1);
     const shortId = engine.openPosition("bob", marketId, -10_001, 2_200, 0, 1);
 
-    // 100 bps of a 1_000 bps premium: the index rises 10 per interval.
-    engine.publishMarketOracle(marketId, oracle(4, 11_000, 10_000));
-    expect(engine.syncFunding(marketId, 4)).toBe(10);
+    // 100 bps of a 1_000 bps premium: the index rises 10 per interval of four slots.
+    engine.publishMarketOracle(marketId, oracle(5, 11_000, 10_000));
+    expect(engine.syncFunding(marketId, 5)).toBe(10);
     expect(engine.market(marketId).fundingIndex).toBe(0);
-    engine.runNativeLifecyclePass(marketId, 4, 4);
+    engine.runNativeLifecyclePass(marketId, 4, 5);
     expect(engine.market(marketId).fundingIndex).toBe(10);
     engine.runNativeLifecyclePass(marketId, 4, 5);
     expect(engine.market(marketId).fundingIndex).toBe(10);
-    engine.runNativeLifecyclePass(marketId, 4, 8);
-    expect(engine.market(marketId).fundingIndex).toBe(20);
-    // A late tick accrues once, not for the intervals it missed.
+    // One slot is 2.5 bps. The half, two quarters, carries over: eight slots still add exactly 20.
+    engine.runNativeLifecyclePass(marketId, 4, 6);
+    expect(engine.market(marketId)).toMatchObject({ fundingIndex: 12, fundingRemainder: 2 });
+    engine.runNativeLifecyclePass(marketId, 4, 9);
+    expect(engine.market(marketId)).toMatchObject({ fundingIndex: 20, fundingRemainder: 0 });
+    // A late tick charges one interval at most, not the whole gap.
     engine.publishMarketOracle(marketId, oracle(20, 11_000, 10_000));
     engine.runNativeLifecyclePass(marketId, 4, 20);
     expect(engine.market(marketId).fundingIndex).toBe(30);
@@ -236,14 +326,41 @@ describe("Perps simulations", () => {
     engine.assertInvariant();
   });
 
+  test("a round trip around the tick earns no funding", () => {
+    const engine = riskOnEngine(100_000);
+    const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 10_000 }, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    engine.openPosition("carol", marketId, 10_000, 2_000, 0, 1);
+    engine.publishMarketOracle(marketId, oracle(5, 11_000, 10_000));
+    // The interval that passed belongs to carol alone: bob opens and closes in the tick's slot.
+    const shortId = engine.openPosition("bob", marketId, -10_000, 2_200, 0, 5);
+    engine.runNativeLifecyclePass(marketId, 4, 5);
+    expect(engine.pendingFunding(shortId)).toBe(0);
+    expect(engine.closePosition("bob", shortId, 5).payout).toBe(2_200);
+    engine.assertInvariant();
+  });
+
+  test("a paused market accrues no funding and its positions stay liquidatable", () => {
+    const engine = riskOnEngine();
+    const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 10_000 }, 0);
+    engine.publishMarketOracle(marketId, oracle(1, 10_000));
+    engine.openPosition("alice", marketId, 10_000, 2_000, 0, 1);
+    engine.updateMarket(marketId, { ...baseMarket, fundingBps: 10_000, guardFlags: 0, active: false }, 1);
+    engine.publishMarketOracle(marketId, oracle(5, 8_100, 8_000));
+    expect(engine.runNativeLifecyclePass(marketId, 4, 5)).toMatchObject({ scanned: 1, queued: 1 });
+    expect(engine.runNativeLifecyclePass(marketId, 4, 6)).toMatchObject({ scanned: 1, liquidated: 1 });
+    expect(engine.market(marketId)).toMatchObject({ fundingIndex: 0, openInterest: 0 });
+    engine.assertInvariant();
+  });
+
   test("a receipt neither the funding balance nor the general surplus covers stays owed until paid", () => {
     const engine = riskOnEngine();
     const marketId = engine.registerMarket({ ...baseMarket, fundingBps: 100 }, 0);
     engine.publishMarketOracle(marketId, oracle(1, 10_000));
     const shortId = engine.openPosition("bob", marketId, -10_000, 2_000, 0, 1);
     const longId = engine.openPosition("alice", marketId, 10_000, 2_000, 0, 1);
-    engine.publishMarketOracle(marketId, oracle(4, 11_000, 10_000));
-    engine.runNativeLifecyclePass(marketId, 4, 4);
+    engine.publishMarketOracle(marketId, oracle(5, 11_000, 10_000));
+    engine.runNativeLifecyclePass(marketId, 4, 5);
     expect(engine.pendingFunding(shortId)).toBe(10);
     // The long has not paid yet and the pool has no surplus: the 10 stays owed.
     engine.addMargin("bob", shortId, 1);
@@ -264,16 +381,16 @@ describe("Perps simulations", () => {
     engine.publishMarketOracle(marketId, oracle(1, 10_000));
     const shortId = engine.openPosition("bob", marketId, -10_000, 2_000, 0, 1);
     const longId = engine.openPosition("alice", marketId, 10_000, 2_000, 0, 1);
-    engine.publishMarketOracle(marketId, oracle(4, 11_000, 10_000));
-    engine.runNativeLifecyclePass(marketId, 4, 4);
-    engine.publishMarketOracle(marketId, oracle(5, 10_000));
-    expect(engine.closePosition("bob", shortId, 5).payout).toBe(2_000);
+    engine.publishMarketOracle(marketId, oracle(5, 11_000, 10_000));
+    engine.runNativeLifecyclePass(marketId, 4, 5);
+    engine.publishMarketOracle(marketId, oracle(6, 10_000));
+    expect(engine.closePosition("bob", shortId, 6).payout).toBe(2_000);
     expect(engine.position(shortId)).toMatchObject({ status: "closed", fundingOwed: 10 });
     expect(engine.collateralPoolState()).toMatchObject({ fundingOwedTotal: 10, ownerWithdrawable: 0 });
     expect(() => engine.claimFundingOwed(shortId)).toThrow("funding owed unfunded");
     expect(() => engine.claimFundingOwed(longId)).toThrow("position not closed");
     // The long pays 10 at its close; the emptied market keeps it for the receipt owed.
-    expect(engine.closePosition("alice", longId, 5).payout).toBe(1_990);
+    expect(engine.closePosition("alice", longId, 6).payout).toBe(1_990);
     expect(engine.market(marketId).fundingBalance).toBe(10);
     expect(engine.claimFundingOwed(shortId)).toBe(10);
     expect(engine.position(shortId)).toMatchObject({ fundingOwed: 0, fundingAccrued: 10 });
@@ -288,16 +405,16 @@ describe("Perps simulations", () => {
     engine.publishMarketOracle(marketId, oracle(1, 10_000));
     const shortId = engine.openPosition("bob", marketId, -10_000, 2_000, 0, 1);
     const longId = engine.openPosition("alice", marketId, 10_000, 2_000, 0, 1);
-    engine.publishMarketOracle(marketId, oracle(4, 11_000, 10_000));
-    engine.runNativeLifecyclePass(marketId, 4, 4);
-    engine.publishMarketOracle(marketId, oracle(5, 10_000));
-    engine.closePosition("bob", shortId, 5);
+    engine.publishMarketOracle(marketId, oracle(5, 11_000, 10_000));
+    engine.runNativeLifecyclePass(marketId, 4, 5);
+    engine.publishMarketOracle(marketId, oracle(6, 10_000));
+    engine.closePosition("bob", shortId, 6);
     engine.fundCollateralPool(100);
     engine.enterWithdrawalOnly();
     expect(() => engine.withdrawCollateralSurplus(91)).toThrow("collateral pool settle");
     expect(engine.withdrawCollateralSurplus(90).balance).toBe(2_010);
     expect(engine.claimFundingOwed(shortId)).toBe(10);
-    expect(engine.closePosition("alice", longId, 5).payout).toBe(1_990);
+    expect(engine.closePosition("alice", longId, 6).payout).toBe(1_990);
     expect(engine.collateralPoolState()).toMatchObject({ balance: 10, fundingBalanceTotal: 0, fundingOwedTotal: 0 });
     engine.assertInvariant();
   });

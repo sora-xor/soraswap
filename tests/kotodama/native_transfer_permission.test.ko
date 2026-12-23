@@ -3,11 +3,7 @@ seiyaku NativeTransferPermissionRegression {
     state int CompletedPulls;
 
     fixture owner {
-        actor(
-            "owner",
-            AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"),
-            "0x0909090909090909090909090909090909090909090909090909090909090909",
-        );
+        actor("owner");
         caller("owner");
         grant_seiyaku_lifecycle_permission("owner", "hajimari");
         grant_seiyaku_permission("owner", "Entry");
@@ -50,9 +46,12 @@ seiyaku NativeTransferPermissionRegression {
             kotoage: "execution_account",
             arguments: {},
         );
-        let transfer_permission = Json::parse(
-            "{\"name\":\"CanTransferAsset\",\"payload\":{\"asset\":\"62Fk4FPcMuLvW5QjDGNF2a4jAmjM#sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX\"}}",
-        );
+        let signer = json { owner: test::actor_account("owner") };
+        let bucket = string::concat("62Fk4FPcMuLvW5QjDGNF2a4jAmjM#", signer.get_string("owner").unwrap_or(""));
+        let transfer_permission = json {
+            name: "CanTransferAsset",
+            payload: json { asset: bucket },
+        };
         test::expect_reject_as(
             actor: "owner",
             kotoage: "pull",

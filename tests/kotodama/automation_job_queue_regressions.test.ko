@@ -2,9 +2,9 @@ module AutomationJobQueueRegressions {
     koto_test { target: "../../contracts/automation/job_queue.ko" }
 
     fixture automation_actors {
-        actor("owner", AccountId::parse("sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX"));
-        actor("executor", AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"));
-        actor("attacker", AccountId::parse("sorauﾛ1NﾎﾉﾐﾇaKﾂｲxﾙFKｶuS2ｼﾎG8oZ3jﾜLﾘNwMﾔﾓｼﾘﾃjｸVSGQUB8"));
+        actor("owner");
+        actor("executor");
+        actor("attacker");
         grant_seiyaku_permission("attacker", "Entry");
         grant_seiyaku_permission("executor", "Entry");
         grant_seiyaku_permission("owner", "Entry");
@@ -57,7 +57,7 @@ module AutomationJobQueueRegressions {
             kotoage: "assign_executor",
             arguments: {
                 job: Name::parse("execjob"),
-                executor: AccountId::parse("sorauﾛ1Nﾓf6sfﾈPLMRED1Vr5zｸCﾘｳgｹ7ﾉrMxﾀ2ﾂL9YAｾHUDD6F42"),
+                executor: test::actor_account("executor"),
             },
         );
         test::expect_any_reject_as(
@@ -107,7 +107,7 @@ module AutomationJobQueueRegressions {
             kotoage: "assign_executor",
             arguments: {
                 job: Name::parse("owned"),
-                executor: AccountId::parse("sorauﾛ1NﾎﾉﾐﾇaKﾂｲxﾙFKｶuS2ｼﾎG8oZ3jﾜLﾘNwMﾔﾓｼﾘﾃjｸVSGQUB8"),
+                executor: test::actor_account("attacker"),
             },
         );
         test::expect_any_reject_as(
@@ -175,6 +175,68 @@ module AutomationJobQueueRegressions {
             },
         );
         test::assert(JobStatus.get(key: job).unwrap_or(default: 0) == 3);
+    }
+
+    #[test(fixture = "automation_actors")]
+    fn resume_honours_a_future_slot_configured_while_paused() {
+        let job = Name::parse("scheduled");
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enqueue", arguments: { job: job, payload_hash: 123 });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "pause_job", arguments: { job: job });
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_job",
+            arguments: { job: job, next_slot: 20, max_retries: 1, retry_delay_slots: 5 },
+        );
+        test::set_block_height(height: 19);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "resume_job", arguments: { job: job });
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "dispatch_job",
+            arguments: { job: job },
+            expected: JobQueueError::JobNotReady,
+        );
+        test::assert(JobNextSlot.get(key: job).unwrap_or(default: 0) == 20);
+        test::assert(JobRunCount.get(key: job).unwrap_or(default: 0) == 0);
+        test::set_block_height(height: 20);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "dispatch_job", arguments: { job: job });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "retry", arguments: { job: job });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "pause_job", arguments: { job: job });
+        test::set_block_height(height: 24);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "resume_job", arguments: { job: job });
+        test::expect_reject_as(
+            actor: "owner",
+            kotoage: "mark_running",
+            arguments: { job: job },
+            expected: JobQueueError::JobNotReady,
+        );
+        test::set_block_height(height: 25);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "mark_running", arguments: { job: job });
+        test::assert(JobRunCount.get(key: job).unwrap_or(default: 0) == 2);
+    }
+
+    #[test(fixture = "automation_actors")]
+    fn resume_keeps_the_cron_deadline_and_makes_overdue_jobs_ready_now() {
+        let job = Name::parse("recurring");
+        test::set_block_height(height: 10);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "enqueue", arguments: { job: job, payload_hash: 456 });
+        test::invoke_kotoage_as(
+            actor: "owner",
+            kotoage: "configure_cron",
+            arguments: { job: job, interval_slots: 10 },
+        );
+        test::invoke_kotoage_as(actor: "owner", kotoage: "dispatch_job", arguments: { job: job });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "complete_run", arguments: { job: job });
+        test::invoke_kotoage_as(actor: "owner", kotoage: "pause_job", arguments: { job: job });
+        test::set_block_height(height: 15);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "resume_job", arguments: { job: job });
+        test::assert(JobNextSlot.get(key: job).unwrap_or(default: 0) == 20);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "pause_job", arguments: { job: job });
+        test::set_block_height(height: 21);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "resume_job", arguments: { job: job });
+        test::assert(JobNextSlot.get(key: job).unwrap_or(default: 0) == 21);
+        test::invoke_kotoage_as(actor: "owner", kotoage: "dispatch_job", arguments: { job: job });
+        test::assert(JobLastRunSlot.get(key: job).unwrap_or(default: 0) == 21);
     }
 
     #[test(fixture = "automation_actors")]

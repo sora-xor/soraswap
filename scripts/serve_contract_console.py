@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import hashlib
 import json
 import mimetypes
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +24,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from http import HTTPStatus
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -33,7 +37,16 @@ if str(SCRIPT_ROOT) not in sys.path:
 
 from contract_toolchain import load_project
 from native_authorization import is_public_authorization, manifest_policies
-from secure_client_config import ConfigError, resolve_account_discriminant, resolve_network_id
+from normalize_contract_view_response import ContractViewNormalizationError, canonical_numeric_text
+from secure_client_config import (
+    ConfigError,
+    _decode_output_escapes,
+    assert_output_has_no_credentials,
+    public_key_role_ok,
+    resolve_account_discriminant,
+    resolve_network_id,
+)
+from iroha_i105 import authority_matches
 from iroha_canonical_request_auth import (
     CANONICAL_ACCOUNT_AUTH_HEADERS,
     build_account_request_headers,
@@ -52,6 +65,7 @@ DEPLOYMENTS_ROOT = REPO_ROOT / "deployments"
 UI_ROOT = REPO_ROOT / "ui" / "contract_console"
 DEFAULT_GAS_LIMIT = 1500000
 MAX_BROWSER_GAS_LIMIT = 50_000_000
+BROWSER_CALL_TTL_MS = 900_000
 DEFAULT_NETWORK_PREFIX = "753"
 TESTNET_NETWORK_PREFIX = "369"
 TAIRA_CHAIN_ID = "fc56984b-2be7-431d-840e-21514d1883f0"
@@ -158,10 +172,6 @@ LOWER_NONZERO_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 CANONICAL_HASH_LITERAL_RE = re.compile(r"^hash:([0-9A-F]{64})#([0-9A-F]{4})$")
 CANONICAL_DECIMAL_STRING_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 CANONICAL_QUANTITY_RE = re.compile(r"^(0|[1-9][0-9]*)(?:\.([0-9]*[1-9]))?$")
-CANONICAL_INT_ARGUMENT_RE = re.compile(r"^(?:0|-?[1-9][0-9]*)$")
-CANONICAL_DECIMAL_ARGUMENT_RE = re.compile(
-    r"^-?(?:0|[1-9][0-9]*)(?:\.([0-9]*[1-9]))?$"
-)
 MANIFEST_NUMERIC_TYPES = frozenset({"int", "quantity", "decimal"})
 FEE_CHARGE_KIND_ORDER = {"nexus": 0, "pipeline_gas": 1}
 CANONICAL_ACCOUNT_AUTH_PATHS = frozenset(
@@ -183,7 +193,7 @@ SIMPLE_PROXY_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 LOCAL_RUNTIME_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9:/])(?P<path>(?:/private)?/var/folders/[^\s\",}\]]+|(?:/private)?/tmp/[^\s\",}\]]+)"
 )
-LOCAL_USER_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/])(?P<path>/Users/[^\s\",}\]]+)")
+LOCAL_USER_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/])(?P<path>/(?:Users|home)/[^\s\",}\]]+)")
 LOCAL_DIAGNOSTIC_PATH_RE = re.compile(
     r"(?:file://(?:localhost)?/(?:Users/|private/var/folders/|var/folders/|private/tmp/|tmp/))"
     r"|(?:file:/(?:Users/|private/var/folders/|var/folders/|private/tmp/|tmp/))"
@@ -216,6 +226,14 @@ def utc_timestamp() -> str:
 
 def json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
     encoded = json.dumps(payload, indent=2, sort_keys=False).encode("utf-8")
+    try:
+        for profile in handler.state.signers.values():
+            require_json_seed_free(profile, encoded)
+            for login in protected_logins(profile):
+                require_json_basic_free(login, encoded)
+    except (OSError, ValueError):
+        # No partial JSON or diagnostic from the rejected body may be sent.
+        status, encoded = HTTPStatus.BAD_GATEWAY, b""
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(encoded)))
@@ -225,9 +243,41 @@ def json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[st
     handler.wfile.write(encoded)
 
 
+def send_browser_error(handler: BaseHTTPRequestHandler, code: int) -> None:
+    """Keep rejected request text out of HTTP reason phrases and error pages."""
+    handler.close_connection = True
+    handler.send_response(code)
+    handler.send_header("Connection", "close")
+    handler.send_header("Content-Length", "0")
+    handler.send_header("Cache-Control", "no-store")
+    send_browser_security_headers(handler)
+    handler.end_headers()
+
+
 def send_browser_security_headers(handler: BaseHTTPRequestHandler) -> None:
     for header, value in BROWSER_SECURITY_HEADERS.items():
         handler.send_header(header, value)
+
+
+def local_request_allowed(handler: BaseHTTPRequestHandler) -> bool:
+    """Bind a request to this listener's own address before any dispatch.
+
+    A DNS-rebound page reaches this socket with its own name in Host, and any
+    other foreign page sends its own Origin on POST. Neither may read
+    signer-bound data or have the local key sign a call. Signed calls also
+    need a loopback connection because the servers do not authenticate users.
+    """
+    address, port = handler.connection.getsockname()[:2]
+    loopback = address.startswith("127.")
+    suffix = "" if port == 80 else f":{port}"
+    authorities = [address + suffix, "localhost" + suffix] if loopback else [address + suffix]
+    hosts = handler.headers.get_all("Host", [])
+    if len(hosts) != 1 or hosts[0] not in authorities:
+        return False
+    origins = handler.headers.get_all("Origin", [])
+    if origins and origins != ["http://" + hosts[0]]:
+        return False
+    return loopback or urllib.parse.urlparse(handler.path).path != "/api/call"
 
 
 def normalize_torii_url(value: str | None) -> str | None:
@@ -306,27 +356,34 @@ def read_signer_config_secure(path: Path, environment: str, repo_root: Path) -> 
             if not components or any(component in {"", ".", ".."} for component in components):
                 raise ValueError("production signer config path is invalid")
             relative_label = os.path.join(*components)
+            # Select the executable here. A parent GIT_DIR or GIT_INDEX_FILE
+            # must not redirect the production signer checks to a different index.
+            git = shutil.which("git")
+            if not git:
+                raise ValueError("production signer config requires Git")
             repository_check = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-                capture_output=True,
-                check=False,
-                timeout=10,
+                [git, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+                env={}, stdin=subprocess.DEVNULL, close_fds=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=False, timeout=10,
             )
-            if repository_check.returncode != 0:
+            if repository_check.returncode != 0 or repository_check.stdout != b"true\n":
                 raise ValueError("production signer config requires a Git worktree")
             tracked_check = subprocess.run(
-                ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", relative_label],
-                capture_output=True,
-                check=False,
-                timeout=10,
+                [git, "--literal-pathspecs", "-C", str(root), "ls-files", "-z", "--", relative_label],
+                env={}, stdin=subprocess.DEVNULL, close_fds=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=False, timeout=10,
             )
-            if tracked_check.returncode == 0:
+            if tracked_check.returncode != 0 or tracked_check.stdout != b"":
                 raise ValueError("production signer config must be untracked")
+            # The literal index lookup above handles tracked files. Query
+            # only the ignore rules here so a tracked glob match is irrelevant.
             ignored_check = subprocess.run(
-                ["git", "-C", str(root), "check-ignore", "-q", "--", relative_label],
-                capture_output=True,
-                check=False,
-                timeout=10,
+                [git, "-C", str(root), "check-ignore", "--no-index", "-q", "--", relative_label],
+                env={}, stdin=subprocess.DEVNULL, close_fds=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False, timeout=10,
             )
             if ignored_check.returncode != 0:
                 raise ValueError("production signer config must be ignored by Git")
@@ -374,8 +431,9 @@ def read_signer_config_secure(path: Path, environment: str, repo_root: Path) -> 
         os.close(fd)
     try:
         config = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ValueError("signer config is not valid UTF-8 TOML") from exc
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        # Parser exceptions may quote config contents in a startup traceback.
+        raise ValueError("signer config is not valid UTF-8 TOML") from None
     if not isinstance(config, dict):
         raise ValueError("signer config root must be a TOML table")
     return config
@@ -560,9 +618,12 @@ def validate_contract_call_response(
         raise ValueError(f"{context} response requires a positive creation_time_ms")
     if response_json["pipeline_status"] is not None:
         raise ValueError(f"{context} must report pipeline_status as null")
-    if response_json["transaction_ttl_ms"] != expected_request.get("transaction_ttl_ms"):
+    ttl_ms = response_json["transaction_ttl_ms"]
+    if ttl_ms != expected_request.get("transaction_ttl_ms") or (
+        ttl_ms is not None and (type(ttl_ms) is not int or ttl_ms <= 0)
+    ):
         raise ValueError(f"{context} changed the requested transaction TTL")
-    if "creation_time_ms" in expected_request and creation_time_ms != expected_request["creation_time_ms"]:
+    if creation_time_ms != expected_request.get("creation_time_ms"):
         raise ValueError(f"{context} changed the requested creation_time_ms")
     if response_json.get("contract_address") != expected_request.get("contract_address"):
         raise ValueError(f"{context} response changed the requested contract address")
@@ -613,7 +674,7 @@ def validate_contract_call_response(
         "code_hash_hex": code_hash_hex,
         "abi_hash_hex": abi_hash_hex,
         "creation_time_ms": creation_time_ms,
-        "transaction_ttl_ms": response_json.get("transaction_ttl_ms"),
+        "transaction_ttl_ms": ttl_ms,
         "entrypoint": response_json["entrypoint"],
         "contract_alias": receipt.get("contract_alias"),
         "gas_limit": gas_limit,
@@ -703,16 +764,41 @@ def verify_local_call_intent(
         "payload_digest_hex": prepared["stable"]["payload_digest_hex"],
         "signing_message_hex": prepared["signing_message"].hex(),
     }
+    encoded = json.dumps(intent).encode("utf-8")
+    if len(encoded) > 2 * 1024 * 1024:
+        raise ValueError("call intent exceeds the input limit")
+    payload = decode_canonical_base64(
+        prepared.get("transaction_payload_b64"), "transaction_payload_b64", maximum=16 * 1024 * 1024,
+    )
+    verifier_input = len(encoded).to_bytes(4, "little") + encoded + payload
     try:
+        executable = shutil.which(str(helper))
+        if not executable:
+            raise ValueError("unable to run the native call verifier from tools/contract_deploy")
         result = subprocess.run(
-            [str(helper), "verify-call", "--config", str(signer.config_path), "--artifact", str(artifact)],
-            input=json.dumps(intent), capture_output=True, text=True, timeout=30, check=False,
+            [executable, "verify-call", "--config", str(signer.config_path), "--artifact", str(artifact)],
+            env={}, input=verifier_input, close_fds=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=30, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("unable to run the native call verifier from tools/contract_deploy") from exc
     if result.returncode:
-        raise ValueError("prepared call failed native intent verification: " + redact_diagnostic_text(result.stderr.strip()))
-    return _required_lower_hash(result.stdout.strip(), "locally derived transaction hash")
+        # A verifier that opens the signer configuration can report private
+        # values without field names. Never forward either stream on failure.
+        raise ValueError("prepared call failed native intent verification")
+    # The native helper reopens the client and any referenced network_id_file.
+    # Bind the builder's resolved network to the frozen signer before signing.
+    try:
+        verified = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=_unique_request_fields)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("native call verifier returned invalid JSON") from exc
+    if not isinstance(verified, dict) or set(verified) != {"network_id", "tx_hash_hex"}:
+        raise ValueError("invalid native call verification response")
+    canonical_network_id_bytes(verified["network_id"])
+    if verified["network_id"] != signer.network_id:
+        raise ValueError("native call verifier network differs from the bound signer")
+    return _required_lower_hash(verified["tx_hash_hex"], "locally derived transaction hash")
 
 
 def browser_simulation_gas_used(result: Any, request: dict[str, Any], limit: int) -> int | None:
@@ -737,6 +823,15 @@ def initial_browser_gas_budget(used: int) -> int:
     return min(MAX_BROWSER_GAS_LIMIT, max(DEFAULT_GAS_LIMIT, (used * 6 + 4) // 5))
 
 
+def browser_call_time_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def require_live_browser_call(expires_at_ms: int) -> None:
+    if browser_call_time_ms() >= expires_at_ms:
+        raise ValueError("The transaction draft expired. Prepare a new call.")
+
+
 def execute_detached_contract_call(
     execute_upstream_request: Any,
     *,
@@ -748,8 +843,14 @@ def execute_detached_contract_call(
     repo_root: Path = REPO_ROOT,
     artifact: Path | None = None,
     estimate_gas: bool = False,
+    preserve_shell_timing: bool = False,
 ) -> dict[str, Any]:
     """Prepare, verify, sign locally, and submit one current Torii contract call."""
+
+    try:
+        require_bound_payload_signer(signer, environment, request_payload)
+    except ValueError as exc:
+        return {"ok": False, "error_code": "contract_call_detached_signing_failed", "error": str(exc)}
 
     if "contract_alias" in request_payload:
         try:
@@ -800,6 +901,19 @@ def execute_detached_contract_call(
             return {"ok": False, "error_code": "contract_call_simulation_failed", "error": str(exc)}
         request_payload = {**request_payload, "fee_payment": authority_fee_payment_intent(limit)}
 
+    # The shell checks its original creation time and TTL against admission.
+    # Browser calls always get a fresh window after gas estimation.
+    if preserve_shell_timing:
+        request_payload = dict(request_payload)
+        request_payload.setdefault("creation_time_ms", browser_call_time_ms())
+    else:
+        request_payload = {
+            **request_payload,
+            "creation_time_ms": browser_call_time_ms(),
+            "transaction_ttl_ms": BROWSER_CALL_TTL_MS,
+        }
+    # With no shell TTL override, bound local signing without changing the payload.
+    expires_at_ms = request_payload["creation_time_ms"] + request_payload.get("transaction_ttl_ms", BROWSER_CALL_TTL_MS)
     preparation_payload = execute_upstream_request(
         environment=environment,
         signer=signer,
@@ -819,13 +933,24 @@ def execute_detached_contract_call(
         )
         if simulated_hashes and simulated_hashes != (prepared["stable"]["code_hash_hex"], prepared["stable"]["abi_hash_hex"]):
             raise ValueError("contract code or ABI changed after gas simulation")
+        require_live_browser_call(expires_at_ms)
         expected_hash = verify_local_call_intent(repo_root, environment, signer, request_payload, prepared, artifact)
+        require_bound_payload_signer(signer, environment, request_payload)
+        require_live_browser_call(expires_at_ms)
         signature_b64 = sign_transaction_message_ed25519(
             str(signer.private_key or ""),
             signer.public_key,
             prepared["signing_message"],
         )
         public_key_hex = raw_ed25519_public_key_hex(signer.public_key)
+        submission_request = {
+            **request_payload,
+            "transaction_payload_b64": prepared["transaction_payload_b64"],
+            "fee_payment": prepared["stable"]["fee_payment"],
+            "public_key_hex": public_key_hex,
+            "signature_b64": signature_b64,
+        }
+        require_live_browser_call(expires_at_ms)
     except (ValueError, OSError) as exc:
         return {
             "ok": False,
@@ -834,14 +959,6 @@ def execute_detached_contract_call(
             "preparation": preparation_payload,
         }
 
-    submission_request = {
-        **request_payload,
-        "transaction_payload_b64": prepared["transaction_payload_b64"],
-        "fee_payment": prepared["stable"]["fee_payment"],
-        "public_key_hex": public_key_hex,
-        "signature_b64": signature_b64,
-        "creation_time_ms": prepared["creation_time_ms"],
-    }
     try:
         submission_payload = execute_upstream_request(
             environment=environment,
@@ -882,6 +999,7 @@ def execute_detached_contract_call(
         "locally_signed": True,
         "submitted": True,
         "creation_time_ms": prepared["creation_time_ms"],
+        "transaction_ttl_ms": prepared["stable"]["transaction_ttl_ms"],
         "public_key_encoding": "raw_ed25519_hex",
         "private_key_forwarded": False,
     }
@@ -1430,22 +1548,12 @@ def validate_manifest_numeric_arguments(
         type_name = parameter.get("type_name")
         if not isinstance(name, str) or type_name not in MANIFEST_NUMERIC_TYPES or name not in payload:
             continue
-        value = payload[name]
-        valid = False
-        if isinstance(value, str):
-            if type_name == "int":
-                valid = CANONICAL_INT_ARGUMENT_RE.fullmatch(value) is not None
-            elif type_name == "quantity":
-                valid = CANONICAL_QUANTITY_RE.fullmatch(value) is not None
-            else:
-                valid = (
-                    value != "-0"
-                    and CANONICAL_DECIMAL_ARGUMENT_RE.fullmatch(value) is not None
-                )
-        if not valid:
+        try:
+            canonical_numeric_text(payload[name], type_name.capitalize(), f"{context}.{name}")
+        except ContractViewNormalizationError as error:
             raise ValueError(
-                f"{context}.{name} for manifest type {type_name} must be an exact canonical JSON string"
-            )
+                f"{context}.{name} for manifest type {type_name} must be an exact canonical JSON string ({error})"
+            ) from error
 
 
 def infer_network_prefix(environment: str | None, configured_discriminant: int | None = None) -> str:
@@ -1469,6 +1577,14 @@ def infer_network_prefix(environment: str | None, configured_discriminant: int |
     return os.environ.get("SORASWAP_ADDRESS_NETWORK_PREFIX", DEFAULT_NETWORK_PREFIX)
 
 
+def warning_path_name(value: str) -> str:
+    """Keep a filename, but hide a username when the match ends at the home directory."""
+    path = Path(value)
+    if path.parent in (Path("/Users"), Path("/home")):
+        return "[user]"
+    return path.name
+
+
 def redact_local_warning_paths(message: str) -> str:
     redacted = message
     replacements = [
@@ -1479,11 +1595,11 @@ def redact_local_warning_paths(message: str) -> str:
     for path, replacement in replacements:
         redacted = redacted.replace(str(path), replacement)
     redacted = LOCAL_RUNTIME_PATH_RE.sub(
-        lambda match: f"[runtime-path]/{Path(match.group('path')).name}",
+        lambda match: f"[runtime-path]/{warning_path_name(match.group('path'))}",
         redacted,
     )
     redacted = LOCAL_USER_PATH_RE.sub(
-        lambda match: f"[local-path]/{Path(match.group('path')).name}",
+        lambda match: f"[local-path]/{warning_path_name(match.group('path'))}",
         redacted,
     )
     return redacted
@@ -1492,24 +1608,26 @@ def redact_local_warning_paths(message: str) -> str:
 def derive_authority_from_public_key(
     public_key: str, environment: str | None, configured_discriminant: int | None = None
 ) -> tuple[str | None, str | None]:
+    if not public_key or not public_key_role_ok(public_key, None):
+        return None, "invalid authority public key"
     explicit_cli = os.environ.get("SORASWAP_IROHA_CLI_BIN", "").strip()
     if explicit_cli:
         iroha_cli = Path(explicit_cli).expanduser().absolute()
     else:
         try:
             iroha_root = selected_iroha_root(REPO_ROOT)
-        except ValueError as exc:
-            return None, str(exc)
+        except ValueError:
+            return None, "unable to locate the Iroha workspace; set SORASWAP_IROHA_ROOT"
         debug_cli = iroha_root / "target" / "debug" / "iroha"
         release_cli = iroha_root / "target" / "release" / "iroha"
         iroha_cli = debug_cli if debug_cli.exists() else release_cli
     if not iroha_cli.is_file() or not os.access(iroha_cli, os.X_OK):
-        return None, f"missing executable iroha CLI: {redact_local_warning_paths(str(iroha_cli))}"
+        return None, "missing executable iroha CLI; check SORASWAP_IROHA_CLI_BIN"
 
     try:
         network_prefix = infer_network_prefix(environment, configured_discriminant)
-    except ValueError as exc:
-        return None, str(exc)
+    except ValueError:
+        return None, "invalid authority network prefix; check the chain discriminant"
     command = [
         str(iroha_cli),
         "--output-format",
@@ -1521,29 +1639,35 @@ def derive_authority_from_public_key(
         network_prefix,
         public_key,
     ]
+    # Warnings reach the catalog and startup logs. Never include raw
+    # converter output in a failure diagnostic.
     try:
         completed = subprocess.run(
             command,
-            capture_output=True,
+            env={},
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             check=False,
             timeout=20,
         )
-    except Exception as exc:  # pragma: no cover - defensive path
-        detail = redact_local_warning_paths(str(exc)) or exc.__class__.__name__
-        return None, f"failed to derive authority with sibling iroha CLI: {detail}"
+    except Exception:
+        return None, "failed to derive authority with sibling iroha CLI"
 
     if completed.returncode != 0:
-        stderr = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
-        return None, f"failed to derive authority with sibling iroha CLI: {redact_local_warning_paths(stderr)}"
+        return None, "failed to derive authority with sibling iroha CLI"
 
     lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
     if not lines:
         return None, "failed to derive authority: empty iroha CLI output"
+    if not authority_matches(public_key, network_prefix, lines[-1]):
+        return None, "failed to derive authority with sibling iroha CLI"
     return lines[-1], None
 
 
-@dataclass
+@dataclass(repr=False, frozen=True)
 class SignerBinding:
     environment: str
     config_path: Path | None
@@ -1556,6 +1680,8 @@ class SignerBinding:
     warnings: list[str]
     source: str = "none"
     chain_discriminant: int | None = None
+    _other_keys: tuple[str, ...] = dataclasses.field(default=(), repr=False, compare=False)
+    _other_logins: tuple[tuple[str, str], ...] = dataclasses.field(default=(), repr=False, compare=False)
 
     @property
     def configured(self) -> bool:
@@ -1589,6 +1715,79 @@ def require_bound_request_signer(
         )
     if authority != signer.authority:
         raise ValueError("request authority does not match the bound canonical request signer")
+    if environment != signer.environment:
+        raise ValueError("request environment does not match the bound canonical request signer")
+
+
+def with_profile_guards(signer: SignerBinding, profiles: dict[str, SignerBinding]) -> SignerBinding:
+    """Attach scan inputs without changing the selected account or its authorization."""
+    others = tuple(p for p in profiles.values() if p is not signer)
+    if not others:
+        return signer
+    return dataclasses.replace(
+        signer,
+        _other_keys=tuple(p.private_key for p in others if p.private_key),
+        _other_logins=tuple(p.basic_auth for p in others if p.basic_auth is not None),
+    )
+
+
+def protected_keys(signer: SignerBinding | None) -> tuple[str, ...]:
+    if signer is None:
+        return ()
+    selected = (signer.private_key,) if signer.private_key else ()
+    return tuple(dict.fromkeys(selected + signer._other_keys))
+
+
+def protected_logins(
+    signer: SignerBinding | None, supplied: tuple[str, str] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    pairs = (supplied,) if supplied is not None else ()
+    if signer is not None:
+        if signer.basic_auth is not None:
+            pairs += (signer.basic_auth,)
+        pairs += signer._other_logins
+    return tuple(dict.fromkeys(pairs))
+
+
+def require_seed_free(signer: SignerBinding | None, raw: bytes) -> None:
+    """Check a wire field against every configured signing key."""
+    keys = protected_keys(signer)
+    if not keys:
+        return
+    try:
+        if len(raw) > MAX_UPSTREAM_RESPONSE_BYTES:
+            raise ConfigError("signer scan limit exceeded")
+        for key in keys:
+            assert_output_has_no_credentials(
+                raw,
+                {"account": {"private_key": key}},
+                secret_files=[],
+                protect_prefixes=True,
+            )
+    except (ConfigError, ValueError):
+        raise ValueError("signing key material is not allowed on the Torii wire") from None
+
+
+def require_json_seed_free(signer: SignerBinding | None, raw: bytes) -> None:
+    """Check the wire spelling and the strings exposed by JSON decoding."""
+    require_seed_free(signer, raw)
+    if protected_keys(signer) and b"\\" in raw:
+        require_seed_free(signer, _decode_output_escapes(raw))
+
+
+def require_bound_payload_signer(
+    signer: SignerBinding,
+    environment: str | None,
+    payload: dict[str, Any] | None,
+) -> None:
+    """Check the actual outbound account immediately before using a signing key."""
+    if not environment or not isinstance(payload, dict):
+        raise ValueError("signed contract requests require an environment and a JSON object")
+    require_bound_request_signer(signer, authority=payload.get("authority"), environment=environment)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    require_json_seed_free(signer, encoded)
+    for login in protected_logins(signer):
+        require_basic_request_free(login, encoded_payload=encoded)
 
 
 def canonical_account_request_headers(
@@ -1607,6 +1806,8 @@ def canonical_account_request_headers(
     assert signer.network_id is not None
     assert signer.private_key is not None
     assert signer.public_key is not None
+    # Recheck the immutable bytes that will actually be signed and sent.
+    require_json_seed_free(signer, body)
     return build_account_request_headers(
         network_id=signer.network_id,
         private_key=signer.private_key,
@@ -1664,6 +1865,8 @@ def load_signer_binding(
         raise ValueError(
             f"account in {config_label} requires non-empty public_key and private_key"
         )
+    if not public_key_role_ok(public_key, private_key):
+        raise ValueError("invalid signer account.public_key")
     raw_torii_url = config.get("torii_url")
     if raw_torii_url is None and environment != "production" and config.get("basic_auth") is None:
         torii_url = None
@@ -1706,6 +1909,8 @@ def load_signer_binding(
         if chain_discriminant == TAIRA_NETWORK_PREFIX:
             raise ValueError("production signer config must not use the Taira chain discriminant")
 
+    if not public_key_role_ok(torii_url, private_key) or not public_key_role_ok(network_id, private_key):
+        raise ValueError("invalid public signer endpoint or network")
     if isinstance(public_key, str) and looks_like_placeholder(public_key):
         warnings.append(f"public key in {config_label} still uses placeholder content")
         public_key = None
@@ -1943,6 +2148,12 @@ class ContractConsoleState:
                 torii_binding_valid = False
                 effective_torii_url = None
                 warnings.append("signer config Torii origin differs from deployment; refusing proxy requests")
+        # A placeholder endpoint can be discarded after loading the credentials.
+        # Deployment metadata alone cannot authorize a recipient for them.
+        if signer.basic_auth is not None and not signer.torii_url:
+            torii_binding_valid = False
+            effective_torii_url = None
+            warnings.append("Basic Auth requires a configured signer Torii origin; refusing proxy requests")
 
         return {
             "name": environment,
@@ -1981,7 +2192,7 @@ class ContractConsoleState:
             warnings=[],
             source="none",
         )
-        return loaded, signer
+        return loaded, with_profile_guards(signer, self.signers)
 
     def resolve_contract(self, environment: str, contract_key: str) -> tuple[dict[str, Any], dict[str, Any], SignerBinding]:
         env_record, signer = self.resolve_environment(environment)
@@ -1989,6 +2200,15 @@ class ContractConsoleState:
             if contract.get("contract_key") == contract_key:
                 return env_record, contract, signer
         raise KeyError(f"contract {contract_key} is not deployed in environment {environment}")
+
+
+def _unique_request_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("request JSON contains a duplicate field")
+        result[key] = value
+    return result
 
 
 def parse_request_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -2009,13 +2229,18 @@ def parse_request_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise ValueError(f"invalid UTF-8 request body: {exc}") from exc
     try:
-        parsed = json.loads(decoded)
+        parsed = json.loads(decoded, object_pairs_hook=_unique_request_fields)
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid JSON body: {exc}") from exc
     except RecursionError as exc:
         raise ValueError("invalid JSON body: nesting is too deep") from exc
     if not isinstance(parsed, dict):
         raise ValueError("request body must be a JSON object")
+    for field in ("environment", "authority"):
+        if field in parsed:
+            selector = parsed[field]
+            if not isinstance(selector, str) or not selector or selector != selector.strip():
+                raise ValueError(f"request {field} must be a non-empty string without surrounding whitespace")
     if json_depth_exceeds(parsed, MAX_BROWSER_JSON_DEPTH):
         raise ValueError(f"request body nesting exceeds {MAX_BROWSER_JSON_DEPTH} levels")
     return parsed
@@ -2068,6 +2293,12 @@ def _response_credential_tokens(
             value = canonical_headers.get(header)
             if value:
                 tokens.add(value)
+    # Detached submissions carry signing material in the outer envelope.
+    # A preparation can legitimately return a new transaction payload.
+    if request_payload is not None:
+        for key, value in request_payload.items():
+            if _normalized_request_key(key) in LARGE_SIGNING_REQUEST_KEYS and isinstance(value, str) and value:
+                tokens.add(value)
 
     def visit(value: Any, *, sensitive: bool = False) -> None:
         if isinstance(value, dict):
@@ -2088,16 +2319,116 @@ def _response_credential_tokens(
     return {token for token in encoded_tokens if token}
 
 
+def _credential_scan_tree(response_text: str) -> Any:
+    """Keep every decoded object key and value, including overwritten entries."""
+    try:
+        return json.loads(
+            response_text,
+            object_pairs_hook=lambda pairs: [item for pair in pairs for item in pair],
+        )
+    except json.JSONDecodeError:
+        # Non-JSON replies still go through the raw-text checks.
+        return None
+    except (RecursionError, ValueError):
+        raise OSError("upstream JSON exceeds credential scan limits") from None
+
+
+def _decoded_credential_echo(decoded: Any, tokens: set[str]) -> bool:
+    pending = [decoded]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, dict):
+            for key, value in current.items():
+                pending.append(value)
+                pending.append(key)
+        elif isinstance(current, list):
+            pending.extend(current)
+        elif isinstance(current, str) and any(token in current for token in tokens):
+            return True
+    return False
+
+
+def require_basic_free(basic_auth: tuple[str, str], raw: bytes) -> None:
+    """Reject Basic credentials visible in any contiguous fragment of a field."""
+    if len(raw) > MAX_UPSTREAM_RESPONSE_BYTES:
+        raise OSError("upstream response could not be scanned")
+    login, password = basic_auth
+    try:
+        assert_output_has_no_credentials(
+            raw,
+            {"account": {}, "basic_auth": {"web_login": login, "password": password}},
+            secret_files=[],
+            protect_prefixes=True,
+        )
+    except (ConfigError, ValueError):
+        raise OSError("upstream response contained credential material and was suppressed") from None
+
+
+def require_json_basic_free(basic_auth: tuple[str, str], encoded_payload: bytes) -> None:
+    """Check Basic credentials in serialized JSON and the strings exposed by decoding."""
+    require_basic_free(basic_auth, encoded_payload)
+    if b"\\" in encoded_payload:
+        require_basic_free(basic_auth, _decode_output_escapes(encoded_payload))
+
+
+def require_basic_request_free(
+    basic_auth: tuple[str, str],
+    request_url: str = "",
+    accept: str = "",
+    encoded_payload: bytes | None = None,
+) -> None:
+    """Keep Basic credentials confined to the Authorization header."""
+    try:
+        if request_url:
+            require_basic_free(basic_auth, request_url.encode("utf-8"))
+            require_basic_free(basic_auth, urllib.parse.unquote_to_bytes(request_url))
+            require_basic_free(basic_auth, urllib.parse.unquote_to_bytes(request_url.replace("+", " ")))
+        if accept:
+            require_basic_free(basic_auth, accept.encode("utf-8"))
+        if encoded_payload is not None:
+            require_json_basic_free(basic_auth, encoded_payload)
+    except (OSError, UnicodeEncodeError):
+        raise ValueError("Basic credentials are not allowed in Torii request fields") from None
+
+
 def reject_upstream_credential_echo(
     response_text: str,
     *,
     basic_auth: tuple[str, str] | None,
     request_payload: dict[str, Any] | None,
     canonical_headers: dict[str, str] | None = None,
+    content_type: str | None = None,
+    signer: SignerBinding | None = None,
 ) -> None:
-    for token in _response_credential_tokens(basic_auth, request_payload, canonical_headers):
-        if token in response_text:
+    try:
+        require_json_seed_free(signer, response_text.encode("utf-8"))
+        require_seed_free(signer, (content_type or "").encode("utf-8"))
+    except UnicodeEncodeError:
+        raise OSError("upstream response could not be scanned") from None
+    tokens = _response_credential_tokens(basic_auth, request_payload, canonical_headers)
+    logins = protected_logins(signer, basic_auth)
+    for login in logins:
+        if login != basic_auth:
+            tokens.update(_response_credential_tokens(login, None))
+    for token in tokens:
+        if token in response_text or token in (content_type or ""):
             raise OSError("upstream response contained credential material and was suppressed")
+    # JSON escapes can conceal a token until build_proxy_result decodes the text.
+    if tokens and _decoded_credential_echo(_credential_scan_tree(response_text), tokens):
+        raise OSError("upstream response contained credential material and was suppressed")
+    # Check diagnostics, incomplete JSON and MIME parameters as separate
+    # byte strings. Do not join independent response fields.
+    if tokens:
+        for text in (response_text, content_type or ""):
+            try:
+                decoded = _decode_output_escapes(text.encode("utf-8"))
+                if any(token.encode("utf-8") in decoded for token in tokens):
+                    raise OSError("upstream response contained credential material and was suppressed")
+            except UnicodeEncodeError:
+                raise OSError("upstream response could not be scanned") from None
+    for login in logins:
+        require_json_basic_free(login, response_text.encode("utf-8"))
+        require_basic_free(login, (content_type or "").encode("utf-8"))
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -2135,8 +2466,8 @@ def reject_incomplete_fanout_response(status: int, headers: object) -> None:
             value = str(raw_value).strip()
             if re.fullmatch(r"0|[1-9][0-9]*", value) is None:
                 incomplete.append(f"{name}=invalid")
-            elif int(value) != 0:
-                incomplete.append(f"{name}={value}")
+            elif value != "0":
+                incomplete.append(f"{name}=nonzero")
     if incomplete:
         raise OSError("incomplete Torii routed response: " + ", ".join(incomplete))
 
@@ -2152,6 +2483,7 @@ def proxy_torii_request(
     timeout: int,
     accept: str = "application/json",
     canonical_signer: SignerBinding | None = None,
+    environment: str | None = None,
 ) -> tuple[int, str, str | None]:
     configured_origin = url_origin(
         torii_url,
@@ -2181,6 +2513,14 @@ def proxy_torii_request(
         if payload is not None
         else None
     )
+    require_seed_free(canonical_signer, request_url.encode("utf-8"))
+    require_seed_free(canonical_signer, urllib.parse.unquote_to_bytes(request_url))
+    require_seed_free(canonical_signer, urllib.parse.unquote_to_bytes(request_url.replace("+", " ")))
+    require_seed_free(canonical_signer, accept.encode("utf-8"))
+    if basic_auth:
+        require_seed_free(canonical_signer, f"{basic_auth[0]}:{basic_auth[1]}".encode("utf-8"))
+    for login in protected_logins(canonical_signer, basic_auth):
+        require_basic_request_free(login, request_url, accept, encoded_payload)
     headers = {
         "Accept": accept,
     }
@@ -2196,6 +2536,7 @@ def proxy_torii_request(
             raise ValueError(
                 f"canonical account request authentication is required for upstream route {path}"
             )
+        require_bound_payload_signer(canonical_signer, environment, payload)
         canonical_headers = canonical_account_request_headers(
             canonical_signer,
             method=method,
@@ -2203,6 +2544,8 @@ def proxy_torii_request(
             body=encoded_payload,
         )
         headers.update(canonical_headers)
+    elif encoded_payload is not None:
+        require_json_seed_free(canonical_signer, encoded_payload)
     request = urllib.request.Request(
         url=request_url,
         data=encoded_payload,
@@ -2218,23 +2561,29 @@ def proxy_torii_request(
         with opener.open(request, timeout=timeout) as response:
             reject_incomplete_fanout_response(response.status, response.headers)
             body = read_limited_text(response)
+            content_type = response.headers.get("Content-Type")
             reject_upstream_credential_echo(
                 body,
                 basic_auth=basic_auth,
                 request_payload=payload,
                 canonical_headers=canonical_headers,
+                content_type=content_type,
+                signer=canonical_signer,
             )
-            return response.status, body, response.headers.get("Content-Type")
+            return response.status, body, content_type
     except urllib.error.HTTPError as exc:
         try:
             body = read_limited_text(exc)
+            content_type = exc.headers.get("Content-Type")
             reject_upstream_credential_echo(
                 body,
                 basic_auth=basic_auth,
                 request_payload=payload,
                 canonical_headers=canonical_headers,
+                content_type=content_type,
+                signer=canonical_signer,
             )
-            return exc.code, body, exc.headers.get("Content-Type")
+            return exc.code, body, content_type
         finally:
             exc.close()
 
@@ -2358,7 +2707,9 @@ def bounded_read_proxy_query(
         raise ValueError("direction must be outbound or inbound")
     if "network" in query_pairs:
         values = query_pairs["network"]
-        if len(values) != 1 or values[0] not in {"ethereum-mainnet", "bsc-mainnet", "ton-mainnet"}:
+        if len(values) != 1 or values[0] not in {
+            "ethereum-mainnet", "bsc-mainnet", "ton-mainnet", "ton-testnet",
+        }:
             raise ValueError("network must be a canonical SCCP network name")
     return query_dict_from_pairs(query_pairs)
 
@@ -3064,19 +3415,40 @@ SENSITIVE_FREEFORM_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SENSITIVE_CLI_FLAG_RE = re.compile(r"""(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,64})(?:=|\s+)""")
+# A quoted value includes escaped pairs and newlines. The alternatives have
+# disjoint first characters and possessive runs never revisit a prefix.
+# A missing terminator (even after a dangling escape) consumes the remainder.
+SENSITIVE_DIAGNOSTIC_QUOTED_VALUE = (
+    r'''"(?:[^"\\]++|\\[\s\S])*+(?:"|\\?\Z)'''
+    r"""|'(?:[^'\\]++|\\[\s\S])*+(?:'|\\?\Z)"""
+)
 SENSITIVE_DIAGNOSTIC_ASSIGNMENT_RE = re.compile(
     (
         r"""(?<![A-Za-z0-9_-])"""
-        r"""(?P<key>private[_ -]?key|secret|mnemonic|api[_ -]?token|access[_ -]?token|"""
+        r"""(?P<key>(?P<quote>["'])?(?:private[_ -]?key|secret|mnemonic|api[_ -]?token|access[_ -]?token|"""
         r"""refresh[_ -]?token|api[_ -]?key|authorization|bearer[_ -]?token|client[_ -]?secret|"""
-        r"""token|password|passphrase)"""
-        r"""(?P<sep>\s*[:=]\s*|\s+)"""
-        r"""(?P<value>"[^"]*"|'[^']*'|[^\s,;)}\]]+)"""
+        r"""token|password|passphrase)(?(quote)(?P=quote)(?=\s*+[:=])))"""
+        r"""(?P<sep>\s*+[:=]\s*+|\s++)"""
+        rf"""(?P<value>{SENSITIVE_DIAGNOSTIC_QUOTED_VALUE}|[^\s,;)\x7d\]]++)"""
     ),
     re.IGNORECASE,
 )
+# Do not let a public flag consume a following sensitive flag in its text.
+# The original flag spelling and length guard still apply. Under IGNORECASE,
+# dotless i and long s also match [A-Za-z] but disappear in key normalization.
+SENSITIVE_DIAGNOSTIC_FLAG_KEYS = (
+    "privatekey", "secret", "mnemonic", "token", "accesstoken", "refreshtoken",
+    "apitoken", "apikey", "authorization", "bearertoken", "clientsecret", "password", "passphrase",
+)
+SENSITIVE_DIAGNOSTIC_FLAG_SKIP = r"(?-i:[_\u0131\u017f-]*+)"
+SENSITIVE_DIAGNOSTIC_FLAG_PATTERN = "|".join(
+    SENSITIVE_DIAGNOSTIC_FLAG_SKIP.join(key) for key in SENSITIVE_DIAGNOSTIC_FLAG_KEYS
+)
 SENSITIVE_DIAGNOSTIC_CLI_FLAG_VALUE_RE = re.compile(
-    r"""(?<![A-Za-z0-9_-])(?P<flag>--?[A-Za-z][A-Za-z0-9_-]{0,64})(?P<sep>=|\s+)(?P<value>[^\s,;)}\]]+)""",
+    r"""(?<![A-Za-z0-9_-])(?P<flag>--?(?=[A-Za-z][A-Za-z0-9_-]{0,64}(?:=|\s))"""
+    rf"""{SENSITIVE_DIAGNOSTIC_FLAG_SKIP}(?:{SENSITIVE_DIAGNOSTIC_FLAG_PATTERN}){SENSITIVE_DIAGNOSTIC_FLAG_SKIP})"""
+    r"""(?P<sep>=\s*+|\s++)"""
+    rf"""(?P<value>{SENSITIVE_DIAGNOSTIC_QUOTED_VALUE}|[^\s,;)\x7d\]]++)""",
     re.IGNORECASE,
 )
 SENSITIVE_DIAGNOSTIC_QUERY_VALUE_RE = re.compile(
@@ -3087,15 +3459,27 @@ SENSITIVE_DIAGNOSTIC_QUERY_VALUE_RE = re.compile(
     ),
     re.IGNORECASE,
 )
-SENSITIVE_DIAGNOSTIC_BEARER_VALUE_RE = re.compile(
-    r"""(?P<prefix>\b(?:authorization\s*[:=]?\s*)?Bearer\s+)(?P<value>[^\s,;)}\]]+)""",
+SENSITIVE_DIAGNOSTIC_AUTH_VALUE_RE = re.compile(
+    # Basic also occurs in ordinary prose. Require an authorization field
+    # (including Proxy-Authorization) and a credential on the same line.
+    r"""(?P<prefix>\b(?:(?:authorization\s*+(?:[:=]\s*+)?)?Bearer\s++"""
+    r"""|authorization(?:["']?[ \t]*+[:=][ \t]*+|[ \t]++)"""
+    r"""(?P<opening>["'])?Basic[ \t]++(?!(?P=opening))))"""
+    # Preserve surrounding quotes for subsequent passes. Consume escaped
+    # quotes as a unit so removing a backslash cannot expose a false end.
+    rf"""(?P<value>{SENSITIVE_DIAGNOSTIC_QUOTED_VALUE}|(?:\\["'\\]|[^\s,;)\x7d\]"'])++)""",
     re.IGNORECASE,
 )
 
 
+def _normalized_request_key(key: object) -> str:
+    # Match both UIs and the structured evidence redactor. Only classify
+    # field names here. Do not rewrite the original keys or their values.
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
 def sensitive_request_key(key: object) -> bool:
-    normalized = "".join(char for char in str(key).lower() if char.isalnum())
-    return normalized in SENSITIVE_REQUEST_KEYS
+    return _normalized_request_key(key) in SENSITIVE_REQUEST_KEYS
 
 
 def string_contains_sensitive_key(raw_value: str) -> bool:
@@ -3159,7 +3543,7 @@ def redact_diagnostic_text(message: str) -> str:
         redacted,
         flags=re.IGNORECASE,
     )
-    redacted = SENSITIVE_DIAGNOSTIC_BEARER_VALUE_RE.sub(
+    redacted = SENSITIVE_DIAGNOSTIC_AUTH_VALUE_RE.sub(
         lambda match: f"{match.group('prefix')}[redacted]",
         redacted,
     )
@@ -3168,10 +3552,10 @@ def redact_diagnostic_text(message: str) -> str:
         key = match.group("key")
         separator = match.group("sep")
         value = match.group("value").strip("\"'")
-        normalized_key = "".join(char for char in str(key).lower() if char.isalnum())
+        normalized_key = _normalized_request_key(key)
         separator_is_assignment = ":" in separator or "=" in separator
-        if normalized_key == "authorization":
-            if value.lower() == "bearer":
+        if normalized_key == "authorization" and not match.group("quote"):
+            if value.lower() == "bearer" or match.group("value").lower() == "basic":
                 return match.group(0)
         if normalized_key in {"secret", "mnemonic", "token", "password", "passphrase", "authorization"}:
             if not separator_is_assignment:
@@ -3195,6 +3579,40 @@ def redact_diagnostic_text(message: str) -> str:
         redacted,
     )
     return redacted
+
+
+def console_line_safe(signers: dict[str, SignerBinding], line: str) -> bool:
+    """Screen a complete formatted record, including its terminating newline."""
+    try:
+        raw = line.encode("utf-8")
+        if len(raw) > MAX_UPSTREAM_RESPONSE_BYTES:
+            return False
+        views = (raw, urllib.parse.unquote_to_bytes(raw),
+                 urllib.parse.unquote_to_bytes(raw.replace(b"+", b" ")))
+        for signer in signers.values():
+            config = {"account": {"private_key": signer.private_key}}
+            if signer.basic_auth is not None:
+                login, password = signer.basic_auth
+                config["basic_auth"] = {"web_login": login, "password": password}
+            for view in dict.fromkeys(views):
+                assert_output_has_no_credentials(view, config, secret_files=[], protect_prefixes=True)
+    except (ConfigError, ValueError):
+        return False
+    return True
+
+
+def emit_access_log(signers: dict[str, SignerBinding], line: str) -> None:
+    if console_line_safe(signers, line):
+        sys.stderr.write(line)
+
+
+def print_startup(signers: dict[str, SignerBinding], message: str, *, error: bool = False) -> None:
+    line = message + "\n"
+    if console_line_safe(signers, line):
+        if error:
+            sys.stderr.write(line)
+        else:
+            sys.stdout.write(line)
 
 
 def redact_access_log_message(message: str) -> str:
@@ -3239,8 +3657,8 @@ def redact_sensitive_request_value(value: Any) -> Any:
     if isinstance(value, dict):
         redacted: dict[str, Any] = {}
         for key, entry in value.items():
-            normalized = "".join(char for char in str(key).lower() if char.isalnum())
-            if sensitive_request_key(key):
+            normalized = _normalized_request_key(key)
+            if normalized in SENSITIVE_REQUEST_KEYS:
                 redacted[key] = "[redacted]"
             elif normalized in LARGE_SIGNING_REQUEST_KEYS and isinstance(entry, str):
                 redacted[key] = f"[omitted-base64:{len(entry)}]"
@@ -3371,6 +3789,20 @@ def build_proxy_result(
         "response_text": response_text,
         "signer": signer_snapshot(signer),
     }
+    if protected_keys(signer) or protected_logins(signer):
+        # Queries may include fields omitted from the forwarded URL. Use
+        # the browser's JSON escaping for the visible request fields.
+        try:
+            echo = json.dumps(
+                (environment, mode, torii_url, path, query, result["request"]),
+                indent=2, sort_keys=False,
+            ).encode("utf-8")
+            require_json_seed_free(signer, echo)
+            for login in protected_logins(signer):
+                require_basic_request_free(
+                    login, f"{torii_url.rstrip('/')}{path}", encoded_payload=echo)
+        except (TypeError, ValueError, RecursionError):
+            raise ConnectionError("Torii request failed.") from None
     error_code = extract_error_code(response_json, response_text)
     if error_code:
         result["error_code"] = error_code
@@ -3388,6 +3820,17 @@ def build_proxy_result(
 
 class ContractConsoleHandler(BaseHTTPRequestHandler):
     server_version = "SoraSwapContractConsole/0.1"
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if not local_request_allowed(self):
+            send_browser_error(self, HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        send_browser_error(self, code)
 
     @property
     def state(self) -> ContractConsoleState:
@@ -3437,9 +3880,10 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
                 basic_auth=signer.basic_auth,
                 timeout=timeout,
                 canonical_signer=signer,
+                environment=environment,
             )
-        except (OSError, ValueError) as exc:
-            raise ConnectionError(f"failed to reach {torii_url}{path}: {exc}") from exc
+        except (OSError, ValueError, HTTPException):
+            raise ConnectionError("Torii request failed.") from None
 
         return build_proxy_result(
             environment=environment,
@@ -3660,7 +4104,7 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": sensitive_key_error})
             return
 
-        environment = str(body.get("environment") or "").strip()
+        environment = body.get("environment", "")
         contract_address = str(body.get("contract_address") or "").strip()
         entrypoint = str(body.get("entrypoint") or "").strip()
         if not environment or not contract_address or not entrypoint:
@@ -3689,7 +4133,7 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
             )
             return
 
-        authority = str(body.get("authority") or signer.authority or "").strip()
+        authority = body.get("authority", signer.authority)
         if not authority:
             json_response(
                 self,
@@ -3800,7 +4244,7 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": sensitive_key_error})
             return
 
-        environment = str(body.get("environment") or "").strip()
+        environment = body.get("environment", "")
         if not environment:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "environment is required"})
             return
@@ -3820,7 +4264,7 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
             )
             return
 
-        authority = str(body.get("authority") or signer.authority or "").strip()
+        authority = body.get("authority", signer.authority)
         if not authority:
             json_response(
                 self,
@@ -3990,7 +4434,8 @@ class ContractConsoleHandler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        sys.stderr.write(f"[contract-console] {self.address_string()} - {redact_access_log_message(fmt % args)}\n")
+        line = f"[contract-console] {self.address_string()} - {redact_access_log_message(fmt % args)}\n"
+        emit_access_log(self.state.signers, line)
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -4047,7 +4492,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         for issue in evidence_issues:
-            print(f"  - {issue}", file=sys.stderr)
+            print_startup(signers, f"  - {issue}", error=True)
         print(
             "Unset the public mutation consent flag for read-only use, or refresh the public evidence.",
             file=sys.stderr,
@@ -4057,11 +4502,12 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), ContractConsoleHandler)
     server.state = state  # type: ignore[attr-defined]
 
-    print(f"SoraSwap contract console listening on http://{args.host}:{args.port}")
+    print_startup(signers, f"SoraSwap contract console listening on http://{args.host}:{args.port}")
     for environment in state.list_environments():
         env_record = state.load_environment(environment)
         signer = env_record["signer"]
-        print(
+        print_startup(
+            signers,
             f"  - {environment}: {len(env_record['contracts'])} contract(s), "
             f"torii={env_record.get('torii_url') or 'unconfigured'}, "
             f"signer={'yes' if signer.get('configured') else 'no'}"
@@ -4069,7 +4515,7 @@ def main(argv: list[str] | None = None) -> int:
             f"call-enabled={'yes' if signer.get('call_enabled') else 'no'}"
         )
         for warning in signer.get("warnings") or []:
-            print(f"      warning: {warning}")
+            print_startup(signers, f"      warning: {warning}")
 
     try:
         server.serve_forever()

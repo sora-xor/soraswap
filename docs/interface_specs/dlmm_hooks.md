@@ -30,7 +30,7 @@ Notes:
 - Assets, custody, router, and guardian are immutable after `hajimari(...)`.
 - `schedule_twamm(...)` is the canonical TWAMM scheduling entrypoint. It escrows the full input amount into the hook-manager contract subject before trigger execution can route slices.
 - `soraswap_twamm_tick` is a bounded pre-commit trigger. Each tick handles at most `max_orders_per_tick` due orders and routes their slices through the bound DLMM router with the hook-manager contract subject as custody/trader.
-- TWAMM enforces `min_total_out` across the full order: intermediate slices use proportional floors and the final slice carries any rounded remainder, so an order finishes only if its executed output reaches the aggregate minimum. Cancelled and removed orders may still claim already executed output.
+- TWAMM calculates each slice's minimum as `min_total_out * amount_in / total_in`, rounded down once at 28 fractional digits. The final slice must also cover any remaining shortfall against `min_total_out`. Cancelled and removed orders may still claim already executed output.
 
 ## TWAMM orders
 
@@ -51,6 +51,8 @@ Admission (`schedule_twamm`):
 - The custody account cannot place an order. A transfer of a positive amount from an account to itself is refused with `CustodySelfTransfer`, for escrow, refunds and payouts alike, so no recorded amount goes without its transfer.
 
 Tick (`native_twamm_tick`):
+- `configure_trigger_twamm` accepts a `max_orders_per_tick` of 1 to 16 (`InvalidMaxOrders`). The tick after a failed one marks a whole batch of orders in one call, and a larger batch can exhaust the memory of that call and stop TWAMM.
+- By calculation, not measured on a network, one routed order costs about 10.5 million gas in nested-call charges out of a block budget of 50 million. A value above 4 can therefore exceed the budget when that many orders are due, and the tick then falls back to the one-order-at-a-time recovery described below.
 - A tick is due `cadence_slots` after the last committed tick. `configure_trigger_twamm` and `exit_withdrawal_only` restart that clock at the current slot.
 - The scan starts at a cursor that persists across ticks and moves past every order a tick handles, wrapping over the 64 slots. Orders not yet due are passed over without being counted. Over committed ticks every due order is handled within `ceil(live orders / max_orders_per_tick)` ticks.
 - The scan stops once it has passed every slot that was occupied when the tick began, and a tick with no live order does not scan. This changes the cost of a tick, not the orders it handles or where the cursor ends.
@@ -60,7 +62,7 @@ Tick (`native_twamm_tick`):
 - A skip does not move the order's `next_slot`; the order is due again the next time the cursor reaches it.
 
 Rejections inside the router or pool. Kotodama cannot catch a rejection raised in a nested call, and the quote itself rejects when the pool cannot fill the whole slice (no liquidity on that side, a partial fill, an output that rounds to zero). Such a rejection rolls back the whole tick. The damage is bounded as follows:
-- A tick that runs later than the slot it was due at concludes that the tick before it did not commit. It makes no router call. It handles the due orders from the same cursor, marks each as a suspect, counts one skip for each, moves the cursor past them and commits.
+- A late tick makes no router call. It starts from the same cursor and counts only orders already due at the missed tick's scheduled height. It marks each routable order in that batch as a suspect, counts a skip and moves the cursor past it. An order that became due later keeps its skip count and waits for the next routing tick.
 - A suspect is attempted in a tick of its own. If its quote returns, the mark is cleared. If that tick is rolled back too, the next tick counts one more skip for that order alone and moves on.
 - An order that always rejects therefore costs two ticks each time the cursor reaches it and delays no other order beyond that. Its skips accumulate until anyone can remove it.
 - A block in which the host does not run the trigger is read the same way and costs one tick that marks instead of routing.
@@ -69,7 +71,7 @@ Removal (`remove_stale_twamm`, callable by anyone): once an order's consecutive-
 
 ## Limit orders and hook policy
 
-Limit orders escrow nothing: `place_limit_order` records the request and `record_execution` records fills reported by the owner. `HookPhase` and `HookMaxFeePips` are stored for readers and are not enforced by this contract.
+Limit orders do not escrow funds. `place_limit_order` records the request and `record_execution` records fills reported by the hook manager owner. Each fill needs positive input within the remaining order size (`InvalidAmount`) and positive output (`InsufficientOutput`). Cumulative output must reach `min_out * executed_in / amount_in`, rounded up to 28 fractional digits. The calculation credits earlier price improvements and enforces the full minimum at completion. A shortfall returns `InsufficientOutput` and leaves both totals unchanged. `HookPhase` and `HookMaxFeePips` are informational.
 
 ## Permissions
 

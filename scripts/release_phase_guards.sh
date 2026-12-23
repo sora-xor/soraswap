@@ -265,13 +265,14 @@ try:
 except (OSError, tarfile.TarError, UnicodeError):
     fail("rollout archive is not a readable canonical gzip tar archive")
 
-freshness_inputs = [
-    root / "Cargo.toml",
-    root / "Cargo.lock",
-    root / "crates" / "iroha_kagami",
-    root / "crates" / "iroha_swarm",
-    root / "crates" / "iroha_test_samples",
-]
+# Match the local Kagami build inputs. For a signed candidate the executable
+# itself must be current, even if Cargo refreshed its dep-info later.
+freshness_inputs = [root / "Cargo.toml", root / "Cargo.lock"]
+freshness_inputs.extend(root / "crates" / crate for crate in (
+    "iroha_data_model", "iroha_crypto", "iroha_model_base", "norito",
+    "iroha_kagami", "iroha_swarm", "iroha_test_samples", "iroha", "iroha_contract_deploy",
+    "iroha_core", "iroha_config", "iroha_deploy", "iroha_genesis", "ivm", "ivm_abi",
+))
 for source in freshness_inputs:
     if not source.exists():
         continue
@@ -2353,63 +2354,37 @@ release_phase_guard_require_smoke_readonly_verification() {
   fi
 }
 
+perps_smoke_evidence_valid() {
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_perps.py" "$1"
+}
+
 release_phase_guard_require_smoke_perps_liquidation() {
-  local prefix="$1"
-  local env="$2"
-  local artifact="$3"
-
-  release_phase_guard_require_condition "$prefix" "$env" "$artifact" \
-    "mutating smoke must prove automatic perps liquidation evidence" \
-    'def has_tx($key):
-        (.tx_hashes[$key] // "") as $tx
-        | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-      def positive_number:
-        type == "number" and . > 0;
-      def collateral_pool_state:
-        (.view_results.perps_collateral_pool // null) as $value
-        | (($value | type) == "array")
-          and (($value | length) >= 4)
-          and (($value[0] | type) == "string" and length > 0)
-          and all($value[1:][]; type == "number");
-      def has_liquidated_pass:
-        any([
-          .view_results.perps_liquidation_state,
-          .view_results.perps_liquidation_queue_state,
-          .view_results.perps_liquidation_recovery_state,
-          .view_results.perps_liquidation_requeue_state,
-          .view_results.perps_liquidation_execute_state
-        ][]; ((.[3] // null) | positive_number) and ((.[6] // null) | positive_number))
-        or (
-          ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-          and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-          and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)
-        );
-
-      has_tx("perps_liquidation_queue_pass")
-      and has_tx("perps_liquidation_recovery_pass")
-      and has_tx("perps_liquidation_requeue_pass")
-      and has_tx("perps_liquidation_execute_pass")
-      and has_tx("perps_pause_trigger_lifecycle")
-      and has_tx("perps_restore_trigger_lifecycle")
-      and collateral_pool_state
-      and has_liquidated_pass
-      and ((.view_results.perps_liquidation_position_state[1] // null) == 4)
-      and ((.view_results.perps_liquidation_position_liquidation_state[1] // null) | positive_number)
-      and ((.view_results.perps_liquidation_position_liquidation_state[2] // null) | positive_number)'
+  local prefix="$1" artifact="$3"
+  release_phase_guard_require_json "$prefix" "$artifact" || return 1
+  if ! perps_smoke_evidence_valid public < "$artifact"; then
+    echo "$prefix: evidence guard failed for ${artifact:t}: mutating smoke must prove automatic perps liquidation evidence" >&2
+    release_phase_guard_print_details "$artifact"
+    return 1
+  fi
 }
 
 first_release_smoke_evidence_valid() {
+  local report
+  report="$(cat)" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_n3x.py" <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_automation.py" --evidence <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_referral.py" <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_farm.py" <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_cover.py" evidence <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_epoch_auction.py" <<<"$report" || return 1
   jq -e '
     def has_tx($root; $key):
       ($root.tx_hashes[$key] // "") as $tx
       | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-    def has_trigger_tx($root; $key):
-      ($root.tx_hashes[$key] // "") as $tx
-      | (($tx | type) == "string"
-        and (
-          ($tx | test("^[0-9a-fA-F]{64}$"))
-          or ($tx | test("^hash:[0-9a-fA-F]{64}#[0-9a-fA-F]+$"))
-        ));
+    def distinct_tx($root; $key):
+      $root.tx_hashes[$key] as $hash
+      | has_tx($root; $key) and ($hash | length == 64 and . != ("0" * 64))
+        and ([$root.tx_hashes[] | strings | select(ascii_downcase == ($hash | ascii_downcase))] | length == 1);
     def numeric_scalar($root; $key):
       ($root.view_results[$key] // null) | type == "number";
     def numeric_array($root; $key; $arity):
@@ -2417,6 +2392,17 @@ first_release_smoke_evidence_valid() {
       | (($value | type) == "array")
         and (($value | length) == $arity)
         and all($value[]; type == "number");
+    def settled_escrow($root):
+      # The trigger CLI emits a plain transaction hash. Opening and settling
+      # are separate transactions, neither interchangeable with another call.
+      all(["conditional_escrow_open", "conditional_escrow_execute_trigger"][]; distinct_tx($root; .))
+        # The final slot also records refunds. Only accepted status 2 proves
+        # settlement of the default five USDT under condition seven.
+        and numeric_array($root; "conditional_escrow_state"; 6)
+        and ($root.view_results.conditional_escrow_state
+          | .[0:2] == [1,5] and .[3:5] == [7,2]
+            and (.[2] | . == floor) and (.[5] | . > 0 and . == floor)
+            and .[5] <= .[2]);
     def options_factory_config($root):
       ($root.view_results.options_factory_config // null) as $value
       | (($value | type) == "array")
@@ -2424,6 +2410,26 @@ first_release_smoke_evidence_valid() {
         and all($value[0:3][]; type == "string" and length > 0)
         and ($value[1] != $value[2])
         and all($value[3:][]; type == "number");
+    def option_round($root; $product; $kind):
+      ("options_factory_" + $product) as $prefix
+      | $root.view_results[$prefix + "_series"] as $series
+      | $root.view_results[$prefix + "_position"] as $position
+      | $root.expectations["expected_options_" + $product + "_payout"] as $payout
+      | numeric_array($root; $prefix + "_series"; 10)
+        and numeric_array($root; $prefix + "_position"; 9)
+        and $series[:2] == [1,$kind] and $series[5:7] == [0,0]
+        and (if $kind == 1 then $series[9] == 0 else $series[9] > 0 end)
+        and $position[:3] == [1,$kind,$kind]
+        and $position[3] > 0 and $position[3] <= $series[2] and $position[4] > 0
+        and $payout >= 0 and $position[5:] == [0,2,$payout,1];
+    def option_transactions($root):
+      all(["options_fund_shout_collateral", "options_buy_shout",
+           "options_publish_shout_mark", "options_publish_shout_final_mark", "options_exercise_shout",
+           "options_fund_outperformance_collateral", "options_buy_outperformance",
+           "options_settle_outperformance_series", "options_exercise_outperformance"][];
+          distinct_tx($root; .))
+      and all(["options_renew_shout", "options_renew_outperformance"][];
+          $root.tx_hashes[.] == null or distinct_tx($root; .));
 
     . as $root
     | all([
@@ -2437,43 +2443,24 @@ first_release_smoke_evidence_valid() {
       "launchpad_claim_allocation",
       "launchpad_finalize_activation",
       "launchpad_refund_allocation",
-      "referral_bind_parent",
-      "referral_bind",
-      "referral_accrue",
-      "referral_claim",
-      "referral_parent_claim",
       "farms_fund_rewards",
       "farms_stake",
+      "farms_sync_claim_slot",
       "farms_claim",
+      "farms_sync_unstake_slot",
       "farms_unstake",
+      "perps_publish_entry_oracle",
       "perps_open_position",
+      "perps_publish_funding_oracle",
       "perps_sync_funding",
       "perps_add_margin",
+      "perps_publish_remove_oracle",
       "perps_remove_margin",
+      "perps_publish_close_oracle",
       "perps_close_position",
-      "perps_open_liquidation_position",
-      "options_buy_shout",
-      "options_publish_shout_mark",
-      "options_publish_shout_final_mark",
-      "options_exercise_shout",
-      "options_buy_outperformance",
-      "options_settle_outperformance_series",
-      "options_exercise_outperformance",
-      "cover_register_policy",
-      "cover_trigger_1",
-      "cover_trigger_2",
-      "cover_trigger_3",
-      "cover_route_claim",
-      "automation_enqueue",
-      "automation_assign_executor",
-      "automation_dispatch",
-      "automation_pause",
-      "automation_resume",
-      "automation_retry",
-      "automation_retry_dispatch",
-      "automation_complete_run",
-      "conditional_escrow_open"
-    ][]; has_tx($root; .))
+      "perps_publish_liquidation_entry_oracle",
+      "perps_open_liquidation_position"
+    ][]; distinct_tx($root; .))
     and ($root.view_results.launchpad_token_creation as $launch
       | $launch.transaction_hash == $root.tx_hashes.launchpad_create_token_sale
       and ($launch.sale | type == "string" and length > 0)
@@ -2484,38 +2471,20 @@ first_release_smoke_evidence_valid() {
       and $launch.definition.balance_scope_policy == "Global"
       and ($launch.definition.total_quantity | tostring) == "150"
       and $launch.factory_balance == "125" and $launch.surplus_balance == "25")
-    and has_trigger_tx($root; "conditional_escrow_execute_trigger")
-    and numeric_scalar($root; "n3x_quote_mint")
-    and numeric_scalar($root; "n3x_quote_redeem")
+    and settled_escrow($root)
     and numeric_scalar($root; "dlmm_router_quote_bin")
-    and numeric_array($root; "n3x_mirror_state"; 12)
     and numeric_array($root; "dlmm_router_mirror_state"; 3)
     and ($root.view_results.dlmm_router_mirror_state | .[0] == 1 and .[2] == 0)
     and numeric_array($root; "dlmm_pool_mirror_state"; 13)
     and numeric_array($root; "launchpad_mirror_sale"; 13)
     and numeric_array($root; "launchpad_mirror_sale_accounting"; 4)
     and numeric_array($root; "launchpad_activation_state"; 2)
-    and numeric_array($root; "referral_mirror_member"; 13)
-    and numeric_array($root; "farms_mirror_position"; 8)
+    and $root.tx_hashes.farms_init_only_config == null
     and options_factory_config($root)
-    and numeric_array($root; "options_factory_shout_series"; 10)
-    and numeric_array($root; "options_factory_outperformance_series"; 10)
-    and numeric_array($root; "options_factory_automation"; 7)
-    and numeric_array($root; "options_factory_shout_position"; 9)
-    and numeric_array($root; "options_factory_outperformance_position"; 9)
-    and numeric_array($root; "cover_policy_state"; 12)
-    and ($root.view_results.cover_policy_state as $policy
-      | $policy[5] == 3 and $policy[8] == 3
-      and ($policy[10] | . >= 3 and . == floor)
-      and ($root.tx_hashes | has("cover_trigger_4"))
-      and (if $policy[10] == 3 then $root.tx_hashes.cover_trigger_4 == null
-           else has_tx($root; "cover_trigger_4") end)
-      and ([$root.tx_hashes | .cover_trigger_1, .cover_trigger_2, .cover_trigger_3, .cover_trigger_4]
-           | map(select(. != null) | ascii_downcase)
-           | length == (unique | length)))
-    and numeric_array($root; "automation_mirror_job"; 11)
-    and numeric_array($root; "conditional_escrow_state"; 6)
-    and numeric_array($root; "epoch_auction_state"; 11)' >/dev/null
+    and option_transactions($root)
+    and option_round($root; "shout"; 1)
+    and option_round($root; "outperformance"; 2)
+    and numeric_array($root; "options_factory_automation"; 7)' <<<"$report" >/dev/null
 }
 
 release_phase_guard_require_smoke_first_release_mutations() {
@@ -2526,6 +2495,106 @@ release_phase_guard_require_smoke_first_release_mutations() {
     release_phase_guard_print_details "$artifact"
     return 1
   fi
+}
+
+# A supply change alone can also come from report_nav. Require the actual
+# settled request, its fixed terms and separate transactions for all four calls.
+release_smoke_rwa_valid() {
+  jq -se --argjson enabled "$1" '
+    select(length == 1) | .[0]
+    | .tx_hashes as $tx
+    | ["rwa_issue_lot", "rwa_report_nav", "rwa_request_redemption", "rwa_settle_redemption"] as $steps
+    | if $enabled then
+        [$tx[] | strings | ascii_downcase] as $hashes
+        | all($steps[];
+            $tx[.] as $hash
+            | ($hash | type == "string" and length == 64 and test("^[0-9a-fA-F]{64}$") and . != ("0" * 64))
+              and ([$hashes[] | select(. == ($hash | ascii_downcase))] | length == 1))
+          and .view_results.rwa_market_state == [1,105,800,1]
+          and .view_results.rwa_redemption_state == [1,100,10500,2]
+          and (.view_results.rwa_redemption_terms | type == "array" and length == 3
+            and .[:2] == [105,10500] and (.[2] | type == "number" and . > 0 and . == floor))
+      else
+        all($steps[]; $tx[.] == null)
+          and .view_results.rwa_market_state == [0,0,0,0]
+          and .view_results.rwa_redemption_state == null
+          and .view_results.rwa_redemption_terms == null
+      end
+  ' >/dev/null
+}
+
+# Reports carry the exact declared variant and the committed entrypoint hash.
+# Transport diagnostics and repeated hashes cannot stand in for separate probes.
+release_smoke_rejections_valid() {
+  jq -e --argjson rwa "$1" '
+    .rejection_evidence as $evidence
+    | [.tx_hashes[] | strings | ascii_downcase] as $successes
+    | ({
+        intent_replay: "IntentSettlementRouter::IntentError::IntentAlreadyExists (3)",
+        vault_share_asset_already_bound: "VaultManager::VaultError::ShareAssetAlreadyBound (22)",
+        vault_share_asset_is_underlying: "VaultManager::VaultError::ShareAssetIsUnderlying (26)",
+        unregistered_operator: "OperatorRegistry::OperatorError::OperatorMissing (1)",
+        unhealthy_margin_withdraw: "PortfolioMargin::MarginError::MarginUnhealthy (13)",
+        disabled_dlmm_hook: "DlmmHookManager::DlmmHookManagerError::HookDisabled (15)"
+      } + (if $rwa then {duplicate_rwa_issue: "RwaMarket::RwaError::MarketAlreadyExists (3)"} else {} end))
+    | [to_entries[] | . as $probe
+        | $evidence[$probe.key] as $record
+        | ($probe.value + " tx=") as $prefix
+        | if ($record | type == "string" and startswith($prefix))
+          then ($record | ltrimstr($prefix)) else "" end] as $hashes
+    | ($rwa or $evidence.duplicate_rwa_issue == "")
+      and all($hashes[]; length == 64 and test("^[0-9a-f]{64}$") and . != ("0" * 64))
+      and ($hashes | unique | length) == ($hashes | length)
+      and ($hashes - $successes) == $hashes
+  ' >/dev/null
+}
+
+release_smoke_primitive_evidence_valid() {
+  local rwa_enabled="$1" report
+  report="$(cat)" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_vault.py" evidence <<<"$report" || return 1
+  python3 "$SORASWAP_RELEASE_GUARDS_SOURCE_DIR/smoke_amounts.py" margin-evidence <<<"$report" || return 1
+  jq -e '
+    def has_tx($key):
+      .tx_hashes[$key] as $tx
+      | ($tx | type == "string" and length == 64 and test("^[0-9a-fA-F]{64}$") and . != ("0" * 64))
+        and ([.tx_hashes[] | strings | select(ascii_downcase == ($tx | ascii_downcase))] | length == 1);
+    def positive_number:
+      type == "number" and . > 0;
+    has_tx("intent_open")
+    and has_tx("intent_fill")
+    and has_tx("vault_deposit")
+    and has_tx("vault_request_redeem")
+    and has_tx("vault_claim_redeem")
+    and has_tx("operator_register")
+    and has_tx("operator_bond")
+    and has_tx("operator_heartbeat")
+    and has_tx("operator_accrue_fees")
+    and has_tx("operator_claim_fees")
+    and has_tx("margin_register_market")
+    and has_tx("margin_deposit_collateral")
+    and has_tx("margin_approve_exposure")
+    and has_tx("margin_lock_exposure")
+    and has_tx("margin_liquidate_account")
+    and has_tx("dlmm_configure_hook")
+    and has_tx("dlmm_place_limit_order")
+    and has_tx("dlmm_schedule_twamm")
+    and has_tx("dlmm_record_hook_execution")
+    and (.view_results.intent_state[0:5] == [1,2,10,9,30])
+    and ((.view_results.intent_state[5] // null) | positive_number)
+    and (.view_results.intent_state[6:] == [1,1,10,0.03])
+    and (.view_results.operator_state == [1,100,125,8000,11,0,0])
+    and (.view_results.margin_account_health == [1,0,0,10000,1])
+    and (.view_results.dlmm_hook_quote == [20,18,20,19,1])
+    and (.expectations.twamm_start_slot as $start
+      | ($start | type == "number" and . > 0 and . == floor)
+      and (.view_results.twamm_order_state | type == "array" and length == 9 and .[7] == 4
+        and ((. == [1,20,20,0,0,0,$start,4,1])
+          or (.[0:4] == [1,20,0,20] and (.[4] | type == "number" and . >= 18)
+            and .[5] == 0 and (.[6] | type == "number" and . == floor and . >= $start + 4) and .[8] == 3))))
+  ' <<<"$report" >/dev/null || return 1
+  release_smoke_rwa_valid "$rwa_enabled" <<<"$report" || return 1
+  release_smoke_rejections_valid "$rwa_enabled" <<<"$report"
 }
 
 release_phase_guard_require_smoke_primitive_mutations() {
@@ -2549,75 +2618,10 @@ release_phase_guard_require_smoke_primitive_mutations() {
     return 1
   fi
 
-  release_phase_guard_require_condition "$prefix" "$env" "$artifact" \
-    "mutating smoke must prove 2026 primitive mutation and rejection evidence" \
-    'def has_tx($key):
-        (.tx_hashes[$key] // "") as $tx
-        | (($tx | type) == "string" and ($tx | test("^[0-9a-fA-F]{64}$")));
-      def has_no_tx($key):
-        (has_tx($key) | not);
-      def positive_number:
-        type == "number" and . > 0;
-      def rwa_release_enabled:
-        (.release_modes.rwa // false) == true;
-      def rwa_completed:
-        has_tx("rwa_issue_lot")
-        and has_tx("rwa_report_nav")
-        and has_tx("rwa_request_redemption")
-        and has_tx("rwa_settle_redemption")
-        and ((.rejection_evidence.duplicate_rwa_issue // "") | length > 0)
-        and (.view_results.rwa_market_state == [1,105,800,1]);
-      def rwa_not_launched:
-        has_no_tx("rwa_issue_lot")
-        and has_no_tx("rwa_report_nav")
-        and has_no_tx("rwa_request_redemption")
-        and has_no_tx("rwa_settle_redemption")
-        and ((.rejection_evidence.duplicate_rwa_issue // "") | length == 0)
-        and (.view_results.rwa_market_state == [0,0,0,0]);
-
-      has_tx("intent_open")
-      and has_tx("intent_fill")
-      and ((.rejection_evidence.vault_share_asset_already_bound // "") | length > 0)
-      and ((.rejection_evidence.vault_share_asset_is_underlying // "") | length > 0)
-      and has_tx("vault_deposit")
-      and has_tx("vault_request_redeem")
-      and has_tx("vault_claim_redeem")
-      and has_tx("operator_register")
-      and has_tx("operator_bond")
-      and has_tx("operator_heartbeat")
-      and has_tx("operator_accrue_fees")
-      and has_tx("operator_claim_fees")
-      and has_tx("margin_register_market")
-      and has_tx("margin_deposit_collateral")
-      and has_tx("margin_lock_exposure")
-      and has_tx("margin_liquidate_account")
-      and has_tx("dlmm_configure_hook")
-      and has_tx("dlmm_place_limit_order")
-      and has_tx("dlmm_schedule_twamm")
-      and has_tx("dlmm_record_hook_execution")
-      and ((.rejection_evidence.intent_replay // "") | length > 0)
-      and ((.rejection_evidence.unregistered_operator // "") | length > 0)
-      and ((.rejection_evidence.unhealthy_margin_withdraw // "") | length > 0)
-      and ((.rejection_evidence.disabled_dlmm_hook // "") | length > 0)
-      and (.view_results.intent_state[0:5] == [1,2,10,9,30])
-      and ((.view_results.intent_state[5] // null) | positive_number)
-      and (.view_results.intent_state[6:] == [1,1,10,0.03])
-      and (.view_results.vault_state_before as $before | .view_results.vault_state as $after
-        | ($before | type == "array" and length == 5 and .[0] == 1)
-        and ($after | type == "array" and length == 5)
-        and $after[0:3] == $before[0:3]
-        and $after[3] == $before[3] + 15
-        and $after[4] == $before[4] + 15)
-      and (.view_results.operator_state == [1,100,125,8000,11,0,0])
-      and (.view_results.margin_account_health == [1,0,0,10000,1])
-      and (if rwa_release_enabled then rwa_completed else rwa_not_launched end)
-      and (.view_results.dlmm_hook_quote == [20,18,20,19,1])
-      and (.expectations.twamm_start_slot as $start
-        | ($start | type == "number" and . > 0 and . == floor)
-        and (.view_results.twamm_order_state | type == "array" and length == 9 and .[7] == 4
-          and ((. == [1,20,20,0,0,0,$start,4,1])
-            or (.[0:4] == [1,20,0,20] and (.[4] | type == "number" and . >= 18)
-              and .[5] == 0 and (.[6] | type == "number" and . == floor and . >= $start + 4) and .[8] == 3))))'
+  if ! release_smoke_primitive_evidence_valid "$rwa_release_enabled_json" <"$artifact"; then
+    echo "$prefix: evidence guard failed for ${artifact:t}: mutating smoke must prove 2026 primitive mutation and rejection evidence" >&2
+    return 1
+  fi
 }
 
 release_phase_guard_require_current_chain() {
@@ -3063,112 +3067,65 @@ release_phase_guard_require_trader_api_prepared_content_cid() {
   fi
 }
 
-release_phase_guard_require_trader_readonly_routes() {
-  local prefix="$1"
-  local env="$2"
-  local artifact="$3"
+# Both the immediate phase guard and the final checklist must reject a
+# failed transfer even if curl received HTTP 200 before the failure.
+release_trader_routes_ok() {
+  jq -e --arg mode "$1" '
+    def required_route_specs:
+      {
+        view_batch: {method: "POST", path: "/v1/contracts/view/batch"},
+        swaps_fills: {method: "GET", path: "/v1/contracts/rollups/swaps/fills", required_query_params: ["authority", "limit"]},
+        swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles", required_query_params: ["authority", "limit", "bucket_secs"]},
+        trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity", required_query_params: ["authority", "limit"]},
+        trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account", required_query_params: ["authority"]}
+      };
 
-  release_phase_guard_require_condition "$prefix" "$env" "$artifact" \
-    "trader readonly must prove all required trader routes returned HTTP 200 with required query parameters" \
-    'def required_route_keys:
-        [
-          "view_batch",
-          "swaps_fills",
-          "swaps_candles",
-          "trader_activity",
-          "trader_account"
-        ];
+    def path_matches($actual; $expected):
+      ($actual == $expected) or ($actual | startswith($expected + "?"));
 
-      def required_route_specs:
-        {
-          view_batch: {method: "POST", path: "/v1/contracts/view/batch"},
-          swaps_fills: {method: "GET", path: "/v1/contracts/rollups/swaps/fills", required_query_params: ["authority", "limit"]},
-          swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles", required_query_params: ["authority", "limit", "bucket_secs"]},
-          trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity", required_query_params: ["authority", "limit"]},
-          trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account", required_query_params: ["authority"]}
-        };
+    def has_query_param($actual; $param):
+      $actual | test("[?&]" + $param + "=[^&#]+");
 
-      def path_matches($actual; $expected):
-        ($actual == $expected) or ($actual | startswith($expected + "?"));
+    def route_matches($actual; $spec):
+      path_matches($actual; $spec.path)
+      and all(($spec.required_query_params // [])[]; has_query_param($actual; .));
 
-      def has_query_param($actual; $param):
-        $actual | test("[?&]" + $param + "=[^&#]+");
+    def all_required_routes_ok($routes):
+      ($routes | type) == "object"
+      and ($routes | keys) == (required_route_specs | keys)
+      and all(required_route_specs | to_entries[];
+        .value as $spec
+        | $routes[.key]
+        | .ok == true and .http_code == 200
+          and .curl_status == 0 and .transport_error == false
+          and .method == $spec.method
+          and route_matches(.path; $spec)
+      );
 
-      def route_matches($actual; $spec):
-        path_matches($actual; $spec.path)
-        and all(($spec.required_query_params // [])[]; has_query_param($actual; .));
-
-      def all_required_routes_ok($routes):
-        ($routes | type) == "object"
-        and ($routes | keys_unsorted) as $keys
-        | (($keys - required_route_keys) | length) == 0
-          and ((required_route_keys - $keys) | length) == 0
-          and all(required_route_keys[];
-            . as $key
-            | (required_route_specs[$key]) as $spec
-            | (($routes[$key] // {}).ok // false) == true
-              and (($routes[$key] // {}).http_code // 0) == 200
-              and (($routes[$key] // {}).method // "") == $spec.method
-              and route_matches((($routes[$key] // {}).path // ""); $spec)
-          );
-
-      ((.route_probes.required_missing // []) | length) == 0
-      and all_required_routes_ok(.route_probes.required_before // {})'
+    .route_probes
+    | .required_missing == []
+      and all_required_routes_ok(.required_before)
+      and ($mode == "readonly" or (
+        $mode == "mutating" and .required_after_missing == []
+        and all_required_routes_ok(.required_after)
+      ))
+  ' >/dev/null
 }
 
-release_phase_guard_require_trader_mutating_routes() {
-  local prefix="$1"
-  local env="$2"
-  local artifact="$3"
+release_phase_guard_require_trader_routes() {
+  local prefix="$1" mode="$2" artifact="$3" description
+  if [[ "$mode" == "readonly" ]]; then
+    description="trader readonly must prove all required trader routes returned HTTP 200 with required query parameters and no transport errors"
+  else
+    description="trader smoke must prove required trader routes before and after mutation with required query parameters and no transport errors"
+  fi
 
-  release_phase_guard_require_condition "$prefix" "$env" "$artifact" \
-    "trader smoke must prove required trader routes before and after mutation with required query parameters" \
-    'def required_route_keys:
-        [
-          "view_batch",
-          "swaps_fills",
-          "swaps_candles",
-          "trader_activity",
-          "trader_account"
-        ];
-
-      def required_route_specs:
-        {
-          view_batch: {method: "POST", path: "/v1/contracts/view/batch"},
-          swaps_fills: {method: "GET", path: "/v1/contracts/rollups/swaps/fills", required_query_params: ["authority", "limit"]},
-          swaps_candles: {method: "GET", path: "/v1/contracts/rollups/swaps/candles", required_query_params: ["authority", "limit", "bucket_secs"]},
-          trader_activity: {method: "GET", path: "/v1/contracts/rollups/trader/activity", required_query_params: ["authority", "limit"]},
-          trader_account: {method: "GET", path: "/v1/contracts/rollups/trader/account", required_query_params: ["authority"]}
-        };
-
-      def path_matches($actual; $expected):
-        ($actual == $expected) or ($actual | startswith($expected + "?"));
-
-      def has_query_param($actual; $param):
-        $actual | test("[?&]" + $param + "=[^&#]+");
-
-      def route_matches($actual; $spec):
-        path_matches($actual; $spec.path)
-        and all(($spec.required_query_params // [])[]; has_query_param($actual; .));
-
-      def all_required_routes_ok($routes):
-        ($routes | type) == "object"
-        and ($routes | keys_unsorted) as $keys
-        | (($keys - required_route_keys) | length) == 0
-          and ((required_route_keys - $keys) | length) == 0
-          and all(required_route_keys[];
-            . as $key
-            | (required_route_specs[$key]) as $spec
-            | (($routes[$key] // {}).ok // false) == true
-              and (($routes[$key] // {}).http_code // 0) == 200
-              and (($routes[$key] // {}).method // "") == $spec.method
-              and route_matches((($routes[$key] // {}).path // ""); $spec)
-          );
-
-      ((.route_probes.required_missing // []) | length) == 0
-      and ((.route_probes.required_after_missing // []) | length) == 0
-      and all_required_routes_ok(.route_probes.required_before // {})
-      and all_required_routes_ok(.route_probes.required_after // {})'
+  release_phase_guard_require_json "$prefix" "$artifact" || return 1
+  if ! release_trader_routes_ok "$mode" <"$artifact" 2>/dev/null; then
+    echo "$prefix: evidence guard failed for ${artifact:t}: $description" >&2
+    release_phase_guard_print_details "$artifact"
+    return 1
+  fi
 }
 
 release_phase_guard_require_trader_mutation_swap() {
@@ -3214,7 +3171,10 @@ release_phase_guard_require_native_bridge_settlement() {
   release_phase_guard_require_condition "$prefix" "$env" "$artifact" \
     "contract-console smoke must prove a fresh native SCCP release and governed bridge consumption" \
     'def hash32: type == "string" and test("^[0-9a-f]{64}$") and test("[^0]");
-     def native_route: {"ethereum_mainnet":"taira_eth_xor", "bsc_mainnet":"taira_bsc_xor", "ton_mainnet":"taira_ton_xor"}[.];
+     def native_route: {
+       ethereum_mainnet: "taira_eth_xor", bsc_mainnet: "taira_bsc_xor",
+       ton_mainnet: "taira_ton_xor", ton_testnet: "taira_ton_testnet_xor"
+     }[.];
      def positive_integer: type == "number" and . == floor and . > 0;
      def bytes32: type == "array" and length == 32 and all(.[]; type == "number" and . == floor and . >= 0 and . <= 255);
      .bridge as $bridge | $bridge.native_status.detail as $view
@@ -3331,7 +3291,7 @@ release_phase_guard_verify_target() {
       release_phase_guard_require_condition "$prefix" "$env" "$evidence_dir/trader_readonly.latest.json" \
         "trader readonly status must be completed" \
         '.status == "completed"' || return 1
-      release_phase_guard_require_trader_readonly_routes "$prefix" "$env" "$evidence_dir/trader_readonly.latest.json" || return 1
+      release_phase_guard_require_trader_routes "$prefix" readonly "$evidence_dir/trader_readonly.latest.json" || return 1
       release_phase_guard_require_snapshot_check_completed "$prefix" "$env" "$evidence_dir/trader_readonly.latest.json" || return 1
       ;;
     smoke-*-trader)
@@ -3343,7 +3303,7 @@ release_phase_guard_verify_target() {
       release_phase_guard_require_condition "$prefix" "$env" "$evidence_dir/trader.latest.json" \
         "trader smoke status must be completed" \
         '.status == "completed"' || return 1
-      release_phase_guard_require_trader_mutating_routes "$prefix" "$env" "$evidence_dir/trader.latest.json" || return 1
+      release_phase_guard_require_trader_routes "$prefix" mutating "$evidence_dir/trader.latest.json" || return 1
       release_phase_guard_require_trader_mutation_swap "$prefix" "$env" "$evidence_dir/trader.latest.json" || return 1
       release_phase_guard_require_snapshot_check_completed "$prefix" "$env" "$evidence_dir/trader.latest.json" || return 1
       ;;
