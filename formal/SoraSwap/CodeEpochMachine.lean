@@ -11,6 +11,7 @@ inductive Frame where
   | root (action : Action)
   | active | running | existsOrder | assetScale | unit | capacity | status | filled | lot
   | move | amount | crosses | orderEpoch | orderOwner | price | tickPrice | whole
+  | closing | record | archive | distance | totals | triggerName
   deriving DecidableEq, Repr
 
 def Frame.entry : Frame → Nat
@@ -32,9 +33,16 @@ def Frame.entry : Frame → Nat
   | .price => 3763
   | .tickPrice => 5600
   | .whole => 5972
+  | .closing => 851
+  | .record => 750
+  | .archive => 3555
+  | .distance => 3727
+  | .totals => 5624
+  | .triggerName => 1521
 
 def Frame.width : Frame → Nat
   | .root a => a.width
+  | .totals => 3
   | _ => 1
 
 inductive Cell where
@@ -43,7 +51,7 @@ inductive Cell where
   | parameter (index : Nat)
   | id | qty | authority | side | limit | tick | digits | lot | matched | total
   | src | dst | asset | epoch | baseScale | quoteScale | blockNumber | height
-  | out (site : Nat) | member (key : Cell)
+  | out (site : Nat) | part (site index : Nat) | member (key : Cell)
   | unary (op : Nat) (arg : Cell)
   | binary (op : Nat) (a b : Cell)
   | div (op : Nat) (a b digits mode : Cell)
@@ -64,6 +72,7 @@ inductive Event where
   | test (pc op : Nat) (left right : Cell)
   | payment (pc op : Nat) (args : List Cell)
   | write (path value : Cell)
+  | trigger (pc : Nat) (name enabled : Cell)
   deriving DecidableEq, Repr
 
 inductive End where
@@ -97,7 +106,7 @@ def inputs : Frame → List Cell
   | .root .cancel | .root .settle | .root .order => [.id]
   | .root .configure => (List.range 7).map Cell.parameter
   | .root .initEpoch => (List.range 4).map Cell.parameter
-  | .root .. | .active | .running => []
+  | .root .. | .active | .running | .archive | .triggerName => []
   | .orderOwner | .orderEpoch | .existsOrder | .amount => [.id]
   | .move => [.src,.dst,.asset,.qty]
   | .status => [.epoch]
@@ -110,6 +119,10 @@ def inputs : Frame → List Cell
   | .price => [.qty,.tick,.digits]
   | .tickPrice => [.tick]
   | .whole => [.qty,.lot]
+  | .closing => [.parameter 0]
+  | .distance => (List.range 2).map Cell.parameter
+  | .totals => (List.range 3).map Cell.parameter
+  | .record => (List.range 5).map Cell.parameter
 
 def saved := [1,2,3,4,5,6,7,8,9,23,24]
 

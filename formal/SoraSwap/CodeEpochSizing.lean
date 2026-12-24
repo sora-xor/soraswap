@@ -122,7 +122,7 @@ private theorem answeredCall (ok : call s w = some t) (pre : Answered h s.events
     Answered h t.events := by
   simp only [call,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
     Option.some.injEq] at ok
-  obtain ⟨u,prep,rfl⟩ := ok
+  obtain ⟨_,_,u,prep,rfl⟩ := ok
   have := notQuery prep
   grind [Answered,State.record]
 

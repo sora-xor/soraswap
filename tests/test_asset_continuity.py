@@ -6351,6 +6351,31 @@ class AssetContinuity(unittest.TestCase):
             ("CodeEpochScanIsolation", 'submit x manager user archive paid id o.slot h = submit x manager user archive paid id o.slot k', 'True'),
         ])
 
+    def test_c10_epoch_close(self):
+        self.mutations([
+            ("CodeEpochMachine", '| .totals => 5624', '| .totals => 5625'),
+            ("CodeEpochStep", 'def results (site width : Nat)', 'def results (width site : Nat)'),
+            ("CodeEpochExec", '| .payment .. => none', '| .payment .. => some (.ok (e,m))'),
+            ("CodeEpochExec", 'if pc = 1090 then some priceLoop', 'if pc = 1091 then some priceLoop'),
+            ("CodeEpochExec", 'if (news s t).any (stale s) then none else', 'if false then none else'),
+            ("CodeEpochExec", 'guard (restored a s)', 'guard true'),
+            ("CodeEpochExec", 'guard (l.fixed.all fun (p,c) => State.at s p == c)', 'guard true'),
+            ("CodeEpochExec", 'guard (table = 3)', 'guard true'),
+            ("CodeEpochTotals", '.qty ((t.slot id).amount * unit (if codes id = 1 then quote else base))', '.qty ((t.slot id).amount * unit base)'),
+            ("CodeEpochTotals", 'm.read (.row 73 j) = (t.name j).map Value.name', 'True'),
+            ("CodeEpochRecord", '(.scalar 0)', '(.scalar 1)'),
+            ("CodeEpochSearch", 'm.read (.scalar 44) = some (.integer g.upper)', 'True'),
+            ("CodeEpochInvoke", 'if o.action.disable then {ended with armed := false} else ended', 'ended'),
+            ("CodeEpochInvoke", 'some (answer m g key (AuctionResume.Projection.invoke t (sides codes) key stop active g p true', 'some (answer m g key (AuctionResume.Projection.invoke t (sides codes) key stop active g p false'),
+            ("CodeEpochClose", 'exec (load x.file) now (d+5) (root native) [] m', 'exec CodeEpochBlocks.known now (d+5) (root native) [] m'),
+            ("CodeEpochClose", '(late : c.deadline ≤ now)', '(late : True)'),
+            ("CodeEpochClose", '(open_ : k.read (.scalar 0) = some (.integer 1))', '(open_ : False)'),
+            ("CodeEpochClose", 'other : l ∉ written key', 'other : False'),
+            ("CodeEpochClose", '[63,68,69,70,71].map (.row · key)', '[63,68,69,70,71,47].map (.row · key)'),
+            ("CodeEpochClose", 'n ≤ 64 ∧ ∀ now ≥ c.deadline, ∀ native,', 'n ≤ 65 ∧ ∀ now ≥ c.deadline, ∀ native,'),
+            ("CodeEpochClose", '⟨none,some (compute c.grid (slots b),now),native⟩)) := by', '⟨none,some (compute c.grid [],now),native⟩)) := by'),
+        ])
+
     def test_c10_physical_and_upstream(self):
         self.mutations([
             ("CodeC10Physical", '(c.site.pc,0xa9)', '(c.site.pc,0x20)'),

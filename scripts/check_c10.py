@@ -357,6 +357,31 @@ theorem epochSizing {x : Loaded} (mem : x ∈ compiled) (owner : x.file.owner = 
       if CodeEpochSizing.Answered host (CodeEpochSizing.prediction host a).log then
         some (CodeEpochSizing.prediction host a) else none :=
   CodeEpochSizing.complete (epochImage.all x mem owner) a host
+
+open SoraSwap SoraSwap.CodeEpochInvoke in
+theorem epochClose {x : Loaded} (mem : x ∈ compiled) (owner : x.file.owner = CodeEpochBlocks.owner)
+    {now d key stop active status deadline : Nat} {m : CodeEpochExec.Memory} {t : AuctionScan.Table}
+    {codes : Nat → Nat} {g : AuctionClose.Projection.Grid} {p : AuctionResume.Projection.Progress}
+    {base quote : Bool} (native : Bool)
+    (book : Auction m t codes g p key stop active status deadline base quote)
+    (sound : Sound t g p stop) :
+    CodeEpochClose.called x now d native m =
+      some (answer m g key (AuctionResume.Projection.invoke t (CodeEpochTotals.sides codes) key stop
+        active g p native status deadline now base quote)) :=
+  CodeEpochClose.call_eq (epochImage.all x mem owner) native book sound
+
+open SoraSwap SoraSwap.AuctionBook.Projection in
+theorem epochEnds {x : Loaded} (mem : x ∈ compiled) (owner : x.file.owner = CodeEpochBlocks.owner)
+    {n N d : Nat} {P : AuctionClose.Pool N} {t : AuctionScan.Table} {c : Config} {b : Book N}
+    {origin initial : Ledger.State N} {m : CodeEpochExec.Memory}
+    (history : AuctionBook.Reachable P c origin b initial) (indexed : AuctionScan.Indexed t c b [])
+    (some_ : b.active ≠ 0) (run : CodeEpochClose.Runs x d t c b n m) :
+    n ≤ 64 ∧ ∀ now ≥ c.deadline, ∀ native,
+      (n < 64 ∧ ∃ q, CodeEpochClose.called x now d native m =
+        some (.ok ([.raw 0],CodeEpochSearch.save m c.grid q))) ∨
+      CodeEpochClose.called x now d native m = some (.ok ([.raw 0],CodeEpochInvoke.commit m c.grid c.epoch
+        ⟨none,some (AuctionClose.Projection.compute c.grid (slots b),now),native⟩)) :=
+  CodeEpochClose.ends (epochImage.all x mem owner) history indexed some_ run
 """
 
 
@@ -430,11 +455,12 @@ def projection(images: Images, snapshot: Snapshot, nodes: dict[str, access.Funct
     if epoch:
         names += ("epochImage", "epochWindows", "epochPacket", "epochSubmit", "epochCancel",
                   "epochRefund", "epochFirstFill", "epochSizing", "epochReceipt", "epochScanIsolation",
-                  "epochFields", "epochIsolation", "epochRefundRow")
+                  "epochFields", "epochIsolation", "epochRefundRow", "epochClose", "epochEnds")
     imports = (
         *(["import SoraSwap.CodeC10PoolKeys", "import SoraSwap.CodeC10PoolSwap"] if pool else []),
         *(["import SoraSwap.CodeEpochBoundary", "import SoraSwap.CodeEpochWindows",
-           "import SoraSwap.CodeEpochScanIsolation", "import SoraSwap.CodeEpochRows"] if epoch else []),
+           "import SoraSwap.CodeEpochScanIsolation", "import SoraSwap.CodeEpochRows",
+           "import SoraSwap.CodeEpochClose"] if epoch else []),
     )
     programs = (
         *([POOL_PROOF] if pool else []),

@@ -22,13 +22,61 @@ set_option maxHeartbeats 6000000
 set_option maxRecDepth 65536
 """
 
+CLOSE = "import SoraSwap.CodeEpochClose\n" + IMPORTS + """
+open CodeEpochExec CodeEpochNumeric
+def _root_.SoraSwap.CodeEpochExec.Memory.without (m : Memory) (p : Place) : Memory :=
+  {m with read := fun q => if q = p then none else m.read q}
+def q (n : Nat) : Value := .qty (n * 10^28)
+def shop : Memory where
+  coin i := if i = 1 ∨ i = 2 then some (some 0) else none
+  armed := true
+  read
+  | .scalar 0 => some (.integer 1) | .scalar 19 => some (.integer 100)
+  | .scalar 25 => some (.integer 2) | .scalar 33 => some (.asset 1) | .scalar 29 => some (.asset 2)
+  | .scalar 43 => some (.integer 900000) | .scalar 44 => some (.integer 1100000)
+  | .scalar 54 => some (.integer 100000) | .scalar 45 => some (.integer 9) | .scalar 46 => some (.integer 3)
+  | .scalar 48 | .scalar 49 => some (.integer 0)
+  | .scalar 50 | .scalar 51 | .scalar 52 | .scalar 53 => some (.qty 0)
+  | .row 47 3 => some (.integer 7) | .row 73 7 => some (.name 41) | .row 73 8 => some (.name 42)
+  | .order 18 41 | .order 18 42 => some (.integer 1)
+  | .order 9 41 | .order 9 42 => some (.integer 3)
+  | .order 20 41 => some (.integer 1) | .order 20 42 => some (.integer 2)
+  | .order 60 41 | .order 60 42 => some (.integer 1000000)
+  | .order 64 41 => some (q 50) | .order 64 42 => some (q 30)
+  | _ => none
+/-- Both prices trade the whole ask, at different imbalances. -/
+def lower (p : Place) := if p = .order 60 42 then some (Value.integer 900000) else shop.read p
+def deep : Memory := {shop with read := lower}
+def view (m : Memory) := (m.armed,
+  [0,43,48,49,50,51,52,53,36,37,38,39,40].map (fun i => m.read (.scalar i)),
+  [63,68,69,70,71].map (fun i => m.read (.row i 3)))
+def run (body : Program) (m : Memory) : List (Nat × Bool) →
+    Option (Nat ⊕ (Bool × List (Option Value) × List (Option Value)))
+  | [] => some (.inr (view m))
+  | (now,native)::rest =>
+    match exec body now 5 (.root (if native then .trigger else .close)) [] m with
+    | some (.ok (_,m)) => run body m rest
+    | some (.error code) => some (.inl code)
+    | none => none
+def at_ (tick first last matched gap bids asks : Nat) : List (Option Value) :=
+  [tick,first,last].map (some ∘ .integer) ++ [matched,gap,bids,asks].map (some ∘ q)
+def place (tick : Nat) := at_ tick 1000000 1000000 30 20 50 30
+def unclosed (p : List (Option Value)) := some (Value.integer 1) :: p ++ [none,none,none,none,none]
+def opened := unclosed (at_ 900000 0 0 0 0 0 0)
+def searched (tick : Nat) := unclosed (place tick)
+def closed (height : Nat) := some (Value.integer 2) :: place 1200000 ++
+  [some (.integer 1000000),some (q 30),some (q 50),some (q 30),some (.integer height)]
+def archive : List (Option Value) :=
+  [some (.integer 2),some (.integer 1000000),some (q 30),some (q 50),some (q 30)]
+"""
+
 
 class AuctionC10(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_lean_modules("SoraSwap.CodeC10Trace", "SoraSwap.CodeEpochBoundary",
                            "SoraSwap.CodeEpochWindows", "SoraSwap.CodeEpochRows",
-                           "SoraSwap.CodeEpochScanIsolation")
+                           "SoraSwap.CodeEpochScanIsolation", "SoraSwap.CodeEpochClose")
 
     def test_host_and_packets(self):
         check_bundle(IMPORTS + """
@@ -121,6 +169,85 @@ example : invoke generous .capacity (capacityHost true false false) ≠
     some (capacityLog true false false) := by decide +kernel
 """, ROOT / "formal")
 
+    def test_close_runs(self):
+        # Two crossing orders at price 1 on the grid 0.9, 1 and 1.1. The
+        # trigger evaluates two prices, anyone the third, and a third call
+        # closes. Each call executes the actual words on the storage which
+        # the previous one left. Lean evaluates these runs. The proofs for
+        # all storage are in CodeEpochClose.
+        check_bundle(CLOSE + """
+#guard run known shop [(99,false)] = some (.inl 8)
+#guard run known shop [(99,true)] = some (.inr (true,opened,[none,none,none,none,none]))
+#guard run known shop [(100,true)] = some (.inr (true,searched 1100000,[none,none,none,none,none]))
+#guard run known shop [(100,true),(101,false)] =
+    some (.inr (true,searched 1200000,[none,none,none,none,none]))
+#guard run known shop [(100,true),(101,false),(102,true)] = some (.inr (false,closed 102,archive))
+-- Anyone can make the last call. The trigger then finds a closed epoch
+-- and disables itself. Another close is refused.
+#guard run known shop [(100,true),(101,false),(102,false)] = some (.inr (true,closed 102,archive))
+#guard run known shop [(100,true),(101,false),(102,false),(103,true)] =
+    some (.inr (false,closed 102,archive))
+#guard run known shop [(100,true),(101,false),(102,false),(103,false)] = some (.inl 7)
+-- Missing asset definitions, first row number and row name.
+#guard run known {shop with coin := fun _ => none} [(100,false)] = some (.inl 35)
+#guard run known (shop.without (.row 47 3)) [(100,false)] = some (.inl 28)
+#guard run known (shop.without (.row 73 8)) [(100,true)] = some (.inl 28)
+""", ROOT / "formal")
+
+    def test_changed_close_words(self):
+        # Change one word of the close and run the same calls. Each
+        # case first shows the word of the image.
+        check_bundle(CLOSE + """
+def all := [(100,true),(101,false),(102,false)]
+#guard run known shop all = some (.inr (true,closed 102,archive))
+
+-- Compare the height with the deadline inclusively.
+def late := {known with closeImpl := known.closeImpl.set (885 - 851) 0x6001010d}
+example : known.fetch 885 = some 0x6001010c := by decide +kernel
+#guard run late shop [(100,false)] = some (.inl 8)
+
+-- Prefer the larger imbalance at equal volume.
+def farther := {known with closeImpl := known.closeImpl.set (1227 - 851) 0x6001014e}
+example : known.fetch 1227 = some 0x6001014c := by decide +kernel
+#guard run known deep [(100,false),(100,false)] =
+    some (.inr (true,searched 1200000,[none,none,none,none,none]))
+#guard run farther deep [(100,false),(100,false)] =
+    some (.inr (true,unclosed (at_ 1200000 900000 900000 30 24 54 30),[none,none,none,none,none]))
+
+-- Allow 64 prices in one call instead of two.
+def eager := {known with closeImpl := known.closeImpl.set (1090 - 851) 0x34580037}
+example : known.fetch 1090 = some 0x34580015 := by decide +kernel
+#guard run eager shop [(100,false)] =
+    some (.inr (true,searched 1200000,[none,none,none,none,none]))
+
+-- Count the orders which are not active.
+def revived := {known with totals := known.totals.set (5781 - 5624) 0x6001010b}
+example : known.fetch 5781 = some 0x6001010a := by decide +kernel
+#guard run revived shop [(100,false)] =
+    some (.inr (true,unclosed (at_ 1100000 0 1000000 0 0 0 0),[none,none,none,none,none]))
+
+-- Read one row past the last.
+def onward := {known with totals := known.totals.set (5714 - 5624) 0x6001010e}
+example : known.fetch 5714 = some 0x6001010f := by decide +kernel
+#guard run onward shop [(100,false)] = some (.inl 28)
+
+-- Leave the trigger enabled after the close.
+def armed := {known with trigger := known.trigger.set (2969 - 2910) 0x34580006}
+example : known.fetch 2969 = some 0x34580002 := by decide +kernel
+#guard (run armed shop [(100,true),(101,true),(102,true)]).map (·.map id Prod.fst) =
+    some (.inr true)
+""", ROOT / "formal")
+
+    def test_close_assumptions(self):
+        # The relation between storage and the source model holds for the
+        # storage above, and for every accepted order history.
+        check_bundle(CLOSE + """
+open CodeEpochClose in
+example {N : Nat} (t : AuctionScan.Table) (c : AuctionBook.Projection.Config)
+    (b : AuctionBook.Projection.Book N) : ∃ m, Stands m t c b (AuctionResume.Projection.start c.grid) :=
+  ⟨_,stands t c b⟩
+""", ROOT / "formal")
+
     def test_caller_uses_actual_operands(self):
         check_bundle(IMPORTS + """
 open CodeEpochPrepare
@@ -196,7 +323,7 @@ example {n : Nat} {p : SignerTimeline.Population} {d : PostedHistory.Policy n}
         source, _ = proof.projection(images, SimpleNamespace(origins=lambda: roots), nodes, public)
         for theorem in ("epochImage", "epochWindows", "epochPacket", "epochSubmit", "epochCancel",
                         "epochRefund", "epochFirstFill", "epochSizing", "epochReceipt", "epochScanIsolation",
-                        "epochFields", "epochIsolation", "epochRefundRow"):
+                        "epochFields", "epochIsolation", "epochRefundRow", "epochClose", "epochEnds"):
             self.assertIn("`" + theorem, source)
         self.assertIn("CodeEpochRows.Batch", source)
         check_bundle(source, ROOT / "formal")

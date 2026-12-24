@@ -101,6 +101,7 @@ def service (host : Host) (s : State) (op : Nat) : Option State := do
     return (s.record e).reply (.raw verdict.toNat)
   | 0x2c =>
     return (s.record (.payment (s.pc-1) op [a,b,c,s.reg 13,s.reg 14])).reply .missing
+  | 0x42 => return (s.record (.trigger (s.pc-1) a b)).reply .missing
   | _ => none
 
 end SoraSwap.CodeEpochMachine

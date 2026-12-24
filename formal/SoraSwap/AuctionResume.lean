@@ -411,7 +411,8 @@ inductive Calls (t : Table) (c : Config) (b : Book N) : Nat → Progress → Pro
       (ran : invoke t (encode t) c.epoch (nextIndex c b) b.active c.grid p native 1 c.deadline now
         true true = .ok ⟨some q, none, false⟩) : Calls t c b (i+1) q
 
-private theorem placed (history : AuctionBook.Reachable P c origin b initial)
+/-- Where a run of searching calls stands. -/
+theorem placed (history : AuctionBook.Reachable P c origin b initial)
     (indexed : Indexed t c b []) (some_ : b.active ≠ 0) (run : Calls t c b n p) :
     ∃ k, Reached (reader c.grid b) c.grid k p ∧
       (n = 0 ∨ (n - 1) * rate b.rows.length < count c.grid) ∧

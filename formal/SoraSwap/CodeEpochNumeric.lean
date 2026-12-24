@@ -3,8 +3,9 @@ import SoraSwap.CodeEpochCapacity
 
 /-!
 Interpret the nonnegative arithmetic fragment of the auction helper
-traces. Quantities count 10⁻²⁸ ledger units. Decimal operands use exact
-ratios. The only decimal division evaluated here is tick / 1,000,000.
+traces and of the close. Quantities count 10⁻²⁸ ledger units. Decimal
+operands use exact ratios. The only decimal division evaluated here is
+tick / 1,000,000. A difference below zero has no value.
 The host model assumes exact conversions and representable results of
 successful numeric services, with one rounding at the requested scale.
 Unsupported operands, division by zero and unknown results are invalid.
@@ -21,6 +22,9 @@ inductive Value where
   | decimal (num den : Nat)
   | raw (word : Nat)
   | order
+  | name (id : Nat)
+  | asset (index : Nat)
+  | label (index : Nat)
   | invalid
   deriving DecidableEq, Repr
 
@@ -56,6 +60,12 @@ def unary : Nat → Value → Value
 
 def binary : Nat → Value → Value → Value
   | 0x10125, .decimal n 1, .decimal 1000000 1 => .decimal n 1000000
+  | 0x10105, .integer x, .integer y => .integer (x + y)
+  | 0x10106, .integer x, .integer y => if y ≤ x then .integer (x - y) else .invalid
+  | 0x10107, .integer x, .integer y => .integer (x * y)
+  | 0x10108, .integer x, .integer y => if y = 0 then .invalid else .integer (x / y)
+  | 0x10143, .qty x, .qty y => .qty (x + y)
+  | 0x10144, .qty x, .qty y => if y ≤ x then .qty (x - y) else .invalid
   | _,_,_ => .invalid
 
 /-- Round an exact ratio of ledger units directly to the requested
@@ -119,9 +129,16 @@ def eval (a : Inputs) (out : Replies) : Cell → Value
 
 def compare : Nat → Value → Value → Option Bool
   | 0x1010a, .integer x, .integer y => some (x == y)
+  | 0x1010b, .integer x, .integer y => some (x != y)
+  | 0x1010c, .integer x, .integer y => some (decide (x < y))
   | 0x1010d, .integer x, .integer y => some (decide (x ≤ y))
+  | 0x1010e, .integer x, .integer y => some (decide (x > y))
+  | 0x1010f, .integer x, .integer y => some (decide (x ≥ y))
   | 0x1014a, .qty x, .qty y => some (x == y)
+  | 0x1014c, .qty x, .qty y => some (decide (x < y))
   | 0x1014d, .qty x, .qty y => some (decide (x ≤ y))
+  | 0x1014e, .qty x, .qty y => some (decide (x > y))
+  | 0x1014f, .qty x, .qty y => some (decide (x ≥ y))
   | _,_,_ => none
 
 def test (a : Inputs) (out : Replies) : CodeEpochMachine.Host

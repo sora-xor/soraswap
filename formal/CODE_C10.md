@@ -111,7 +111,7 @@ all inputs. Both fresh build targets also run the compiler.
     SoraSwap.CodeC10PrivateReads SoraSwap.CodeC10N3xLocality SoraSwap.CodeC10N3xViews SoraSwap.CodeC10HostCuts \
     SoraSwap.CodeC10Registry \
     SoraSwap.CodeC10ComputeFailure SoraSwap.CodeC10RoutePool SoraSwap.CodeEpochRows \
-    SoraSwap.CodeEpochWindows SoraSwap.CodeEpochScanIsolation \
+    SoraSwap.CodeEpochWindows SoraSwap.CodeEpochScanIsolation SoraSwap.CodeEpochClose \
     SoraSwap.CodeC10PoolKeys SoraSwap.CodeC10PoolSwap SoraSwap.CodeC10RoutedSwap SoraSwap.CodeC10DlmmInvocation SoraSwap.CodeC10DlmmJournal)
 python3 -B scripts/check_asset_continuity.py
 python3 -B scripts/check_fee_history.py
@@ -4829,17 +4829,10 @@ fields, 75 literals and error table to the loaded image. Seven calls to
 answers cannot change a completed symbolic run. An unanswered query
 can prevent completion. A missing storage entry is a distinct response.
 
-These modules follow submission, cancellation, settlement and the helpers
-those methods call. They do not follow the close. The words of
-`close_epoch`, its trigger, the search of `advance_clearing` compiled into
-the close, and `totals_at_tick` are compared with the image, but no
-`CodeEpoch` theorem executes them. That a close spread over several
-calls stores the same result as one uninterrupted search is proved for
-the source model in
-[AuctionResume](SoraSwap/AuctionResume.lean), which
-[its checker](../scripts/check_auction_resume.py) compares with the
-contract source. The settlement proofs take the stored clearing values
-as given.
+The modules in the table below follow submission, cancellation, settlement
+and the helpers those methods call. [Closing the epoch](#closing-the-epoch)
+covers `close_epoch` and its trigger. The settlement proofs take the
+stored clearing values as given.
 
 [The setup check](SoraSwap/CodeEpochPrepare.lean) traces each argument
 vector. [The history check](SoraSwap/CodeEpochWindows.lean) rules out
@@ -4974,6 +4967,42 @@ side and funding calculation. The proof does not simulate the whole VM
 in one uninterrupted run or establish that a live node supplies those
 replies. The separate output claim requires a passing scan with the
 specified credentials, profiles, strings and chunks.
+
+### Closing the epoch
+
+[CodeEpochClose](SoraSwap/CodeEpochClose.lean) executes the decoded words of
+`close_epoch` and `native_epoch_auction_close` on storage. This includes the
+search of `advance_clearing`, which the compiler placed in the close, and
+every private call: `totals_at_tick`, `close_current_epoch`,
+`persist_current_epoch_state` and the scale, price, lot, capacity and
+crossing helpers. [The interpreter](SoraSwap/CodeEpochExec.lean) evaluates
+each branch from its operands and reads storage at that moment. It takes
+no answers or paths from outside.
+
+| Theorem | Statement |
+| --- | --- |
+| `call_eq`, generated as `epochClose` | One call has the result, storage writes and error code of `AuctionResume.Projection.invoke`, for any stored rows, grid, place of the search, status and height. |
+| `call_fails` | The complete list of error codes: 7 inactive, 8 too early, 35 missing asset definition, 28 missing row. |
+| `untouched` | A call writes only the seven `EpochSweep*` fields, the six fields of the closed epoch, its status and the five archived fields of this epoch. |
+| `ends`, generated as `epochEnds` | After any run of due calls, by the trigger or by anyone, the next due call succeeds. It moves the search on or stores the optimum of the book. The 65th call closes the epoch at the latest. |
+| `ends_quickly`, `idle` | With at most 32 rows this is the 33rd call. An epoch without active orders closes in its first due call. |
+| `stands` | Storage which satisfies the assumptions exists for every order table. |
+
+An execution which reaches a payment has no result, so a close moves no
+assets. The trigger disables itself exactly when the epoch is closed at the
+end of its call. A back edge of the row loop or the price loop keeps only
+the values of the live words, and the saved registers must be intact. The
+interpreter stops without a result if one symbol could stand for two
+different stored values.
+
+These statements assume storage which holds the configured auction and its
+order rows as described by `Auction`. The proof does not derive that
+storage from the compiled `configure_epoch`, `submit_order` and
+`cancel_order`. They also assume exact representable arithmetic,
+nonnegative stored integers, faithful storage and atomic calls. Gas, heap,
+the authority check on the trigger and a live node are outside the proof.
+[AUCTION_RESUME.md](AUCTION_RESUME.md) describes the source model and the
+memory test.
 
 ## Launchpad liquidity executor
 

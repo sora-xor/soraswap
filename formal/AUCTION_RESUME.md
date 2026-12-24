@@ -45,6 +45,11 @@ contract functions with the Lean projection. It rejects a different work
 limit, a reset or skipped place, a midpoint test before the end, and a
 close or a disabled trigger before the last price.
 
+[The instruction proof](CODE_C10.md#closing-the-epoch) executes the decoded
+words of both entrypoints and shows that each compiled call has the result
+of this model. `closes`, `always` and `quickly` therefore also hold for the
+checked image.
+
 ## Limits
 
 The model counts calls. It does not count gas or heap. The earlier contract

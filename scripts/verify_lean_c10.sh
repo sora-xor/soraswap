@@ -123,7 +123,7 @@ cp -R contracts iroha.contracts.toml "$work/"
         SoraSwap.EdSentExample SoraSwap.AssetPermitQuotes SoraSwap.AssetRoutes \
         SoraSwap.CodeC10PrivateReads SoraSwap.CodeC10N3xLocality SoraSwap.CodeC10N3xViews SoraSwap.CodeC10HostCuts \
         SoraSwap.CodeC10Registry SoraSwap.CodeC10ComputeFailure SoraSwap.CodeC10RoutePool SoraSwap.CodeEpochRows \
-        SoraSwap.CodeEpochWindows SoraSwap.CodeEpochScanIsolation \
+        SoraSwap.CodeEpochWindows SoraSwap.CodeEpochScanIsolation SoraSwap.CodeEpochClose \
         SoraSwap.CodeC10PoolKeys SoraSwap.CodeC10PoolSwap SoraSwap.CodeC10RoutedSwap SoraSwap.CodeC10DlmmInvocation SoraSwap.CodeC10DlmmJournal
     if (( $# )); then
         # Imports of Images.verify and the asset-access comparison projection.

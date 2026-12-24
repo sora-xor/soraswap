@@ -37,6 +37,12 @@ def helper : Nat → Option Frame
   | 3763 => some .price
   | 5600 => some .tickPrice
   | 5972 => some .whole
+  | 851 => some .closing
+  | 750 => some .record
+  | 3555 => some .archive
+  | 3727 => some .distance
+  | 5624 => some .totals
+  | 1521 => some .triggerName
   | _ => none
 
 def prepare (s : State) (dest : Nat) : Option (Event × Nat) := do
@@ -45,24 +51,31 @@ def prepare (s : State) (dest : Nat) : Option (Event × Nat) := do
   let arity := (inputs f).length
   guard (s.reg 11 = .raw arity ∧ s.reg 13 = .raw f.width)
   let .ptr base := s.reg 31 | none
-  guard (64 ≤ base ∧ target % 8 = 0 ∧ base ≤ target ∧ target + 8 ≤ 512)
+  guard (64 ≤ base ∧ target % 8 = 0 ∧ base ≤ target ∧ target + 8*f.width ≤ 512)
   let args ← if arity = 0 then do
       guard (s.reg 10 = .raw 0)
       pure []
     else do
       let .ptr source := s.reg 10 | none
       guard (source % 8 = 0 ∧ base ≤ source ∧ source + 8*arity ≤ 512 ∧
-        (target < source ∨ source + 8*arity ≤ target))
+        (target + 8*f.width ≤ source ∨ source + 8*arity ≤ target))
       pure ((List.range arity).map (fun i => s.mem (source + 8*i)))
   guard (!args.contains .missing)
   return (.call (s.pc-1) f args,target)
 
+/-- The symbols for the results of the call at this site. -/
+def results (site width : Nat) : List Cell :=
+  if width = 1 then [.out site] else (List.range width).map (.part site)
+
 def call (s : State) (dest : Nat) : Option State := do
+  let f ← helper dest
   let (e,i) ← prepare s dest
   return {s.record e with
-    bank := fun j => if j = 10 then .ptr i else if j = 11 then .raw 1
+    bank := fun j => if j = 10 then .ptr i else if j = 11 then .raw f.width
       else if j = 31 ∨ (j ≠ 1 ∧ j ∈ saved) then s.reg j else .missing
-    mem := fun j => if j = i then .out (s.pc-1) else s.mem j}
+    mem := fun j => if i ≤ j ∧ j < i + 8*f.width then
+        (if j % 8 = 0 then ((results (s.pc-1) f.width)[(j-i)/8]?).getD .missing else .missing)
+      else s.mem j}
 
 /-- Execute the decoded subset used by these frames. All LOAD64 and
 STORE64 displacements in the checked program are nonnegative. Stack
