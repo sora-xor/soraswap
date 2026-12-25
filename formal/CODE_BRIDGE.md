@@ -127,9 +127,13 @@ both pinned Lean versions. For an authenticated positive native release
 and a successful local XOR inbound for the same burn,
 [NativeSettlement.reconciled](NativeSettlement.lean) equates the test
 with a single payer **and** an exact amount match in ledger units, including
-the native fee component. [CodeBridgeReconcile](SoraSwap/CodeBridgeReconcile.lean)
+the native fee component. It assumes that the burn's native route pays XOR.
+The test compares numbers and does not see the native asset, and Iroha's
+KUSD route uses the same path. [CodeBridgeReconcile](SoraSwap/CodeBridgeReconcile.lean)
 runs the comparison on the decoded proposal and committed local state.
-It also requires the supplied message and asset IDs to match. A passing
+It also requires the supplied message and asset IDs to match. Those IDs are
+the contract's own. The [registry review](BRIDGE_REGISTRY.md#vault-coverage-at-every-step)
+compares them with the native asset. A passing
 comparison leaves the ledger unchanged, consumes the ID and retires
 exactly the supplied units. A paid local journal row cannot pass.
 
@@ -142,8 +146,9 @@ use the C10 decoder separately. A successful C10 check does not supply
 the full comparison's V1 image certificate.
 
 The [vault review](BRIDGE_REGISTRY.md#vault-coverage-at-every-step)
-checks the entire sequence of supplied transition boundaries. It relates
-the gross debit of the exact escrow key to the reserve decrease, then
+checks the entire sequence of supplied transition boundaries. It rejects
+a route that does not pay the registry's XOR. It relates the gross debit
+of the exact escrow key to the reserve decrease, then
 reconstructs a ledger for subsequent signed operations. Its indexed
 C10 counterpart requires the same initial book and ordered batch.
 

@@ -973,6 +973,13 @@ class RuntimeReview(unittest.TestCase):
             ("asset_network", "ContractAddress::derive(\n                state_transaction.network_id(),",
              "ContractAddress::derive(\n                other_network,"),
             ("asset_network", "if contract_address != derived_address", "if false"),
+            ("asset_network", "&state_transaction.nexus.dataspace_catalog,\n            ) {",
+             "&other.dataspace_catalog,\n            ) {"),
+        ])
+        self.check_edits("iroha_core/src/smartcontracts/code.rs", [
+            ("asset_network", 'namespace == "*" || namespace == contract_address.as_str()', 'namespace == "*"'),
+            ("asset_network", "*namespace == dataspace_token", "false"),
+            ("asset_network", ".is_some_and(|entry| entry.id == dataspace_id)", ".is_some()"),
         ])
 
     def test_pending_marker_publication(self):
@@ -1716,6 +1723,9 @@ class RuntimeReview(unittest.TestCase):
         self.check_edits("iroha_core/src/executor.rs", [
             ("asset_executor", "Self::Initial => Self::execute_initial_instruction(", "Self::Initial => other("),
             ("asset_executor", "if &domain_owner == authority", "if true"),
+            # A local refusal must stay a deferral, not an accepted mutation.
+            ("asset_executor", "ensure_contract_runtime_permission_mutation_allowed(\n"
+             "            &state_transaction.world,", "ignored(\n            &state_transaction.world,"),
             ("asset_executor", "!can_mint_asset(&state_transaction.world, authority, mint.destination())?", "false"),
             ("asset_executor", "!can_transfer_asset(\n                &state_transaction.world,\n"
              "                authority,\n                contract_runtime_context,",

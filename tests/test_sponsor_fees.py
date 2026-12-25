@@ -93,6 +93,8 @@ class SponsorFees(unittest.TestCase):
             ("root", "let policy = if is_initial_genesis_context(state_transaction)", "let policy = if true"),
             ("pipeline", "previous.sponsor_vault_custody_account_id", "next.sponsor_vault_custody_account_id"),
             ("publication", "original.sponsor_vault_custody_account_id", "proposed.sponsor_vault_custody_account_id"),
+            ("publication", "if !crate::executor::is_initial_genesis_context(self) {", "if false {"),
+            ("publication", "self.check_staking_custody_accounts(policy)?;", ""),
         ])
 
     def test_owner_and_staged_revision_requirements(self):
@@ -248,6 +250,10 @@ class SponsorFees(unittest.TestCase):
         self.mutations("physical", [
             ("asset", '"fee-sponsor-custody",', '"other",'),
             ("asset", "NumericAssetTransferSourcePolicy::FeeSponsorCustody => {", "other => {"),
+            # Only a certified AMX settlement may skip the usage policy checks.
+            ("asset", "NumericAssetTransferSourcePolicy::NativeAmxSettlement => {}",
+             "NumericAssetTransferSourcePolicy::NativeAmxSettlement\n"
+             "            | NumericAssetTransferSourcePolicy::FeeSponsorCustody => {}"),
             ("asset", "NumericAssetBurnSourcePolicy::FeeSponsorCustody => {", "other => {"),
             ("asset", "state_transaction.tx_call_hash == Some(owner.execution_entry)", "true"),
             ("asset", '"verified-fee-sponsor-burn",', '"other",'),
@@ -364,7 +370,12 @@ class SponsorFees(unittest.TestCase):
              "if other(state_transaction,"),
             ("asset", "let reserve_owner = privacy_public_reserve_owner_v1(", "let reserve_owner = other("),
             ("asset", "policy.require_subject_binding && binding.is_none()", "false"),
-            ("asset", "if candidate > limit", "if false"),
+            ("asset", "if committed.cmp_quantity(limit).is_gt()", "if false"),
+            # A credit reserved by a pending AMX Yes also uses up the holding limit.
+            ("asset", "if record.settled.is_none()\n                        && leg.source.definition()",
+             "if leg.source.definition()"),
+            ("asset", "|| &leg.destination == asset_id.account()", ""),
+            ("asset", ".try_add(&leg.amount)", ".try_add(&Quantity::zero())"),
             ("asset", "record.incoming_availability.is_enabled()", "true"),
             ("asset", "record.outgoing_availability.is_enabled()", "true"),
             ("asset", "store.upsert(record);", ""),

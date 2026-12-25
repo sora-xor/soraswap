@@ -39,7 +39,7 @@ ABI_REVIEW = {
     "asset_context": "95d1a7a90e70d56a6fc704a8ad108c7c33542f64a39c8a539cc0604e3f3c1665",
     "asset_grants": "ffeeda1b7b09d4b2657c06e891a4c87508abdb6d3ca31d604231721ecac92242",
     "asset_tokens": "59ed49262cd9dbb3ce3acb44b1a87558415d36d4639a0b1b4470247b8686ec25",
-    "asset_network": "d5f2ca1177c500fefcea71030c7a164a916404717d849e48e4bbff9b2f59c720",
+    "asset_network": "fbbea3ae9a28bfbf20a819794ec340a79d62a9935bb369c30a9d300ef2561877",
     "asset_completion": "6a205983c145fae60bfc783699b7888b7f18fbff34472fafc32af06583445170",
     "asset_address": "221cf947e33a63231c56b5813c7d09f27822909a567cf296e7d7025ff76422d3",
     "asset_identity": "71668f2c41687fc72f12ce3af30fab9f50c74574810a8d3c0f8c8180f16a0ea8",
@@ -61,7 +61,7 @@ ABI_REVIEW = {
     "asset_custody": "71c00844b7b45b14de0acc6e51d9dd251c2a00a7568952553727e7aa3c7fb8aa",
     "asset_retain": "8404bd32b02ec9813ce3f24e1b5327441deb49dc740a598a24c98e18b15605c6",
     "asset_apply": "63de62300490170be896cb5c6252919083615674fda52873b8eb413297c5d0eb",
-    "asset_executor": "ab67a3fcb48ef69973ea96cb730861364511f67fb938532bfe7c7afca0b62b1b",
+    "asset_executor": "448550bff3dcb5c2d3161a5999039c0039938fac3229501b8ebeb4fd53aa69ef",
     "asset_delegation": "5b7be326e560433bbebcfaa94e2bb9696ceff7e647312db42764ebe75f670ef7",
     "asset_debit_scope": "9cdeced1944363312a6db9b8fb3102f046ad576afa93b70dd569e9a005481d18",
     "asset_native": "afc4d81a1c0bf37e385f488f24ae44af74f64d232d047b23408d932136fbaaea",
@@ -103,7 +103,7 @@ ABI_REVIEW = {
     "ivm_nested_quote": "7511737b7b55edcd4510fd959053d72aba8a07b787e2c6a1e0f410620344f3e9",
     "ivm_nested_capture": "04a01d0954d61a21bfa2935089750b3f097772a694f4ac4f18acbd3b334de06c",
     "ivm_nested_install": "6c5231fbcf3118c8ebc63a9fe86c019a42dcab4423736b344c8ee8f1ac6646ed",
-    "ivm_nested_return": "cacc58a27613c717930eeb381d8b3b85923068fd891e5763ea73107780e679d1",
+    "ivm_nested_return": "b80441511f3be767c20fa51dcedae8237407cd0de6e208e80907ce783829198e",
     "ivm_nested_escrow": "3a4cf343dbfcee0c98405b370a13d7f730458a76d303d1c2fbe9b3396f66b2b0",
     "ivm_nested_public": "03681b14d2008aaa00b031ca6c319ab08ee26500279467d47861a988fa45f064",
     "ivm_nested_policy": "2e82fde8414d4632f53d9404df36534f99437f4e86d21da55c0a3705980aa8fd",
@@ -908,6 +908,8 @@ def application_fragments(base: Path, host: str) -> dict[str, str]:
                        "validate_canonical_request_singleton_headers verify_present_canonical_credentials"),
             *functions(tx, "validate_common", methods=True),
             single(world, r"^    impl Execute for scode::CommitContractDeployment \{.*?^    \}$"),
+            # The deployment refuses an address that the protected policy covers.
+            *functions(code, "protected_contract_namespaces_cover"),
         ]),
         # A hook stages a physical deletion before execution. Error
         # results clear the overlay (asset_queue) and both live checks

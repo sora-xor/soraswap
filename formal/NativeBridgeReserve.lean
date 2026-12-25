@@ -54,8 +54,8 @@ theorem change (note : Retired b.localRoutes b.xor s t m.permit o.item)
 
 structure Receipt (b : Registry n) (e : Env P) (v : World (State P))
     (s t : Book n) (m : Mandate n) (o : Observation P n) : Prop where
-  catalogued : catalog b e.xor = true
-  assigned : link b e.xor m = true
+  catalogued : catalog b e.asset = true
+  assigned : link b e.asset m = true
   localCall : Retired b.localRoutes b.xor s t m.permit o.item
   native : Evidence e b.localRoutes b.xor v m o
   exactPlans : NativeBridgeCredits.check e m o = true
@@ -73,7 +73,7 @@ theorem Receipt.reserves (h : Receipt b e v s t m o) (a : AssetKey) :
     held b t a + NativeBridgeCredits.debit e m a = held b s a := by
   have nd := (NativeBridgeLink.catalog_iff.mp h.catalogued).2.1
   have bound := NativeBridgeLink.link_iff.mp h.assigned
-  simpa only [held,bound.1,true_and,bound.2.2.2,NativeBridgeCredits.debit,NativeBridgeCredits.key]
+  simpa only [held,bound.1,true_and,bound.2.2.2.2,NativeBridgeCredits.debit,NativeBridgeCredits.key]
     using change (b := b) (m := m) (o := o) h.localCall nd a
 
 theorem Receipt.margin (h : Receipt b e v s t m o) (a : AssetKey) :

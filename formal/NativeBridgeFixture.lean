@@ -4,7 +4,8 @@ import NativeBridgeCredits
 /-!
 A synthetic retry from a previously proven, pending burn. The proof checks
 the public Settle handler with a direct release kernel, one route and one
-revision. The starting pending record is an input. No source proof, real
+revision. The payout's network pays XOR and one other network pays KUSD,
+like Taira's routes. The starting pending record is an input. No source proof, real
 governance authorization or deployment evidence is inferred.
 -/
 namespace SoraSwap.NativeBridgeFixture
@@ -19,6 +20,7 @@ def escrow : AccountId := ⟨11⟩
 def beneficiary : AccountId := ⟨42⟩
 def sink : AccountId := ⟨43⟩
 def asset : AssetDefId := ⟨10⟩
+def kusd : AssetDefId := ⟨12⟩
 
 /-- The same fields as the synthetic C10 bridge retirement ticket.
     One whole XOR pays a seven-quantum fee. -/
@@ -33,7 +35,7 @@ def kernel : Kernel Unit where
 
 def env : Env Unit where
   kernel := kernel
-  xor := asset
+  asset := fun network => if network = 9 then kusd else asset
   maxLeaves := 1
   messageId := fun _ _ _ _ _ _ _ => 0
   classify := fun _ l r =>

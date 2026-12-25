@@ -34,12 +34,12 @@ REVIEWED = {
     "nexus": "ec190da6e69ea859c8af500ad6814eee56cdcee425d40937e5378f6b1e4f5684",
     "effects": "bc813e247ba4bdb798e4f5d6a04286fe9a6a7af9db742376113f47093221ffc6",
     "scope": "e6e6d174bf678dc69594f1ae643823cf431abdaf28685cd686c2e83045dfbbea",
-    "delivery": "b01aa2ebf095e32f845b826275cb6a25a7fcadc607312fc06613145c85ea0f22",
+    "delivery": "967cc8a0cc876902269b750863ff180411db68e5628c531dc5a39b7709a968eb",
     "supply": "f0b31955493b734b6055402f0c32ab21d8a557dd8424956a7aed7f0e653d6e9a",
-    "pin": "7ddb71036349f1e2d578d912bcd1f2def02d03577a2bc2232ed1a66a4a2ba72f",
-    "selection": "330186a73149242cbf60f70137849e49090c2c36ef9f902b4a7f8e94355147ae",
+    "pin": "2cc3af7c03b6eea8890a9e81544d3b3ab1d96d91ff8b3ee2c3c155e5b8ef3192",
+    "selection": "ae616061750c6cc9a10f52fd9359b6abb677ef63806ff8549b245f85071a8915",
     "pricing": "60e01d9c3e0989da572a2cd880d0cd413971553056afe14825dfebc16cb1bd40",
-    "pin-gas": "f398e01e54bf192a629054a02bef24d72e60eca7de6bb91d7690be073f78cb88",
+    "pin-gas": "67f8f72941c73fb64dde7992a188f62c223aca0c3eb133a420fdb6967f369cea",
     "compare": "d6f1e06b8cc6d83615fc8b2fe27f6d1e0112873ec2c7600f595ddc26bf6a33f5",
     "decimal": "8a69ca545948226fd6a517d5e67cf913963de057827b47f3aeda1b3a1b07d74c",
     "rounding": "b0d6e4182742b3ae75dffd60d525360c9299738dc464effe78dbd9dd87957fa6",
@@ -314,7 +314,7 @@ def sections(src: dict[str, str]) -> dict[str, str]:
             + item(src["pin"], "    pub fn record_pin_fee_payment(")
         ),
         "selection": (
-            item(src["reliability"], "pub(super) fn enabled(")
+            item(src["reliability"], "pub(in crate::smartcontracts::isi) fn enabled(")
             + item(src["runtime"], "pub fn sorafs_reliability_enabled(")
             + span(src["settings"], "            sorafs_pin_policy: self.sorafs_pin_policy.parse(),",
                    "            sorafs_penalty: self.sorafs_penalty.parse(),")

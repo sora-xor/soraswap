@@ -183,18 +183,18 @@ def inventory(roots: dict) -> None:
 
 
 REVIEWED = {
-    "schema": "8e98882ddbcd6b3b81c6388e2aa7f7cadbce2a0ee1a90d198c3a40dab5f0f7b6",
-    "derive": "19ceabe416fa126ce5c95f1b466c2e33e1209ccb00ead149a03fe5f0b8be8a8d",
+    "schema": "9e13c6af3cf4c69eabcb9849775b4912bb3971c71ce16ebd8ef69122ecab6534",
+    "derive": "4b523ba2677fd700f778d443632f7c2f0a1321adefbef1e5f01438e79d837206",
     "canonical": "3cc7fd385f058f18cfa50e03bcd85b78693139b935a5e2d283b5d233e4c1dea7",
     "prefixes": "5daa2621875bba497064c224cbe2051ba2cde3c33414df25434b37c76776b1fa",
-    "elements": "ade3148583239e6b553b5dd338cd17b1dcfb2c4f429b62c64e4c7278942c6462",
+    "elements": "b751e522a9f3b07b025d054e5e0480841c77cb60169fa190547461ac7d79b06e",
 }
 
 
 def sources(iroha: Path) -> dict[str, str]:
     extra = {
         "codec": "ivm_abi/src/codec", "derive": "norito_derive/src/lib",
-        "helpers": "norito_derive/src/attribute_helpers", "encoder": "norito/src/core/encoder",
+        "indices": "norito_derive_syntax/src/enum_index", "encoder": "norito/src/core/encoder",
         "lib": "norito/src/lib", "call": "iroha_contract_deploy/src/call",
     }
     return numeric.sources(iroha) | {
@@ -218,8 +218,9 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
             functions("call", "entrypoint_arguments"),
         ]),
         "derive": "\n".join([
-            functions("helpers", "u8_array_len"),
-            functions("derive", "enum_variant_indices enum_variant_bindings serialize_framed_field "
+            # Discriminants and explicit codec indices both decide a wire tag.
+            functions("indices", "enum_variant_indices explicit_discriminant codec_index consume_other_option"),
+            functions("derive", "u8_array_len enum_variant_bindings serialize_framed_field "
                       "framed_field_len_add derive_struct_len_body struct_fields active_struct_fields "
                       "struct_serialize_calls derive_struct_serialize derive_enum_serialize expand_serialize"),
         ]),
@@ -254,7 +255,10 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
             one(core, r"^macro_rules! impl_text_payload \{.*?^\}$"),
             one(core, r"^impl_text_payload!\(String\);$"),
             *(one(core, rf"^impl SerializePayload for {re.escape(t)} \{{.*?^\}}$")
-              for t in ("u8", "bool", "&[u8]")),
+              for t in ("u8", "&[u8]")),
+            # A bool is one checked u8, so pin the wrapper and its conversion.
+            one(core, r"^macro_rules! impl_checked_scalar \{.*?^\}$"),
+            one(core, r"^impl_checked_scalar!\(bool as u8, .*?^\}\);$"),
             one(core, r"^impl<T: SerializePayload> SerializePayload for Vec<T> \{.*?^\}$"),
         ]),
     }

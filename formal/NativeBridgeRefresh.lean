@@ -102,13 +102,13 @@ theorem matched (h : Receipt b e v s t m o)
 theorem unchanged (h : Receipt b e v s t m o) {a : SoraSwap.Ledger.Asset} (other : a ≠ b.xor) :
     (refresh b e m l).balance a = l.balance a := by
   funext i
-  have apart (x : AccountId) : b.layout.key a i ≠ key e x := by
+  have apart (x : AccountId) : b.layout.key a i ≠ key e m.network x := by
     intro eq
     apply other
     apply b.layout.distinct
-    rw [← b.layout.definition a i,eq,(NativeBridgeLink.catalog_iff.mp h.catalogued).1]
-    rfl
-  have sink : m.sink.map (key e) ≠ some (b.layout.key a i) := by
+    rw [← b.layout.definition a i,eq]
+    exact NativeBridgeLink.pays h.assigned
+  have sink : m.sink.map (key e m.network) ≠ some (b.layout.key a i) := by
     intro paid
     obtain ⟨x,_,eq⟩ := Option.map_eq_some_iff.mp paid
     exact apart x eq.symm

@@ -45,8 +45,9 @@ theorem scaled (cs : List (AccountId × Nat)) :
     simp only [List.map_cons, List.sum_cons, ih, Nat.add_mul]
     rfl
 
-/-- This uses the actual escrow and ordered kernel movements. The recipient
-and fee sink can coincide, and a leg can be zero. -/
+/-- This uses the actual escrow and ordered kernel movements, in the asset
+of the payout's network. The recipient and fee sink can coincide, and a leg
+can be zero. -/
 theorem Release.payment (h : Release e w x v) :
     let fee := min x.fee x.gross
     let sink := if fee = 0 then none else w.fam.feeSink
@@ -58,7 +59,7 @@ theorem Release.payment (h : Release e w x v) :
       (fee ≠ 0 → sink ≠ none) ∧
       (cs.map Prod.snd).sum = x.gross ∧
       (cs.map fun c => c.2 * Sccp.unit).sum = BridgeClaims.units x ∧
-      PaidAll e w.authz t.escrow cs w.fam.pol
+      PaidAll e w.authz x.network t.escrow cs w.fam.pol
         (withAccounts w.ledger (newAccount (.release created x.gross cs))) v.fam.pol v.ledger := by
   obtain ⟨t, a, reg, route, classified, sink, total, paid⟩ :=
     (h.attempt.released h.seen rfl h.positive).1
@@ -141,14 +142,14 @@ theorem balanceDebit {n q : Nat} {t t' : Route}
     (guard : balanced e w.ledger w.fam v.ledger v.fam = true)
     (initial : w.fam.routes.get n = some t) (closing : v.fam.routes.get n = some t')
     (owner : t'.escrow = t.escrow) (drop : backing t' + q = backing t) :
-    v.ledger.amount (escrowKey e t) + q * Sccp.unit = w.ledger.amount (escrowKey e t) := by
+    v.ledger.amount (escrowKey e n t) + q * Sccp.unit = w.ledger.amount (escrowKey e n t) := by
   simp only [balanced, captured, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at pre guard
   obtain ⟨u, old⟩ := Option.isSome_iff_exists.mp (pre _ (get_mem initial)).1
   obtain ⟨u', now⟩ := Option.isSome_iff_exists.mp (guard.1.1 _ (get_mem closing)).1
   have equation := (guard.2 _ (get_mem closing)).1
   simp only [initial, Option.bind_some, old, now, Option.map_some, Option.getD_some] at equation
   have diff : u' + q = u := by omega
-  have ownerKey : escrowKey e t' = escrowKey e t := by simp only [escrowKey, owner]
+  have ownerKey : escrowKey e n t' = escrowKey e n t := by simp only [escrowKey, owner]
   rw [← ownerKey, units_covered now, ownerKey, units_covered old, ← Nat.add_mul, diff]
 
 theorem staging {i} (attempt : Attempt e w i v) :
@@ -242,14 +243,16 @@ theorem Release.face (h : Release e w x v) : x.gross ≤ x.face := by
   obtain ⟨_, _, _, _, _, _, bound, _⟩ := h.decision
   exact bound
 
-/-- The native route's escrow loses exactly the ledger-scaled gross payout.
+/-- The native route's escrow loses exactly the ledger-scaled gross payout,
+in the asset of the payout's network.
 The revision table must have unique keys, since a map update removes every
 entry at that key. No claim about the receiving account's balance is needed. -/
 theorem Release.debit {t : Route} (h : Release e w x v)
     (initial : w.fam.routes.get x.network = some t) (keyed : t.revs.Keyed) :
     (∃ t', v.fam.routes.get x.network = some t' ∧ t'.escrow = t.escrow ∧
       backing t' + x.gross = backing t) ∧
-    v.ledger.amount (escrowKey e t) + BridgeClaims.units x = w.ledger.amount (escrowKey e t) := by
+    v.ledger.amount (escrowKey e x.network t) + BridgeClaims.units x =
+      w.ledger.amount (escrowKey e x.network t) := by
   obtain ⟨s, m, z, routes, revision, enough, _, writes⟩ := h.decision
   have table : s.routes.get x.network = some t := routes ▸ initial
   simp only [rev, table, Option.bind_some] at revision

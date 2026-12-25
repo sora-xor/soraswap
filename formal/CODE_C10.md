@@ -3385,7 +3385,10 @@ Rust implementation or the deployed binary. The proof still relies on
 memory ownership, resource checks, the integer and hash libraries, and
 the actual storage binding. It does not prove liveness or durable write
 equivalence. The [native batch proof](NativeBridgeBatch.lean) requires
-authentic SCCP observations and an independently approved schedule. A
+authentic SCCP observations, an independently approved schedule and native
+routes that all pay XOR. The C10 checks cannot see the native asset. The
+[registry review](BRIDGE_REGISTRY.md#vault-coverage-at-every-step) checks
+it. A
 governed SCCP settlement adapter is still missing.
 
 ## Bridge storage and replay
@@ -5048,4 +5051,5 @@ encoding. The current compiler comparison covers every public function
 under the assumptions above. The additional operand and private-call
 checks in `make verify-lean-bytecode` still require migration to C10.
 The local results do not authenticate a deployment or establish
-native SCCP settlement against the SoraSwap bridge vault.
+native SCCP settlement, or a native XOR route, against the SoraSwap
+bridge vault.

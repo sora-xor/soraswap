@@ -34,10 +34,14 @@ class PublisherProjection(unittest.TestCase):
             (1, 'write-secret --family "$family"', 'write-secret --family "other"'),
             (1, 'iroha_cli --machine --output-format json', 'iroha_cli --machine'),
             (2, 'conflicts_with = "api_token"', 'hide = true'),
-            (2, 'MAX_CONFIG_API_TOKEN_FILE_BYTES: usize = 65_536', 'MAX_CONFIG_API_TOKEN_FILE_BYTES: usize = 2'),
-            (2, 'iroha_fs::read_private(path, MAX_CONFIG_API_TOKEN_FILE_BYTES)', 'std::fs::read(path)'),
+            (2, 'MAX_API_TOKEN_FILE_BYTES: usize = 65_536', 'MAX_API_TOKEN_FILE_BYTES: usize = 2'),
+            (2, 'iroha_fs::read_private(path, MAX_API_TOKEN_FILE_BYTES)', 'std::fs::read(path)'),
             (2, 'token.iter().all(u8::is_ascii_graphic)', 'true'),
-            (2, 'post(Some(token)).map_err', 'post(None).map_err'),
+            (2, 'run(Some(token)).map_err', 'run(None).map_err'),
+            (2, 'map_err(|error| redact_api_token(error, token))', 'map_err(|error| error)'),
+            (2, 'Some(_) => hide_config_value(&error)', 'Some(_) => error'),
+            (2, 'None => eyre!("{failure}"),', 'None => eyre!("{failure}: {error}"),'),
+            (2, 'struct UnconfirmedTransaction(Hash);', 'struct UnconfirmedTransaction(String);'),
             (2, 'self.api_token_file.as_deref()', 'None'),
             (2, 'request.header("x-api-token", token)', 'request.header("other", token)'),
             (2, '.redirect(reqwest::redirect::Policy::none())', ''),
@@ -48,6 +52,7 @@ class PublisherProjection(unittest.TestCase):
             (3, 'files := [token]', 'files := []'),
             (3, 'else read.bind parse', 'else read'),
             (4, '${0:A:h}', '$(dirname "$0")'),
+            (5, 'v1/soracloud/service/config/set', 'v1/soracloud/service/secret/set'),
         ]:
             with self.subTest(source=i, before=before):
                 mutated = list(sources)

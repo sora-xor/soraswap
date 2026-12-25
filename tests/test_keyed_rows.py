@@ -1227,7 +1227,7 @@ class KeyedRows(unittest.TestCase):
                     ("block.commitment().execution.world_state_root.payload() != &execution.root()", "false"),
                     # The Taira reader compares the archive's original pair in the
                     # same way as the readers of ordinary history.
-                    ("taira_snapshot_header(view, claim, successor_hash)", "taira_snapshot_header(view, claim, claim.tip.iroha_hash())"),
+                    ("taira_snapshot_header(claim, &block, &successor)", "taira_snapshot_header(view, claim, claim.tip.iroha_hash())"),
                     (".parent_world_state_root\n            != claim.certified", ".world_state_root\n            != claim.certified"),
                     ("|| block.root_scope() != claim.tip.root_scope()\n        {\n            return Err(Error::Capture(\n                \"restored Taira",
                      "{\n            return Err(Error::Capture(\n                \"restored Taira"),

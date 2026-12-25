@@ -269,7 +269,7 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
             blocks("account", ("fmt::Display for AccountId", "norito::SerializePayload for AccountId")),
         ]),
         "identity": "\n".join([
-            functions("derive", "derive_norito_schema"),
+            functions("derive", "derive_norito_schema finish"),
             functions("identity", "reject_nested expand"),
             one(src["schema"], r"^pub trait NoritoSchema \{.*?^\}$"),
             one(src["schema"], r"^mod frame_hash_memo \{.*?^\}$"),
@@ -307,7 +307,7 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
 
 REVIEWED = {
     "profile": "0ee187c3b20e5c4ec848c10e4793f7ec3f4671a7bf3cfefcd7f8e0d8722fd51c",
-    "identity": "74a0146301d54fd9d0abee0391d1750c9e6017d9de5fb383619ca3168c69c541",
+    "identity": "227e779b985142d8f9378fd75641834c4f42d6366dc7529894b48f78fe6abba9",
     "flags": "8e9efaebaeb83fbb2734affd1942ed81e701871799ba6ee70f8e4c99a577e869",
     "name": "3bd0fbff4ae69e07b85c29280514dbc40008c07ed4534eebe35459185f0f7861",
     "domain": "939ee9bb00b69bc443e61e8cab7eeb625f033d1aa4ee93cb9ad227e981ad7612",

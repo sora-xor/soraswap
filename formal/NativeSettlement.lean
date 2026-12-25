@@ -4,14 +4,21 @@ import Iroha.Isi.Governance.SccpReach
 import SoraSwap.BridgeReconciliation
 
 /-!
-Positive local XOR payouts in two settlement systems. Each receipt comes
-from a successful transition in its own model. Native amounts include fee
-credits and use SCCP's conversion to ledger units. A vault self-release,
-a bounce, a hold or a zero claim is not a positive payment here.
+Positive local payouts in two settlement systems. Each receipt comes
+from a successful transition in its own model and records the asset paid.
+Native amounts include fee credits and use SCCP's conversion to ledger
+units. A vault self-release, a bounce, a hold or a zero claim is not a
+positive payment here.
+
+Each SCCP route pays the asset of its own network, which need not be XOR.
+A release in another asset still counts as a settlement of its burn, but
+amounts are added or compared only in one asset. Results about XOR totals
+take the equality of the route's asset and XOR as a premise.
 
 The histories project the replay records, not a common world state. The
 caller must identify a canonical burn by its native id, translate that id
-consistently to a contract message name, and map the local asset to XOR.
+consistently to a contract message name, and map the local asset to the
+native XOR definition, `Binding.coin`.
 History.single uses a fixed payer per id. Guarded.single instead requires
 an atomic check at each payment. The public-handler result tests whether
 two successful inbounds for one id pass the receipt audit. It does not
@@ -30,15 +37,23 @@ inductive Payer where
 structure Receipt where
   id : Nat
   payer : Payer
+  asset : AssetDefId
   amount : Nat
   deriving DecidableEq, Repr
 
 def Receipt.key (r : Receipt) := (r.id, r.payer)
 
+/-- The amount paid in one asset. Receipts in other assets do not count. -/
+def total (coin : AssetDefId) (rows : List Receipt) : Nat :=
+  ((rows.filter fun r => decide (r.asset = coin)).map Receipt.amount).sum
+
+/-- `xor` is the contract's local index and `coin` the native definition
+    that it stands for. Nothing in either model checks this mapping. -/
 structure Binding (n : Nat) where
   bridge : Settlement.Registry n
   name : Nat → Nat
   xor : Nat
+  coin : AssetDefId
 
 structure Snapshot (P : Type) (n : Nat) where
   route : State P
@@ -66,13 +81,15 @@ theorem Keeps.closed (history : Keeps s t) {key} (done : Closed c s key) :
     exact ⟨m, history.1.inbound i m seen terminal, terminal⟩
 
 /-- The local callee must pay a different recipient in its home asset.
-    Native credits count once as a group, including any separate fee leg. -/
+    Native credits count once as a group, including any separate fee leg.
+    A native release counts in whichever asset its route pays. -/
 inductive Payment (c : Binding n) : Snapshot P n → Receipt → Snapshot P n → Prop where
-  | route {e : Env P} {w v : World (State P)} {i b created q cs} {bridge}
+  | route {e : Env P} {w v : World (State P)} {i b created q cs m} {bridge}
+      (row : w.fam.inbound i = some m)
       (run : (settleInbound e i).run w = .ok (b, v))
       (pay : decideInbound e w.fam w.ledger i = .release created q cs)
       (positive : 0 < q) :
-      Payment c ⟨w.fam, bridge⟩ ⟨i, .route, q * Sccp.unit⟩ ⟨v.fam, bridge⟩
+      Payment c ⟨w.fam, bridge⟩ ⟨i, .route, e.asset m.network, q * Sccp.unit⟩ ⟨v.fam, bridge⟩
   | vault {p auth a b e caller recipient i} {route : State P}
       (run : Settlement.settle c.bridge p auth a e = some b)
       (incoming : e.direction = .receive caller recipient)
@@ -80,12 +97,12 @@ inductive Payment (c : Binding n) : Snapshot P n → Receipt → Snapshot P n �
       (home : c.bridge.homeDomain (c.bridge.key e.route) = 0)
       (asset : c.bridge.asset (c.bridge.key e.route) = c.xor)
       (distinct : recipient ≠ c.bridge.vault (c.bridge.key e.route)) :
-      Payment c ⟨route, a⟩ ⟨i, .vault, e.amount⟩ ⟨route, b⟩
+      Payment c ⟨route, a⟩ ⟨i, .vault, c.coin, e.amount⟩ ⟨route, b⟩
 
 theorem Payment.once (step : Payment c s r t) :
     Keeps s t ∧ ¬Closed c s r.key ∧ Closed c t r.key ∧ 0 < r.amount := by
   cases step with
-  | route run pay positive =>
+  | route _ run pay positive =>
     have done := (settleInbound_ok ..).mp run
     obtain ⟨m, st, seen, pending, installed, held⟩ := settled_record done
     refine ⟨⟨kept_settled done, fun _ h => h⟩, ?_, ?_, Nat.mul_pos positive (by decide)⟩
@@ -190,13 +207,14 @@ private theorem debit_pol (s : State P) (n r q : Nat) :
 
 /-- The decision is not evidence of payment on its own. Recover the
     actual credits out of the registered route escrow from a successful run.
+    Every credit moves the asset of the inbound record's network.
     PaidAll includes the kernel's charge plans and every admitted movement. -/
 theorem route_credits {e : Env P} {w v : World (State P)} {i b created q cs}
     (run : (settleInbound e i).run w = .ok (b, v))
     (pay : decideInbound e w.fam w.ledger i = .release created q cs) :
     (cs.map Prod.snd).sum = q ∧ ∃ m t,
       w.fam.inbound i = some m ∧ w.fam.routes.get m.network = some t ∧
-      PaidAll e w.authz t.escrow cs w.fam.pol
+      PaidAll e w.authz m.network t.escrow cs w.fam.pol
         (withAccounts w.ledger (newAccount (.release created q cs))) v.fam.pol v.ledger := by
   refine ⟨release_total pay, ?_⟩
   obtain ⟨m, hm, _, ⟨p, l, paid, rfl⟩, _⟩ := (settleInbound_ok ..).mp run
@@ -305,15 +323,18 @@ theorem History.single (run : History c s rs t) (payer : Nat → Payer)
   have eq := only (run.unique_iff.mpr matchId) member
   simp [eq]
 
-theorem two_payers (i amount other : Nat) :
-    let rows : List Receipt := [⟨i, .route, amount⟩, ⟨i, .vault, other⟩]
+theorem two_payers (i amount other : Nat) (paid coin : AssetDefId) :
+    let rows : List Receipt := [⟨i, .route, paid, amount⟩, ⟨i, .vault, coin, other⟩]
     (rows.map Receipt.key).Nodup ∧ audit rows = false := by
   simp [Receipt.key, audit]
 
 /-- Two independent successes with the same canonical id can be
-    composed in the projection. No shared hosting state is inferred. -/
-theorem independent {e : Env P} {w v : World (State P)} {i done created q cs}
+    composed in the projection. No shared hosting state is inferred. The
+    audit fails for any route asset. Only a route that pays XOR also
+    makes the XOR total exceed each payment. -/
+theorem independent {e : Env P} {w v : World (State P)} {i done created q cs m}
     {p auth a b msg caller recipient}
+    (row : w.fam.inbound i = some m)
     (native : (settleInbound e i).run w = .ok (done, v))
     (release : decideInbound e w.fam w.ledger i = .release created q cs)
     (positive : 0 < q)
@@ -323,16 +344,18 @@ theorem independent {e : Env P} {w v : World (State P)} {i done created q cs}
     (home : c.bridge.homeDomain (c.bridge.key msg.route) = 0)
     (asset : c.bridge.asset (c.bridge.key msg.route) = c.xor)
     (distinct : recipient ≠ c.bridge.vault (c.bridge.key msg.route)) :
-    let rows : List Receipt := [⟨i, .route, q * Sccp.unit⟩, ⟨i, .vault, msg.amount⟩]
+    let rows : List Receipt :=
+      [⟨i, .route, e.asset m.network, q * Sccp.unit⟩, ⟨i, .vault, c.coin, msg.amount⟩]
     History c ⟨w.fam, a⟩ rows ⟨v.fam, b⟩ ∧ audit rows = false ∧
-      q * Sccp.unit < (rows.map Receipt.amount).sum ∧
-      msg.amount < (rows.map Receipt.amount).sum := by
-  refine ⟨.pay (.route native release positive)
+      (e.asset m.network = c.coin →
+        q * Sccp.unit < total c.coin rows ∧ msg.amount < total c.coin rows) := by
+  refine ⟨.pay (.route row native release positive)
     (.pay (.vault localRun incoming identity home asset distinct) (.nil _)),
-    (two_payers ..).2, ?_⟩
+    (two_payers ..).2, fun same => ?_⟩
   have localPos := (Settlement.route_guard localRun).2.2.2
   have nativePos := Nat.mul_pos positive (show 0 < Sccp.unit by decide)
-  simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
+  simp only [total, same, decide_true, List.filter_cons_of_pos, List.filter_nil,
+    List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
   omega
 
 /-- A second possible governance rule checks the other payer's replay
@@ -471,7 +494,8 @@ private theorem release_decision {e : Env P} {w v : World (State P)} {i b row q}
 
 /-- The released amount is the gross payout after any reconciliation. Use the
     recorded fee, including a self-claim fee update on retry. The fee
-    and net credit may share a recipient, and either leg may be zero. -/
+    and net credit may share a recipient, and either leg may be zero. Both
+    legs pay `e.asset row.network`, whether or not that is XOR. -/
 def Routed (e : Env P) (w v : World (State P)) (row : InRec) (q : Nat) : Prop :=
   let fee := min row.fee q
   let sink := if fee = 0 then none else w.fam.feeSink
@@ -481,7 +505,7 @@ def Routed (e : Env P) (w v : World (State P)) (row : InRec) (q : Nat) : Prop :=
     w.fam.routes.get row.network = some t ∧
     e.classify w.fam.pol w.ledger row.recipient = some (.creditable a reg) ∧
     (fee ≠ 0 → sink ≠ none) ∧ (cs.map Prod.snd).sum = q ∧
-    PaidAll e w.authz t.escrow cs w.fam.pol
+    PaidAll e w.authz row.network t.escrow cs w.fam.pol
       (withAccounts w.ledger (newAccount (.release created q cs))) v.fam.pol v.ledger
 
 /-- Observe a fresh positive terminal row immediately after a successful
@@ -522,14 +546,18 @@ theorem Attempt.fresh {e : Env P} {w v i}
     contradiction
 
 /-- Count gross payments, omitting a release to the vault itself. -/
-def pairRows (i q amount : Nat) (recipient vault : Fin n) : List Receipt :=
-  ⟨i, .route, q * Sccp.unit⟩ :: if recipient = vault then [] else [⟨i, .vault, amount⟩]
+def pairRows (paid coin : AssetDefId) (i q amount : Nat) (recipient vault : Fin n) :
+    List Receipt :=
+  ⟨i, .route, paid, q * Sccp.unit⟩ ::
+    if recipient = vault then [] else [⟨i, .vault, coin, amount⟩]
 
 /-- Compose a positive native release and a successful local XOR inbound
     for the same canonical burn. A vault self-release consumes a lock without
     a second ledger payment. Any other local recipient yields two payments
-    even if the amounts differ. No equality of recipients across the two
-    systems or independent enforcement of this audit is assumed. -/
+    even if the amounts differ, and even if the route pays another asset.
+    Comparing the XOR total needs a route that pays XOR. No equality of
+    recipients across the two systems or independent enforcement of this
+    audit is assumed. -/
 theorem paired {e : Env P} {w v i row q} {p auth a b msg caller recipient}
     (attempt : Attempt e w i v) (seen : v.fam.inbound i = some row)
     (status : row.status = .released q) (positive : 0 < q)
@@ -540,7 +568,7 @@ theorem paired {e : Env P} {w v i row q} {p auth a b msg caller recipient}
     (asset : c.bridge.asset (c.bridge.key msg.route) = c.xor) :
     let k := c.bridge.key msg.route
     let vault := c.bridge.vault k
-    let rows := pairRows i q msg.amount recipient vault
+    let rows := pairRows (e.asset row.network) c.coin i q msg.amount recipient vault
     Routed e w v row q ∧ caller = p.proofAuthority ∧
     a.consumed (c.name i) = false ∧ b.consumed (c.name i) = true ∧
     b.locked k + msg.amount = a.locked k ∧ 0 < msg.amount ∧
@@ -551,8 +579,12 @@ theorem paired {e : Env P} {w v i row q} {p auth a b msg caller recipient}
       b.ledger.balance c.xor vault + msg.amount = a.ledger.balance c.xor vault ∧
       b.ledger.balance c.xor recipient = a.ledger.balance c.xor recipient + msg.amount ∧
       b.ledger.supply c.xor = a.ledger.supply c.xor ∧
-      q * Sccp.unit < (rows.map Receipt.amount).sum ∧ msg.amount < (rows.map Receipt.amount).sum) := by
+      (e.asset row.network = c.coin →
+        q * Sccp.unit < total c.coin rows ∧ msg.amount < total c.coin rows)) := by
   obtain ⟨routed, s, done, created, cs, kept, run, release, _⟩ := attempt.released seen status positive
+  obtain ⟨m, prior, same, _⟩ := release_decision ((settleInbound_ok ..).mp run) seen status
+  have network : m.network = row.network := (congrArg InRec.network same).symm
+  clear same
   obtain ⟨authority, fresh, consumed, _⟩ := Settlement.incoming_guard localRun incoming
   have localPos := (Settlement.route_guard localRun).2.2.2
   rw [identity] at fresh consumed
@@ -567,10 +599,13 @@ theorem paired {e : Env P} {w v i row q} {p auth a b msg caller recipient}
       refine ⟨Kept.refl _, fun j => ?_⟩
       exact (Settlement.monotone (.cons localRun (.nil _)) j 0).1
     rw [pairRows, if_pos same]
-    refine ⟨.other stage (.pay (.route run release positive) (.other retirement (.nil _))), ?_⟩
+    have paid := Payment.route (c := c) (bridge := a) prior run release positive
+    rw [network] at paid
+    refine ⟨.other stage (.pay paid (.other retirement (.nil _))), ?_⟩
     simp [audit, same, unchanged]
-  · obtain ⟨history, rejected, left, right⟩ :=
-      independent run release positive localRun incoming identity home asset same
+  · obtain ⟨history, rejected, exceeds⟩ :=
+      independent prior run release positive localRun incoming identity home asset same
+    rw [network] at history rejected exceeds
     obtain ⟨debit, credit, supply⟩ := vault_credits localRun incoming home asset same
     have changed : b.ledger ≠ a.ledger := by
       intro eq
@@ -578,12 +613,14 @@ theorem paired {e : Env P} {w v i row q} {p auth a b msg caller recipient}
       omega
     rw [pairRows, if_neg same]
     exact ⟨.other stage history, by simp [rejected, same], by simp [changed, same],
-      fun _ => ⟨debit, credit, supply, left, right⟩⟩
+      fun _ => ⟨debit, credit, supply, exceeds⟩⟩
 
 
 /-- Matching the total route credit and prohibiting a second payment
 are independent checks. The local test uses the same ledger units and
-packet as the compiled bridge proof under SoraSwap's pinned toolchain. -/
+packet as the compiled bridge proof under SoraSwap's pinned toolchain.
+It compares numbers and cannot see the native asset. The premise that the
+route pays XOR is what makes the match an equality of XOR amounts. -/
 theorem reconciled {e : Env P} {w v i row q} {p auth a b msg caller recipient}
     (attempt : Attempt e w i v) (seen : v.fam.inbound i = some row)
     (status : row.status = .released q) (positive : 0 < q)
@@ -591,13 +628,19 @@ theorem reconciled {e : Env P} {w v i row q} {p auth a b msg caller recipient}
     (incoming : msg.direction = .receive caller recipient)
     (identity : msg.id = c.name i)
     (home : c.bridge.homeDomain (c.bridge.key msg.route) = 0)
-    (asset : c.bridge.asset (c.bridge.key msg.route) = c.xor) :
+    (asset : c.bridge.asset (c.bridge.key msg.route) = c.xor)
+    (coin : e.asset row.network = c.coin) :
     let k := c.bridge.key msg.route
     let vault := c.bridge.vault k
-    let rows := pairRows i q msg.amount recipient vault
+    let rows := pairRows (e.asset row.network) c.coin i q msg.amount recipient vault
     BridgeReconciliation.check c.bridge a b msg (q * Sccp.unit)
         (Settlement.operation c.bridge msg) = true ↔
-      audit rows = true ∧ msg.amount = q * Sccp.unit := by
+      audit rows = true ∧ msg.amount = total c.coin (rows.take 1) := by
+  have native : total c.coin ((pairRows (e.asset row.network) c.coin i q msg.amount recipient
+      (c.bridge.vault (c.bridge.key msg.route))).take 1) = q * Sccp.unit := by
+    simp [pairRows, total, coin]
+  dsimp only
+  rw [native]
   obtain ⟨_,_,_,_,_,_,_,one,_⟩ :=
     paired attempt seen status positive localRun incoming identity home asset
   exact (BridgeReconciliation.exact_amount localRun incoming home _).trans

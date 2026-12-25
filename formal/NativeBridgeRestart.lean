@@ -25,7 +25,7 @@ theorem listed (ready : Ready b.localRoutes rows s) : Listed s rows :=
 
 theorem funded (initial : Ready b.localRoutes rows s)
     (before : NativeScale.Matches b.layout s.cash.ledger w.ledger)
-    (valid : NativeBridgeLink.catalog b e.xor = true) :
+    (valid : NativeBridgeLink.catalog b e.asset = true) :
     NativeBridgeReserve.Backed b s w.ledger := by
   obtain ⟨_,nd,localKeys⟩ := NativeBridgeLink.catalog_iff.mp valid
   apply NativeBridgeCertificate.funded_iff.mp

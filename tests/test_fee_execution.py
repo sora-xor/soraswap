@@ -232,6 +232,9 @@ class FeeExecution(unittest.TestCase):
             ("delivery", "asset", "(PreparedTransferControl::Required(before), update)", "(other, update)"),
             ("delivery", "asset", "if store.controls.is_empty() {", "if false {"),
             ("delivery", "asset", "if record.blacklisted {", "if false {"),
+            # Fee payments use Enforce. Only finality-owned settlements skip both controls.
+            ("delivery", "asset", "NumericAssetTransferControlPolicy::Enforce => (true, true),",
+             "NumericAssetTransferControlPolicy::Enforce => (false, false),"),
             ("delivery", "asset", "if spent_after > cap_amount {", "if false {"),
             ("delivery", "asset", "usage.bucket_start_ms == bucket_start", "false"),
             ("delivery", "asset", "return Ok(call_hash);", "return Ok(other);"),
@@ -283,6 +286,8 @@ class FeeExecution(unittest.TestCase):
             ("pin", "pin", "self.pin_fee_payment = Some(payment);", ""),
             ("pin", "validation", "pin_policy.min_replicas < constraints.min_replicas_floor", "false"),
             ("pin", "sorafs", "retention_epoch: policy.retention_epoch", "retention_epoch: 0"),
+            ("pin", "sorafs", "ensure_alias_unique(state_transaction.world(), binding, None)?;", ""),
+            ("pin", "sorafs", "ensure_alias_unique(state_transaction.world(), alias, Some(&digest))?;", ""),
             ("selection", "settings", "sorafs_pin_fee_asset_id: self", "sorafs_pin_fee_asset_id: other"),
             ("selection", "runtime", "count != ADDITION.rebinds.len()", "false"),
             ("selection", "reliability", "sorafs_reliability_enabled(world.runtime_selection())", "disabled()"),

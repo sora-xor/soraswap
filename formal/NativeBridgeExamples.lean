@@ -14,7 +14,7 @@ open NativeBridgeBatch (Mandate Observation)
 open NativeBridgeSteps (Tick Authentic review)
 open NativeBridgeReserve (Receipt Backed held sumLocks)
 open NativeBridgeLink (Registry vault)
-open NativeBridgeFixture (env start finish released beneficiary escrow sink initial)
+open NativeBridgeFixture (env start finish released beneficiary escrow sink initial asset kusd)
 open BridgeVaultExample (permit item registry opening closing balances unit)
 set_option Elab.async false
 set_option exponentiation.threshold 512
@@ -34,7 +34,7 @@ def layout (scope : Scope) : NativeScale.Layout 3 where
     have unique : ∀ i j, account i = account j → i = j := by decide +kernel
     exact unique i j (congrArg AssetKey.account eq)
 
-def book : Registry 3 := ⟨registry,layout .global,10,[0,1],
+def book : Registry 3 := ⟨registry,layout .global,10,[0,1],[7],
   fun n r => if n = 7 ∧ r = 3 then some 1 else none,
   fun burn => if burn = 56 then some 4 else none⟩
 def mandate : Mandate 3 := ⟨permit,escrow,beneficiary,some sink⟩
@@ -130,6 +130,66 @@ theorem rejected :
     passes book {mandate with sink := none} = false ∧
     (review book env closing start [mandate] ticks).2 = false ∧
     (review book env opening start [mandate,mandate] ticks).2 = false := by decide +kernel
+
+/-- The registry must cover the payout's network, and every network it
+    covers must pay its XOR, even with no mandates. Networks 7 and 8 pay
+    XOR in the fixture and network 9 pays KUSD. -/
+theorem networks :
+    passes {book with networks := [7,8]} mandate = true ∧
+    passes {book with networks := [8]} mandate = false ∧
+    passes {book with networks := [7,9]} mandate = false ∧
+    passes {book with networks := []} mandate = false ∧
+    (review book env opening start [] []).2 = true ∧
+    (review {book with networks := [9]} env opening start [] []).2 = false ∧
+    (review {book with networks := []} env opening start [] []).2 = false := by decide +kernel
+
+/-- The same burn, released by a route that pays KUSD from an escrow
+    holding both assets. -/
+def kusdEnv : Iroha.Isi.Governance.Sccp.Env Unit := {env with
+  kernel := ⟨fun _ _ _ _ _ src dst _ => some ⟨src,dst,[],()⟩⟩
+  asset := fun network => if network = 7 then kusd else asset}
+
+def kusdStart : NativeBridgeSteps.Snapshot Unit := {start with ledger := {initial with
+  spec := fun d => if d = asset ∨ d = kusd then some ⟨some 9⟩ else none
+  bal := fun k => if k = ⟨escrow,asset,.global⟩ ∨ k = ⟨escrow,kusd,.global⟩ then some (3 * 10^28) else none
+  supply := fun d => if d = asset ∨ d = kusd then 3 * 10^28 else 0}}
+
+def kusdRetry := Iroha.Isi.Governance.Sccp.Settle.exec kusdEnv NativeBridgeFixture.wire beneficiary
+  (.inbound NativeBridgeFixture.payout.burn)
+
+def kusdFinish : NativeBridgeSteps.Snapshot Unit :=
+  match kusdRetry.run kusdStart with
+  | .ok (_,v) => v
+  | .error _ => kusdStart
+
+theorem kusdReleased :
+    NativeBridgePayout.Release kusdEnv kusdStart NativeBridgeFixture.payout kusdFinish := by
+  have applied : kusdRetry.run kusdStart = .ok ((),kusdFinish) := by
+    have success : (kusdRetry.run kusdStart).isOk = true := by decide +kernel
+    unfold kusdFinish
+    cases h : kusdRetry.run kusdStart with
+    | error err => rw [h] at success; contradiction
+    | ok pair => cases pair; rfl
+  exact ⟨.retry (wire := NativeBridgeFixture.wire) (who := beneficiary) applied,
+    by decide +kernel,by decide +kernel⟩
+
+/-- The local batch review never sees the native asset. It retires one XOR
+    of reserves although the escrow's XOR did not move and it paid KUSD.
+    The registry review refuses the interval, with or without a catalog
+    that admits the KUSD network. -/
+theorem kusdRefused :
+    let pair : Observation Unit 3 := ⟨kusdStart,kusdFinish,item⟩
+    NativeBridgeBatch.review kusdEnv registry 10 opening [mandate] [pair] = (closing,true) ∧
+    closing.cash.locked permit.key + unit = opening.cash.locked permit.key ∧
+    NativeBridgeBatch.debits asset [mandate] [pair] permit.key = 0 ∧
+    NativeBridgeBatch.debits kusd [mandate] [pair] permit.key = unit ∧
+    (review {book with networks := [8]} kusdEnv opening kusdStart [mandate] [.paid item kusdFinish]).2 = false ∧
+    (review book kusdEnv opening kusdStart [mandate] [.paid item kusdFinish]).2 = false := by
+  intro pair
+  refine ⟨?_,by decide +kernel⟩
+  have bound : NativeBridgeBatch.matchesAll kusdEnv [mandate] [pair] = true := by decide +kernel
+  rw [NativeBridgeBatch.review,if_pos bound]
+  exact BridgeVaultExample.posted
 
 /-- The ordinary mandate comparison can succeed for a different local
     account assignment. The cross-ledger review requires the exact key. -/
@@ -246,6 +306,9 @@ run_elab do
       `SoraSwap.NativeBridgeExamples.refreshed,
       `SoraSwap.NativeBridgeExamples.omitted,
       `SoraSwap.NativeBridgeExamples.rejected,
+      `SoraSwap.NativeBridgeExamples.networks,
+      `SoraSwap.NativeBridgeExamples.kusdReleased,
+      `SoraSwap.NativeBridgeExamples.kusdRefused,
       `SoraSwap.NativeBridgeExamples.otherVault,
       `SoraSwap.NativeBridgeExamples.extraCharge,
       `SoraSwap.NativeBridgeExamples.listed,

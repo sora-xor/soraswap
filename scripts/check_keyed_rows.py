@@ -121,8 +121,8 @@ REVIEWED = {
     "effect_reader": "8068afe6225e0f44f47ad7186af701fc74b66755079f196894353d3285de4f05",
     "purpose_reader": "900b2adf1e15704947f61f69b5441f6fb3322a54fe8d1fbf765435503d7ce11c",
     "purpose_scope": "7c3d9dd5773a84bf3cb6b7dcfbe9f38780abc9e86f65330c1150f65256b3b571",
-    "purpose_groups": "efdcf562e250017711b393b103fb33fdf0835d13514348d3f7494dd8be3d9615",
-    "purpose_frames": "4bfb3c160766d06fa622d77c64f00cbada8f6d1e3739c5e5b592b33304b8ed6c",
+    "purpose_groups": "35b1b883bd9f1b92f8313a2c63295b909c5aa2369bcd24f641aa5befb1ed2234",
+    "purpose_frames": "21ace92823cad11a19c82850fcb01173cb9a9b16a688453949182f150bf55dd6",
     "effect_subject": "c66f5b1486caa41690d2c1bdd3789a9ac1939fb3ee4d26bd8d4d648d0d2abf8c",
     "effect_frame": "f1d9ff2f1a0bab59c2595e018e0ac162d765c14c8599def1cd9f7a828a705d58",
     "incarnation": "0355eace15ab408a33372db57eb13a38c51df9b5d3e6fe9b8a53d37940380c46",
@@ -132,7 +132,7 @@ REVIEWED = {
     "effect_digest": "0ea20fbafb508e2e64892fb3c100277bfb5f93b2fba3da514077d9227c429ca8",
     "effect_capture": "4bd7e30169494e7465bc78f38560ef532ae60d9944fef6c4df302e304a6a8d15",
     "effect_writes": "86b52e9a22ec895d7158575a4e6c17af45b3a6f85eace04dd973a0ef77fb2968",
-    "effect_authority": "88ae11e3dcc099527e6e15599387a4df8c36a36ae8532d8f5b369bf56bc68f1c",
+    "effect_authority": "d357abb8394a7fa01a28f12f5e59fba4623a7c5cc703dd7f9e831728464133f1",
     "effect_inventory": "787680e5b19662d7e9dd378967c9cd598a9be68536a9ddea76a81370b8622528",
     "effect_witness": "4b3601e1e0601c3bf743819bb0993f429297ccc4df6d256dba3539b58d3d386b",
     "event_reader": "f99e81e53e7241c61e74ac2d05c229285ee01a7c80b61e3d22b2d3c0f2b47de7",
@@ -155,7 +155,7 @@ REVIEWED = {
     "tables": "2ca3fbca6d59f43bac40c0538be84f0de5a3b66a1e46f10ff004d7c1d513afa1",
     "capture": "1d69079b9bc9260b7d70981fb0a6f751efecfc0360cb3f0cb5f3e842f78c605b",
     "provider": "3e85acc42cfbf6944df7c9471bcf157f002d32df85c54d6c24ae9aa612770107",
-    "recovery": "54b04f74f084abf3df10b7d6ae6820680fdf53537c2b48a3692c7faa232b09b2",
+    "recovery": "9df9cf42131a04903da5e76a25ba8cbe009de496449412c958366f7fcaef33e4",
     "bare": "6f8f4cda6549bdd79852ecee890ed5413c34799000ddda406facabde0f119eb8",
 }
 

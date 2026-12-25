@@ -820,7 +820,8 @@ TWAMM tick uses the evolving DLMM overlay. Launchpad activation checks
 the factory, executor and pool legs in a single batch. These checks are
 separate from standalone swaps and pool seeds. The bridge interval covers
 local custody only. The native SCCP release still needs an independent
-binding to the SoraSwap vault. The count establishes the scope of the
+binding to the SoraSwap vault, including its asset. An SCCP route pays the
+asset of its network, which is KUSD on one route. The count establishes the scope of the
 route lists. It makes no claim about the deployed compiler or host.
 
 ### Owner-only payments
@@ -1188,12 +1189,13 @@ The table uses the [call graph](../scripts/check_asset_access.py) and the two in
 
 [Journal replay](SoraSwap/AssetReplay.lean) requires a complete account of the modeled principal operations and atomic execution. Host admission, address and account resolution, faithful execution of the models and the actual contents of deployed state remain assumptions. A valid signature alone does not establish consent to every debit. See [signing and data disclosure](PRIVACY.md), [effect permits](EFFECT_AUDIT.md) and the [full proof scope](README.md) for the precise boundaries.
 
-The [joint bridge proof](NativeSettlement.lean) establishes the conditions for at most one positive release across both payment models. A positive native release after submission or retry and a local inbound for the same burn pass the joint audit exactly when the vault retires the lock without a second transfer. Replay checks within each payer alone are insufficient. Single settlement in production still requires a governed binding between the vault and the native SCCP escrow.
+The [joint bridge proof](NativeSettlement.lean) establishes the conditions for at most one positive release across both payment models. A positive native release after submission or retry and a local inbound for the same burn pass the joint audit exactly when the vault retires the lock without a second transfer. The audit counts a native release in any asset. The amount comparison assumes that the native route pays XOR. Replay checks within each payer alone are insufficient. Single settlement in production still requires a governed binding between the vault and the native SCCP escrow.
 
 [Batch reconciliation](BRIDGE_REGISTRY.md#reconciling-native-releases)
 compares each selected native escrow debit to an approved retirement.
 For each key the decrease in local reserves equals the sum of the
-observed debits, including fees. The [C10 execution proof](CODE_C10.md#bridge-retirement-path)
+observed debits, including fees, provided that every approved route pays
+XOR. The interval check below rejects any other route. The [C10 execution proof](CODE_C10.md#bridge-retirement-path)
 checks the signed recipient and excludes principal service calls throughout
 the retirement under the stated directory, memory and host assumptions.
 The [storage review](CODE_C10.md#bridge-storage-and-replay) checks all
@@ -1202,8 +1204,8 @@ overlay. A separate check of two later proofs confirms those cells and
 the retained marker excludes a second reviewed retirement for that
 message. These checks cover the local vault retirement branch.
 The [full interval check](BRIDGE_REGISTRY.md#vault-coverage-at-every-step)
-requires the same balance partition for the approved vault and the
-actual paying escrow. The [restart proof](BRIDGE_REGISTRY.md#returning-to-signed-operations)
+requires the same asset and balance partition for the approved vault and
+the actual paying escrow. The [restart proof](BRIDGE_REGISTRY.md#returning-to-signed-operations)
 restores ledger and reserve invariants at every observed prefix given
 the stated inventory, coverage and frame conditions.
 Completeness of the observed releases, durable state correspondence,

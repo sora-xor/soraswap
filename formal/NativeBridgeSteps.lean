@@ -72,7 +72,7 @@ theorem steady_iff {l r : Iroha.Ledger} :
 theorem noSkip {x : BridgeClaims.Payout} {r : Route} {k : Nat}
     (h : NativeBridgePayout.Release e w x u)
     (route : w.fam.routes.get x.network = some r) (unique : r.revs.Keyed)
-    (mem : k ∈ b.keys) (eq : vault b k = escrowKey e r) :
+    (mem : k ∈ b.keys) (eq : vault b k = escrowKey e x.network r) :
     steady b w.ledger u.ledger = false := by
   apply Bool.eq_false_iff.mpr
   intro ok
@@ -87,17 +87,17 @@ def track (b : Registry n) (e : Env P) :
   | _,ms,[] => ms.isEmpty
   | w,ms,.other u :: xs => steady b w.ledger u.ledger && track b e u ms xs
   | _,[],.paid _ _ :: _ => false
-  | w,m::ms,.paid x u :: xs => link b e.xor m && NativeBridgeCredits.check e m ⟨w,u,x⟩ &&
+  | w,m::ms,.paid x u :: xs => link b e.asset m && NativeBridgeCredits.check e m ⟨w,u,x⟩ &&
       track b e u ms xs
 
 def review (b : Registry n) (e : Env P) (s : Book n) (w : Snapshot P)
     (ms : List (Mandate n)) (xs : List (Tick P n)) :=
-  if catalog b e.xor && track b e w ms xs then
+  if catalog b e.asset && track b e w ms xs then
     NativeBridgeBatch.review e b.localRoutes b.xor s ms (select w xs)
   else (s,false)
 
 theorem accepted : review b e s w ms xs = (t,true) ↔
-    catalog b e.xor = true ∧ track b e w ms xs = true ∧
+    catalog b e.asset = true ∧ track b e w ms xs = true ∧
     NativeBridgeBatch.review e b.localRoutes b.xor s ms (select w xs) = (t,true) := by
   unfold review
   split <;> simp_all [Bool.and_eq_true]
@@ -107,6 +107,27 @@ theorem rollback (fail : review b e s w ms xs = (t,false)) : t = s := by
   split at fail
   · exact NativeBridgeBatch.retained fail
   · exact (Prod.mk.inj fail).1.symm
+
+/-- Every mandate in a reviewed interval has a route that pays the
+    registry's XOR. The batch review cannot see this on its own. -/
+theorem assets (tracked : track b e w ms xs = true) :
+    ∀ m ∈ ms, e.asset m.network = b.layout.id b.xor := by
+  induction xs generalizing w ms with
+  | nil => cases ms with
+    | nil => exact nofun
+    | cons => contradiction
+  | cons tick rest ih =>
+    cases tick with
+    | other u => exact ih (Bool.and_eq_true_iff.mp tracked).2
+    | paid x u =>
+      cases ms with
+      | nil => contradiction
+      | cons a tail =>
+        simp only [track,Bool.and_eq_true] at tracked
+        intro m mem
+        rcases List.mem_cons.mp mem with rfl | later
+        · exact NativeBridgeLink.pays tracked.1.1
+        · exact ih tracked.2 m later
 
 inductive Trace (b : Registry n) (e : Env P) (v : Snapshot P) :
     Book n → Snapshot P → List (Mandate n) → List (Tick P n) → Book n → Prop where
@@ -118,7 +139,7 @@ inductive Trace (b : Registry n) (e : Env P) (v : Snapshot P) :
       {x : Item n} {xs : List (Tick P n)} (one : Receipt b e v s t m ⟨w,u,x⟩)
       (tail : Trace b e v t u ms xs z) : Trace b e v s w (m :: ms) (.paid x u :: xs) z
 
-theorem collect (valid : catalog b e.xor = true) (tracked : track b e w ms xs = true)
+theorem collect (valid : catalog b e.asset = true) (tracked : track b e w ms xs = true)
     (localCalls : BridgeRetirement.Trace b.localRoutes b.xor s (ms.map Mandate.permit)
       ((select w xs).map Observation.item) t)
     (each : ∀ a o, (a,o) ∈ ms.zip (select w xs) → Evidence e b.localRoutes b.xor v a o) :
@@ -153,6 +174,14 @@ theorem verified (auth : Authentic e w xs) (ok : review b e s w ms xs = (t,true)
   obtain ⟨_,h,_,every⟩ := NativeBridgeBatch.verified auth.capture pass
   exact ⟨collect valid tracked h every,h.cash.1,h.burns.2.1,h.consumed.2.1⟩
 
+/-- The native debits in the registry's XOR match the XOR reserves retired
+    under each local key. The review itself supplies the coin premise. -/
+theorem reconciled (auth : Authentic e w xs) (ok : review b e s w ms xs = (t,true)) (k : Nat) :
+    t.cash.locked k + NativeBridgeBatch.debits (b.layout.id b.xor) ms (select w xs) k =
+      s.cash.locked k := by
+  obtain ⟨_,tracked,pass⟩ := accepted.mp ok
+  exact (NativeBridgeBatch.reconciled auth.capture pass (assets tracked)).2.1 k
+
 end SoraSwap.NativeBridgeSteps
 
 open Lean in
@@ -164,8 +193,10 @@ run_elab do
       `SoraSwap.NativeBridgeSteps.noSkip,
       `SoraSwap.NativeBridgeSteps.accepted,
       `SoraSwap.NativeBridgeSteps.rollback,
+      `SoraSwap.NativeBridgeSteps.assets,
       `SoraSwap.NativeBridgeSteps.collect,
-      `SoraSwap.NativeBridgeSteps.verified] do
+      `SoraSwap.NativeBridgeSteps.verified,
+      `SoraSwap.NativeBridgeSteps.reconciled] do
     unless (← getConstInfo name).isTheorem do throwError "expected theorem {name}"
     for ax in ← collectAxioms name do
       unless #[`propext, `Quot.sound, `Classical.choice].contains ax do

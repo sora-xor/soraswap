@@ -116,7 +116,18 @@ amount, including when residual backing becomes stranded.
 For every local key, `reconciled` proves that the closing reserve plus
 the sum of the matched native escrow debits equals the opening reserve.
 The sum uses the actual before and after escrow balances at each
-selected release. Native steps in gaps can change unrelated balances
+selected release.
+
+This equation compares XOR reserves with native debits, so it needs every
+approved route to pay the same coin. Iroha fixes one asset per network in
+`sccp_route_asset_definition_id`. The Ethereum, BSC, TON and TON testnet
+XOR routes pay XOR, and the TON testnet KUSD route pays KUSD. The batch
+review sees only the local asset index. It would accept a KUSD release and
+retire XOR reserves against it. `reconciled` therefore takes the common
+coin as a premise. The registry review below checks it, and
+`NativeBridgeSteps.assets` proves the premise for every accepted interval.
+
+Native steps in gaps can change unrelated balances
 or include additional releases. A complete accounting requires an
 exhaustive authenticated capture. See the
 [C10 retirement path](CODE_C10.md#bridge-retirement-path) for the
@@ -139,7 +150,11 @@ add to the selected-release review above.
 * [Account binding](NativeBridgeLink.lean) checks the network and
   revision against the local route and the burn against the message
   ID. The local vault must resolve to the route escrow's full native
-  key, including the XOR definition and global balance partition.
+  key, including the asset its network pays and the global balance
+  partition. `pays` derives from this match that the route pays the
+  registry's XOR. The registry lists at least one covered network, and
+  the check rejects any listed network that pays another asset even if
+  there are no mandates.
 * [Direct payments](NativeBridgeCredits.lean) recheck the actual
   movement plans in order, including beneficiary registration. The
   accepted plans have no extra charges or redirected partitions. For
@@ -225,7 +240,10 @@ one XOR lock. The beneficiary gets 999,999,993 native quanta and the fee
 sink gets seven. [Examples](NativeBridgeExamples.lean) also reject a
 swapped vault, a missing fee balance, a missing reserve key, a deficit
 of one ledger unit, a hidden debit followed by replenishment, and
-replay after installing the refreshed view. The pending burn, authority
+replay after installing the refreshed view. `kusdRefused` releases the
+same burn from a route that pays KUSD. The batch review accepts it and
+retires one XOR although the escrow's XOR balance did not move. The
+registry review rejects it. The pending burn, authority
 and account assignments are synthetic. No live signature is inferred.
 
 A deployed adapter still needs governance and atomic enforcement.
@@ -271,7 +289,8 @@ table at an earlier deposit or after a governance change.
 The [source check](../scripts/check_escrow_exclusion.py) pins the
 registered-route predicate, account resolution, ordinary transfer
 dispatch and exemptions, mint and burn checks, selected IVM queue
-construction and the corresponding Iroha Lean definitions. Run
+construction and the corresponding Iroha Lean definitions. It also pins
+the asset that each network's route locks and releases. Run
 `python3 -B scripts/check_escrow_exclusion.py ../iroha` from this checkout
 for the sibling workspace. `make verify-lean` uses the configured Iroha
 checkout. The [mutation tests](../tests/test_escrow_exclusion.py)
@@ -298,5 +317,8 @@ memory, stack and state capacity and existing durable scalars after initializati
 
 Remote finality and canonical message IDs depend on the proof authority.
 The local comparison gives no evidence of deployed code. Native SCCP uses a
-separate route escrow. A governed binding ensuring a single settlement
+separate route escrow in the asset of the route's network. The registry's
+native XOR definition is an input. Registration in `sccp_bridge.ko` stores
+the asset definition that the registrant supplies and compares it with no
+SCCP route. A governed binding ensuring a single settlement
 against the SoraSwap vault remains a release blocker.

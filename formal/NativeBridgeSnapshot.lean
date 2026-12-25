@@ -33,8 +33,8 @@ def counted (b : Registry n) (e : Env P) (m : Mandate n) :=
   ((indices b).map (credit e m)).sum
 
 def Covered (b : Registry n) (e : Env P) (m : Mandate n) :=
-  (0 < net m.permit.payout → key e m.beneficiary ∈ indices b) ∧
-  (0 < feeUnits m.permit.payout → ∃ a, m.sink = some a ∧ key e a ∈ indices b)
+  (0 < net m.permit.payout → key e m.network m.beneficiary ∈ indices b) ∧
+  (0 < feeUnits m.permit.payout → ∃ a, m.sink = some a ∧ key e m.network a ∈ indices b)
 
 theorem matched (h : Receipt b e v s t m o)
     (before : Matches b.layout s.cash.ledger o.prior.ledger) :
@@ -55,13 +55,12 @@ theorem unchanged (h : Receipt b e v s t m o)
     {a : SoraSwap.Ledger.Asset} (other : a ≠ b.xor) :
     (refresh b e m t.cash.ledger).balance a = s.cash.ledger.balance a := by
   funext i
-  have apart (x : AccountId) : b.layout.key a i ≠ key e x := by
+  have apart (x : AccountId) : b.layout.key a i ≠ key e m.network x := by
     intro same
-    have coin := (NativeBridgeLink.catalog_iff.mp h.catalogued).1
     apply other
     apply b.layout.distinct
-    rw [← b.layout.definition a i,same,coin]
-    rfl
+    rw [← b.layout.definition a i,same]
+    exact NativeBridgeLink.pays h.assigned
   rw [← (matched h before).balances,← before.balances]
   apply NativeBridgeCredits.unchanged h.native h.exactPlans (apart _) (apart _)
   intro paid
@@ -96,7 +95,7 @@ private theorem sum_add {α : Type} (xs : List α) (f g : α → Nat) :
 
 theorem gross (h : Receipt b e v s t m o) :
     ((indices b).map (debit e m)).sum = units m.permit.payout := by
-  have mem : key e m.escrow ∈ indices b :=
+  have mem : key e m.network m.escrow ∈ indices b :=
     List.mem_map.mpr ⟨m.permit.vault,List.mem_finRange _,h.binding.account⟩
   unfold NativeBridgeCredits.debit
   rw [pulse _ _ _ (distinct b),if_pos mem]
@@ -140,10 +139,10 @@ theorem backed_iff (h : Receipt b e v s t m o)
 
 theorem credits (b : Registry n) (e : Env P) (m : Mandate n) :
     counted b e m =
-      (if key e m.beneficiary ∈ indices b then net m.permit.payout else 0) +
+      (if key e m.network m.beneficiary ∈ indices b then net m.permit.payout else 0) +
       match m.sink with
       | none => 0
-      | some a => if key e a ∈ indices b then feeUnits m.permit.payout else 0 := by
+      | some a => if key e m.network a ∈ indices b then feeUnits m.permit.payout else 0 := by
   unfold counted NativeBridgeCredits.credit
   rw [sum_add,pulse _ _ _ (distinct b)]
   congr 1
@@ -154,7 +153,7 @@ theorem credits (b : Registry n) (e : Env P) (m : Mandate n) :
     induction xs <;> simp_all
   | some a =>
     simp only [Option.map_some,Option.some.injEq]
-    simpa only [eq_comm] using pulse (indices b) (key e a) (feeUnits m.permit.payout) (distinct b)
+    simpa only [eq_comm] using pulse (indices b) (key e m.network a) (feeUnits m.permit.payout) (distinct b)
 
 /-- Requiring membership only for positive legs also covers a full fee,
     no fee and coincident payout accounts. -/
@@ -164,10 +163,10 @@ theorem coverage (b : Registry n) (e : Env P) (m : Mandate n) :
   unfold Covered
   cases m.sink with
   | none =>
-    by_cases user : key e m.beneficiary ∈ indices b <;> simp [user] <;> omega
+    by_cases user : key e m.network m.beneficiary ∈ indices b <;> simp [user] <;> omega
   | some a =>
-    by_cases user : key e m.beneficiary ∈ indices b <;>
-      by_cases fee : key e a ∈ indices b <;> simp [user,fee] <;> omega
+    by_cases user : key e m.network m.beneficiary ∈ indices b <;>
+      by_cases fee : key e m.network a ∈ indices b <;> simp [user,fee] <;> omega
 
 theorem covered_iff (h : Receipt b e v s t m o)
     (before : Matches b.layout s.cash.ledger o.prior.ledger)

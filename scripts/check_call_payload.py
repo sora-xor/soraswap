@@ -184,8 +184,8 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
             # Check both macro bodies and the actual type instantiations.
             one(src["core"], r"^macro_rules! impl_le_scalar \{.*?^\}$"),
             one(src["core"], r"^impl_le_scalar!\(u64\);$"),
-            one(src["core"], r"^macro_rules! impl_nonzero_scalar \{.*?^\}$"),
-            one(src["core"], r"^impl_nonzero_scalar!\(NonZeroU64, u64\);$"),
+            one(src["core"], r"^macro_rules! impl_checked_scalar \{.*?^\}$"),
+            one(src["core"], r"^impl_checked_scalar!\(NonZeroU64 as u64, .*?^\}\);$"),
         ]),
         # The browser submits the bare payload and a detached signature.
         # Torii compares the decoded value AND its bytes against the rebuilt
@@ -256,7 +256,7 @@ def reviewed(src: dict[str, str]) -> dict[str, str]:
 
 REVIEWED = {
     "timing": "2d6c6de00e87e9e4f2848658f2b4a2d1406b3ab3c1a75be5c90b517a3180bf2e",
-    "payload": "06226b5b4ec7b853203cd7c18e6e1985e7fac1bc7976d8ff78b0baf2857dc4cb",
+    "payload": "cacc4c0ef1e859a1b6c82f11fca91e6389e7ec03fd9a013f52e1fdac7a269a54",
     "handoff": "a926b34cda9f214ed37d52b213000f7e5b80adfbabcfc005632bcbd8c7a44804",
     "fees": "0d3da79b373047f8126fe65d0a179109d1ab19e7bfbdb4856119e4e5f4e18b51",
     "quantity": "e48dd1203d0a509a402701b0eba6dc4fba028ba5b14362561ec293a757dba545",

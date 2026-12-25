@@ -4,7 +4,12 @@ import SoraSwap.BridgeRetirementBatch
 
 /-! A joint offline review. An independent authority must authenticate
 the ordered mandates and the selected observations. Intervening reach
-preserves replay evidence but need not preserve unrelated balances. -/
+preserves replay evidence but need not preserve unrelated balances.
+
+The local review knows XOR only by its index and never sees the native
+asset. Each release here is stated in its own route's asset. Comparing the
+native debits with the XOR reserves takes a premise that every mandated
+route pays the same coin. `NativeBridgeSteps.assets` proves that premise. -/
 namespace SoraSwap.NativeBridgeBatch
 open Iroha Iroha.Isi.Governance Iroha.Isi.Governance.Sccp
 open NativeBridgePayout (Release History)
@@ -18,6 +23,8 @@ structure Mandate (n : Nat) where
   escrow : AccountId
   beneficiary : AccountId
   sink : Option AccountId
+
+abbrev Mandate.network (m : Mandate n) := m.permit.payout.network
 
 structure Observation (P : Type) (n : Nat) where
   prior : World (State P)
@@ -133,7 +140,7 @@ def Paid (e : Env P) (m : Mandate n) (o : Observation P n) :=
     m.sink = (if fee = 0 then none else o.prior.fam.feeSink) ∧
     (fee ≠ 0 → m.sink ≠ none) ∧
     (cs.map fun credit => credit.2 * Sccp.unit).sum = units x ∧
-    PaidAll e o.prior.authz m.escrow cs o.prior.fam.pol
+    PaidAll e o.prior.authz m.network m.escrow cs o.prior.fam.pol
       (withAccounts o.prior.ledger (newAccount (.release created x.gross cs))) o.later.fam.pol o.later.ledger
 
 theorem paid (pay : Release e o.prior o.item.paid o.later)
@@ -144,7 +151,7 @@ theorem paid (pay : Release e o.prior o.item.paid o.later)
   subst r
   simp only [receivers,who,Option.some.injEq,Prod.mk.injEq] at recipients
   obtain ⟨target,sink⟩ := recipients
-  unfold Paid
+  unfold Paid Mandate.network
   rw [same,← owner,← target,← sink]
   exact ⟨reg,who,rfl,hasSink,total,paidAll⟩
 
@@ -156,8 +163,8 @@ structure Evidence (e : Env P) (c : Settlement.Registry n) (xor : SoraSwap.Ledge
   actual : Release e o.prior m.permit.payout o.later
   credited : Paid e m o
   face : m.permit.payout.gross ≤ m.permit.payout.face
-  escrow : o.later.ledger.amount ⟨m.escrow,e.xor,.global⟩ + units m.permit.payout =
-      o.prior.ledger.amount ⟨m.escrow,e.xor,.global⟩
+  escrow : o.later.ledger.amount ⟨m.escrow,e.asset m.network,.global⟩ + units m.permit.payout =
+      o.prior.ledger.amount ⟨m.escrow,e.asset m.network,.global⟩
   backing : ∃ a b, o.prior.fam.routes.get m.permit.payout.network = some a ∧
     o.later.fam.routes.get m.permit.payout.network = some b ∧
     a.escrow = m.escrow ∧ b.escrow = m.escrow ∧
@@ -201,50 +208,56 @@ theorem verified (auth : Captured e w os v) (pass : review e c xor s ms os = (t,
     refine ⟨matched,none,approved,by rwa [same],paid pay checks same,?_,?_,?_,
       pay.custody.2.2.1,?_,?_⟩
     · rw [same]; exact pay.face
-    · rw [same,← owner]; exact amount
+    · rw [Mandate.network,same,← owner]; exact amount
     · rw [same]; exact ⟨_,_,get,get',owner,owner'.trans owner,drop⟩
     · rw [same]; exact auth.history.terminal seen
     · rw [same]; exact fun _ _ gap => auth.history.noReplay seen gap⟩
 
-/-- Sum only the escrow changes of matched releases. Other reachable
-calls in the gaps can independently alter balances. -/
-def loss (e : Env P) (m : Mandate n) (o : Observation P n) :=
-  let key : Iroha.AssetKey := ⟨m.escrow,e.xor,.global⟩
+/-- Sum only the escrow changes of matched releases, all in one coin. Other
+reachable calls in the gaps can independently alter balances. -/
+def loss (coin : AssetDefId) (m : Mandate n) (o : Observation P n) :=
+  let key : Iroha.AssetKey := ⟨m.escrow,coin,.global⟩
   o.prior.ledger.amount key - o.later.ledger.amount key
 
-def debits (e : Env P) (ms : List (Mandate n)) (os : List (Observation P n)) (k : Nat) :=
+def debits (coin : AssetDefId) (ms : List (Mandate n)) (os : List (Observation P n)) (k : Nat) :=
   ((ms.zip os).map fun pair =>
-    if k = pair.1.permit.key then loss e pair.1 pair.2 else 0).sum
+    if k = pair.1.permit.key then loss coin pair.1 pair.2 else 0).sum
 
-theorem loss_eq (h : Evidence e c xor v m o) :
-    loss e m o = units m.permit.payout := by
+theorem loss_eq {coin : AssetDefId} (h : Evidence e c xor v m o) (pays : e.asset m.network = coin) :
+    loss coin m o = units m.permit.payout := by
+  subst coin
   dsimp only [loss]
   rw [← h.escrow,Nat.add_sub_cancel_left]
 
-theorem amounts (len : ms.length = os.length)
-    (every : ∀ m o, (m,o) ∈ ms.zip os → Evidence e c xor v m o) (k : Nat) :
-    debits e ms os k = BridgeRetirement.total (ms.map Mandate.permit) k := by
+theorem amounts {coin : AssetDefId} (len : ms.length = os.length)
+    (every : ∀ m o, (m,o) ∈ ms.zip os → Evidence e c xor v m o)
+    (pays : ∀ m ∈ ms, e.asset m.network = coin) (k : Nat) :
+    debits coin ms os k = BridgeRetirement.total (ms.map Mandate.permit) k := by
   induction ms generalizing os with
   | nil => simp [debits,BridgeRetirement.total]
   | cons a ms ih =>
     cases os with
     | nil => simp at len
     | cons b os =>
-      have one := loss_eq (every a b List.mem_cons_self)
+      have one := loss_eq (every a b List.mem_cons_self) (pays a List.mem_cons_self)
       have tail := ih (os := os) (Nat.succ.inj len)
         (fun _ _ member => every _ _ (List.mem_cons_of_mem _ member))
-      change (if k = a.permit.key then loss e a b else 0) + debits e ms os k =
+        (fun _ member => pays _ (List.mem_cons_of_mem _ member))
+      change (if k = a.permit.key then loss coin a b else 0) + debits coin ms os k =
         (if k = a.permit.key then units a.permit.payout else 0) +
           BridgeRetirement.total (ms.map Mandate.permit) k
       rw [one,tail]
 
-theorem reconciled (auth : Captured e w os v) (pass : review e c xor s ms os = (t,true)) :
+/-- The premise on the coin is essential. This review alone also accepts a
+release from a route that pays another asset, whose XOR debit is zero. -/
+theorem reconciled {coin : AssetDefId} (auth : Captured e w os v)
+    (pass : review e c xor s ms os = (t,true)) (pays : ∀ m ∈ ms, e.asset m.network = coin) :
     t.cash.ledger = s.cash.ledger ∧
-    (∀ k, t.cash.locked k + debits e ms os k = s.cash.locked k) ∧
+    (∀ k, t.cash.locked k + debits coin ms os k = s.cash.locked k) ∧
     (BridgeRetirement.burned (ms.map Mandate.permit)).Nodup ∧
     (BridgeRetirement.messages (ms.map Mandate.permit)).Nodup := by
   obtain ⟨len,h,_,every⟩ := verified auth pass
-  exact ⟨h.cash.1,fun k => by rw [amounts len every]; exact h.cash.2.2.2 k,
+  exact ⟨h.cash.1,fun k => by rw [amounts len every pays]; exact h.cash.2.2.2 k,
     h.burns.2.1,h.consumed.2.1⟩
 
 theorem reused {later : List (Observation P n)}
