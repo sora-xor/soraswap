@@ -4,33 +4,52 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SoraSwap Contract Console</title>
+    <meta name="theme-color" content="#050102">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="app-shell">
-      <header class="hero">
-        <div>
-          <p class="eyebrow">SoraSwap</p>
+    <canvas id="world" class="world" aria-hidden="true"></canvas>
+    <div class="shell">
+      <header id="masthead" class="masthead">
+        <div class="brand-lockup">
+          <svg class="brand-mark" viewBox="0 0 68 68" aria-hidden="true">
+            <path d="M17.7 63.6c4.8 2.6 10.3 4.1 16.1 4.1s11.3-1.5 16.1-4.1l-16.1-24zM13.1 33.8v-5.5H31v-5.7H13.1V17h41.3v5.5H36.5v5.7h17.9v5.5H36.5l17.9 26.7c7.9-6.2 13.1-15.8 13.1-26.7C67.5 15 52.4 0 33.7 0S0 15.2 0 33.8c0 10.8 5.1 20.5 13.1 26.7L31 33.8z" />
+          </svg>
+          <strong>SoraSwap</strong>
+        </div>
+        <div class="masthead-controls">
+          <label class="field compact">
+            <span>Environment</span>
+            <select id="environment-select"></select>
+          </label>
+          <button id="refresh-catalog" class="action-button" type="button">Refresh Catalog</button>
+          <button id="motion-toggle" class="action-button motion-toggle" type="button" aria-pressed="true">Motion</button>
+        </div>
+        <nav id="section-nav" class="section-nav" aria-label="Sections">
+          <a href="#workbench">Invoke</a>
+          <a href="#tracker">Transactions</a>
+          <a href="#bridge">Bridge</a>
+          <a href="#proofs">Proofs</a>
+        </nav>
+      </header>
+
+      <section id="hero" class="hero">
+        <canvas id="lanes-scene" class="lanes-scene" aria-hidden="true"></canvas>
+        <div class="hero-text">
           <h1>Bridge Operator Console</h1>
-          <p class="hero-copy">
+          <p>
             Browse deployed contracts from checked-in deployment evidence, route signed calls through the local proxy,
             track transaction lifecycle state, and operate the SCCP bridge without falling back to raw Torii JSON.
           </p>
         </div>
-        <button id="refresh-catalog" class="secondary-button" type="button">Refresh Catalog</button>
-      </header>
+      </section>
 
-      <main class="layout">
-        <section class="panel stack">
-          <div class="panel-heading">
-            <h2>Target</h2>
-            <p>Choose a deployment environment and contract from repo-backed deployment records.</p>
-          </div>
-
-          <label class="field">
-            <span>Environment</span>
-            <select id="environment-select"></select>
-          </label>
+      <main id="workbench" class="workbench">
+        <section class="panel target-panel">
+        <div class="panel-heading">
+          <h2>Target</h2>
+          <p>Choose a contract from repo-backed deployment records.</p>
+        </div>
 
           <div id="environment-summary" class="banner muted"></div>
 
@@ -39,55 +58,56 @@
             <input id="contract-filter" type="search" placeholder="bridge, dlmm, n3x, referral">
           </label>
 
-          <label class="field">
+          <label class="field list-field">
             <span>Contract</span>
             <select id="contract-select" size="10"></select>
           </label>
 
-          <div class="meta-card">
-            <div class="meta-grid">
-              <div>
-                <span class="meta-label">Address</span>
-                <code id="contract-address-display">-</code>
-              </div>
-              <div>
-                <span class="meta-label">Dataspace</span>
-                <code id="contract-dataspace-display">-</code>
-              </div>
-              <div>
-                <span class="meta-label">Deploy Nonce</span>
-                <code id="contract-deploy-nonce-display">-</code>
-              </div>
-              <div>
-                <span class="meta-label">Verification</span>
-                <code id="contract-verification-display">-</code>
-              </div>
-              <div>
-                <span class="meta-label">Source</span>
-                <code id="contract-source-display">-</code>
-              </div>
-              <div>
-                <span class="meta-label">Manifest</span>
-                <code id="contract-manifest-display">-</code>
-              </div>
+          <div id="contract-art" class="contract-art" aria-hidden="true"></div>
+
+          <div class="meta-grid">
+            <div class="wide">
+              <span class="meta-label">Address</span>
+              <code id="contract-address-display">-</code>
+            </div>
+            <div>
+              <span class="meta-label">Dataspace</span>
+              <code id="contract-dataspace-display">-</code>
+            </div>
+            <div>
+              <span class="meta-label">Deploy Nonce</span>
+              <code id="contract-deploy-nonce-display">-</code>
+            </div>
+            <div class="wide">
+              <span class="meta-label">Verification</span>
+              <code id="contract-verification-display">-</code>
+            </div>
+            <div class="wide">
+              <span class="meta-label">Source</span>
+              <code id="contract-source-display">-</code>
+            </div>
+            <div class="wide">
+              <span class="meta-label">Manifest</span>
+              <code id="contract-manifest-display">-</code>
             </div>
           </div>
         </section>
 
-        <section class="panel stack">
-          <div class="panel-heading">
-            <h2>Invocation</h2>
-            <p>Pick an entrypoint, fill payload JSON, and send the request through the local console proxy.</p>
-          </div>
+        <section id="invocation" class="panel invocation-panel">
+        <div class="panel-heading">
+          <h2>Invocation</h2>
+          <p>Pick an entrypoint, fill payload JSON, and send the request through the local console proxy.</p>
+        </div>
+        <canvas class="panel-art" data-scene="gate" aria-hidden="true"></canvas>
 
-          <label class="field">
+          <label class="field list-field">
             <span>Entrypoint</span>
             <select id="entrypoint-select" size="12"></select>
           </label>
 
           <div id="entrypoint-summary" class="banner muted"></div>
 
-          <div class="two-up">
+          <div class="field-grid pairs">
             <label class="field">
               <span>Mode</span>
               <input id="mode-display" type="text" readonly>
@@ -96,298 +116,312 @@
               <span>Gas Limit</span>
               <input id="gas-limit-input" type="number" min="1" max="50000000" step="1" placeholder="Automatic">
             </label>
+            <label class="field">
+              <span>Authority</span>
+              <input id="authority-input" type="text" placeholder="i105...">
+            </label>
+            <label class="field">
+              <span>Contract Address</span>
+              <input id="contract-address-input" type="text" placeholder="irohac1...">
+            </label>
           </div>
 
-          <label class="field">
-            <span>Authority</span>
-            <input id="authority-input" type="text" placeholder="i105...">
-          </label>
-
-          <label class="field">
-            <span>Contract Address</span>
-            <input id="contract-address-input" type="text" placeholder="irohac1...">
-          </label>
-
-          <div class="field">
-            <div class="field-row">
-              <span>Payload JSON</span>
+          <div class="payload-block">
+            <div class="output-header">
+              <label for="payload-input">Payload JSON</label>
               <div class="button-row">
-                <button id="template-payload" class="secondary-button" type="button">Fill Template</button>
-                <button id="clear-payload" class="secondary-button" type="button">Clear</button>
+                <button id="template-payload" class="action-button small" type="button">Fill Template</button>
+                <button id="clear-payload" class="action-button small" type="button">Clear</button>
               </div>
             </div>
-            <textarea id="payload-input" rows="16" spellcheck="false"></textarea>
+            <textarea id="payload-input" rows="10" spellcheck="false"></textarea>
           </div>
 
-          <div class="sticky-action-footer">
-            <div class="button-row">
-              <button id="run-request" class="primary-button" type="button">Run Request</button>
-            </div>
+          <div class="action-footer">
+            <button id="run-request" class="action-button primary" type="button">Run Request</button>
           </div>
+        </section>
+
+        <section class="panel wire-panel">
+        <div class="panel-heading">
+          <h2>Wire Data</h2>
+          <p>The exact proxied request and response body for the last action.</p>
+        </div>
+        <canvas class="panel-art" data-scene="wire" aria-hidden="true"></canvas>
+
+          <div id="request-status" class="banner muted" role="status">No request sent yet.</div>
+
+        <div class="output-pane">
+          <div class="output-header">
+            <h3>Request</h3>
+            <button id="copy-request" class="action-button small" type="button">Copy</button>
+          </div>
+          <pre id="request-preview" tabindex="0" role="group" aria-label="Request">{}</pre>
+        </div>
+        <div class="output-pane">
+          <div class="output-header">
+            <h3>Response</h3>
+            <button id="copy-response" class="action-button small" type="button">Copy</button>
+          </div>
+          <pre id="response-preview" tabindex="0" role="group" aria-label="Response">{}</pre>
+        </div>
         </section>
       </main>
 
-      <section class="panel stack">
-        <div class="panel-heading">
-          <h2>Transaction Tracker</h2>
-          <p>Browser-local signed action history with live pipeline polling and best-effort public-node history probes.</p>
-        </div>
+      <div id="tracker">
+        <section class="panel wide">
+          <div class="panel-heading">
+            <h2>Transaction Tracker</h2>
+            <p>Browser-local signed action history with live pipeline polling and best-effort public-node history probes.</p>
+          </div>
+          <canvas class="panel-art" data-scene="chain" aria-hidden="true"></canvas>
 
-        <div id="transaction-summary" class="banner muted"></div>
+          <div class="button-row">
+            <button id="refresh-transaction-history" class="action-button" type="button">Refresh Remote History</button>
+            <button id="clear-local-history" class="action-button" type="button">Clear Local History</button>
+            <button id="clear-operator-state" class="action-button" type="button">Clear Operator State</button>
+          </div>
 
-        <div class="button-row">
-          <button id="refresh-transaction-history" class="secondary-button" type="button">Refresh Remote History</button>
-          <button id="clear-local-history" class="secondary-button" type="button">Clear Local History</button>
-          <button id="clear-operator-state" class="secondary-button" type="button">Clear Operator State</button>
-        </div>
+          <div id="transaction-summary" class="banner muted"></div>
 
-        <div class="output-grid">
+          <div class="output-grid">
           <div class="output-pane">
             <div class="output-header">
               <h3>Recent Signed Actions</h3>
             </div>
             <div id="transaction-history-list" class="record-list"></div>
           </div>
-
           <div class="output-pane">
             <div class="output-header">
               <h3>Remote Transaction History</h3>
             </div>
-            <pre id="remote-transaction-history-preview">{}</pre>
+            <pre id="remote-transaction-history-preview" tabindex="0" role="group" aria-label="Remote Transaction History">{}</pre>
           </div>
-        </div>
-      </section>
-
-      <section class="panel stack">
-        <div class="panel-heading">
-          <h2>Bridge Workspace</h2>
-          <p>Operate against the deployed <code>bridge.sccp_bridge</code> contract with validated operator fields, bookmarks, and snapshot lookups.</p>
-        </div>
-
-        <div id="bridge-summary" class="banner muted"></div>
-
-        <div class="bridge-input-grid">
-          <label class="field">
-            <span>Asset Key</span>
-            <input id="bridge-asset-key-input" type="text" placeholder="xor">
-          </label>
-          <label class="field">
-            <span>Route</span>
-            <input id="bridge-route-input" type="text" placeholder="ton_testnet">
-          </label>
-          <label class="field">
-            <span>Transfer Id</span>
-            <input id="bridge-transfer-input" type="text" placeholder="xor_ton_0001">
-          </label>
-          <label class="field">
-            <span>Inbound Message Id</span>
-            <input id="bridge-message-id-input" type="text" placeholder="msg_0001">
-          </label>
-        </div>
-
-        <div class="button-row">
-          <button id="bookmark-current-bridge" class="secondary-button" type="button">Bookmark Current IDs</button>
-          <button id="clear-bridge-bookmarks" class="secondary-button" type="button">Clear Bookmarks</button>
-        </div>
-
-        <div class="bookmark-grid">
-          <label class="field">
-            <span>Saved Asset Keys</span>
-            <select id="bookmark-asset-key-select"></select>
-          </label>
-          <label class="field">
-            <span>Saved Routes</span>
-            <select id="bookmark-route-select"></select>
-          </label>
-          <label class="field">
-            <span>Saved Transfer Ids</span>
-            <select id="bookmark-transfer-select"></select>
-          </label>
-          <label class="field">
-            <span>Saved Message Ids</span>
-            <select id="bookmark-message-id-select"></select>
-          </label>
-        </div>
-
-        <div class="button-row">
-          <button id="select-bridge-contract" class="secondary-button" type="button">Select Bridge Contract</button>
-          <button id="refresh-bridge-snapshot" class="primary-button" type="button">Refresh Bridge Snapshot</button>
-        </div>
-
-        <div class="panel-subsection">
-          <div class="panel-heading compact">
-            <h3>Bridge Action Builder</h3>
-            <p>Assemble the common bridge mutations from labeled fields, validate them against live SCCP discovery, and load the result into the generic invocation form.</p>
           </div>
+        </section>
+      </div>
 
-          <div class="bridge-input-grid">
-            <label class="field">
-              <span>Action</span>
-              <select id="bridge-action-select">
-                <option value="register_bridge_asset">register_bridge_asset</option>
-                <option value="bind_asset_vault">bind_asset_vault</option>
-                <option value="activate_route">activate_route</option>
-                <option value="activate_route_governed">activate_route_governed</option>
-                <option value="pause_route">pause_route</option>
-                <option value="resume_route">resume_route</option>
-                <option value="lock_to_remote">lock_to_remote</option>
-                <option value="finalize_inbound">finalize_inbound</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Asset Definition</span>
-              <input id="bridge-asset-definition-input" type="text" placeholder="xor#universal">
-            </label>
-            <label class="field">
-              <span>Vault Account</span>
-              <input id="bridge-vault-account-input" type="text" placeholder="i105...">
-            </label>
-            <label class="field">
-              <span>Recipient</span>
-              <input id="bridge-recipient-input" type="text" placeholder="remote-recipient-or-account">
-            </label>
-            <label class="field">
-              <span>Home Domain</span>
-              <input id="bridge-home-domain-input" type="number" step="1" value="0">
-            </label>
-            <label class="field">
-              <span>Remote Domain</span>
-              <input id="bridge-remote-domain-input" type="number" step="1" value="0">
-            </label>
-            <label class="field">
-              <span>Decimals (from asset definition)</span>
-              <input id="bridge-decimals-input" type="number" step="1" value="" readonly aria-readonly="true" placeholder="Resolve Asset Definition">
-            </label>
-            <label class="field">
-              <span>Amount</span>
-              <input id="bridge-amount-input" type="number" min="0" step="any" value="0">
-            </label>
+      <div id="bridge">
+        <section class="panel wide">
+          <div class="panel-heading">
+            <h2>Bridge Workspace</h2>
+            <p>Operate against the deployed <code>bridge.sccp_bridge</code> contract with validated operator fields, bookmarks, and snapshot lookups.</p>
           </div>
+          <canvas class="panel-art" data-scene="bridge" aria-hidden="true"></canvas>
 
-          <div id="bridge-action-summary" class="banner muted"></div>
-          <div id="bridge-validation-summary" class="banner muted"></div>
+          <div class="field-grid fours">
+            <div class="id-pair">
+              <label class="field">
+                <span>Asset Key</span>
+                <input id="bridge-asset-key-input" type="text" placeholder="xor">
+              </label>
+              <label class="field saved">
+                <span>Saved Asset Keys</span>
+                <select id="bookmark-asset-key-select"></select>
+              </label>
+            </div>
+            <div class="id-pair">
+              <label class="field">
+                <span>Route</span>
+                <input id="bridge-route-input" type="text" placeholder="ton_testnet">
+              </label>
+              <label class="field saved">
+                <span>Saved Routes</span>
+                <select id="bookmark-route-select"></select>
+              </label>
+            </div>
+            <div class="id-pair">
+              <label class="field">
+                <span>Transfer Id</span>
+                <input id="bridge-transfer-input" type="text" placeholder="xor_ton_0001">
+              </label>
+              <label class="field saved">
+                <span>Saved Transfer Ids</span>
+                <select id="bookmark-transfer-select"></select>
+              </label>
+            </div>
+            <div class="id-pair">
+              <label class="field">
+                <span>Inbound Message Id</span>
+                <input id="bridge-message-id-input" type="text" placeholder="msg_0001">
+              </label>
+              <label class="field saved">
+                <span>Saved Message Ids</span>
+                <select id="bookmark-message-id-select"></select>
+              </label>
+            </div>
+          </div>
 
           <div class="button-row">
-            <button id="build-bridge-request" class="primary-button" type="button">Build Bridge Request</button>
+            <button id="refresh-bridge-snapshot" class="action-button primary" type="button">Refresh Bridge Snapshot</button>
+            <button id="select-bridge-contract" class="action-button" type="button">Select Bridge Contract</button>
+            <button id="bookmark-current-bridge" class="action-button" type="button">Bookmark Current IDs</button>
+            <button id="clear-bridge-bookmarks" class="action-button" type="button">Clear Bookmarks</button>
           </div>
-        </div>
 
-        <div class="quick-grid">
-          <button data-bridge-template="register_bridge_asset" class="secondary-button" type="button">Prefill register_bridge_asset</button>
-          <button data-bridge-template="bind_asset_vault" class="secondary-button" type="button">Prefill bind_asset_vault</button>
-          <button data-bridge-template="activate_route" class="secondary-button" type="button">Prefill activate_route</button>
-          <button data-bridge-template="activate_route_governed" class="secondary-button" type="button">Prefill activate_route_governed</button>
-          <button data-bridge-template="pause_route" class="secondary-button" type="button">Prefill pause_route</button>
-          <button data-bridge-template="resume_route" class="secondary-button" type="button">Prefill resume_route</button>
-          <button data-bridge-template="lock_to_remote" class="secondary-button" type="button">Prefill lock_to_remote</button>
-          <button data-bridge-template="finalize_inbound" class="secondary-button" type="button">Prefill finalize_inbound</button>
-        </div>
+          <div id="bridge-summary" class="banner muted"></div>
 
-        <div class="output-pane">
-          <div class="output-header">
-            <h3>Bridge Snapshot</h3>
-            <button id="copy-bridge-snapshot" class="secondary-button" type="button">Copy</button>
+          <div class="bridge-grid">
+            <div class="subpanel">
+              <div class="panel-heading">
+                <h3>Bridge Action Builder</h3>
+                <p>Assemble the common bridge mutations from labeled fields, validate them against live SCCP discovery, and load the result into the generic invocation form.</p>
+              </div>
+
+              <div class="field-grid pairs">
+              <label class="field">
+                <span>Action</span>
+                <select id="bridge-action-select">
+                  <option value="register_bridge_asset">register_bridge_asset</option>
+                  <option value="bind_asset_vault">bind_asset_vault</option>
+                  <option value="activate_route">activate_route</option>
+                  <option value="activate_route_governed">activate_route_governed</option>
+                  <option value="pause_route">pause_route</option>
+                  <option value="resume_route">resume_route</option>
+                  <option value="lock_to_remote">lock_to_remote</option>
+                  <option value="finalize_inbound">finalize_inbound</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Asset Definition</span>
+                <input id="bridge-asset-definition-input" type="text" placeholder="xor#universal">
+              </label>
+              <label class="field">
+                <span>Vault Account</span>
+                <input id="bridge-vault-account-input" type="text" placeholder="i105...">
+              </label>
+              <label class="field">
+                <span>Recipient</span>
+                <input id="bridge-recipient-input" type="text" placeholder="remote-recipient-or-account">
+              </label>
+              <label class="field">
+                <span>Home Domain</span>
+                <input id="bridge-home-domain-input" type="number" step="1" value="0">
+              </label>
+              <label class="field">
+                <span>Remote Domain</span>
+                <input id="bridge-remote-domain-input" type="number" step="1" value="0">
+              </label>
+              <label class="field">
+                <span>Decimals (from asset definition)</span>
+                <input id="bridge-decimals-input" type="number" step="1" value="" readonly aria-readonly="true" placeholder="Resolve Asset Definition">
+              </label>
+              <label class="field">
+                <span>Amount</span>
+                <input id="bridge-amount-input" type="number" min="0" step="any" value="0">
+              </label>
+              </div>
+
+              <div class="button-row">
+                <button id="build-bridge-request" class="action-button primary" type="button">Build Bridge Request</button>
+              </div>
+
+              <div id="bridge-action-summary" class="banner muted"></div>
+              <div id="bridge-validation-summary" class="banner muted"></div>
+            </div>
+
+            <div class="bridge-side">
+              <div class="subpanel" role="group" aria-labelledby="prefill-title">
+                <div class="panel-heading">
+                  <h3 id="prefill-title">Prefill</h3>
+                  <p>Load an entrypoint with the current bridge fields, then complete the blanks in the invocation form.</p>
+                </div>
+                <div class="chip-row">
+                  <button data-bridge-template="register_bridge_asset" class="action-button small mono" type="button" aria-label="Prefill register_bridge_asset">register_bridge_asset</button>
+                  <button data-bridge-template="bind_asset_vault" class="action-button small mono" type="button" aria-label="Prefill bind_asset_vault">bind_asset_vault</button>
+                  <button data-bridge-template="activate_route" class="action-button small mono" type="button" aria-label="Prefill activate_route">activate_route</button>
+                  <button data-bridge-template="activate_route_governed" class="action-button small mono" type="button" aria-label="Prefill activate_route_governed">activate_route_governed</button>
+                  <button data-bridge-template="pause_route" class="action-button small mono" type="button" aria-label="Prefill pause_route">pause_route</button>
+                  <button data-bridge-template="resume_route" class="action-button small mono" type="button" aria-label="Prefill resume_route">resume_route</button>
+                  <button data-bridge-template="lock_to_remote" class="action-button small mono" type="button" aria-label="Prefill lock_to_remote">lock_to_remote</button>
+                  <button data-bridge-template="finalize_inbound" class="action-button small mono" type="button" aria-label="Prefill finalize_inbound">finalize_inbound</button>
+                </div>
+              </div>
+          <div class="output-pane">
+            <div class="output-header">
+              <h3>Bridge Snapshot</h3>
+              <button id="copy-bridge-snapshot" class="action-button small" type="button">Copy</button>
+            </div>
+            <pre id="bridge-snapshot-preview" tabindex="0" role="group" aria-label="Bridge Snapshot">{}</pre>
           </div>
-          <pre id="bridge-snapshot-preview">{}</pre>
-        </div>
-      </section>
+            </div>
+          </div>
+        </section>
+      </div>
 
-      <section class="panel stack">
-        <div class="panel-heading">
-          <h2>Proof And Status</h2>
-          <p>Inspect native SCCP capabilities, governed routes, message status, and outbound certificate proofs.</p>
-        </div>
+      <div id="proofs">
+        <section class="panel wide">
+          <div class="panel-heading">
+            <h2>Proof And Status</h2>
+            <p>Inspect native SCCP capabilities, governed routes, message status, and outbound certificate proofs.</p>
+          </div>
+          <canvas class="panel-art" data-scene="proof" aria-hidden="true"></canvas>
 
-        <div id="proof-status-summary" class="banner muted"></div>
+          <div class="button-row">
+            <button id="refresh-sccp-discovery" class="action-button primary" type="button">Refresh SCCP Discovery</button>
+          </div>
 
-        <div class="button-row">
-          <button id="refresh-sccp-discovery" class="primary-button" type="button">Refresh SCCP Discovery</button>
-        </div>
+          <div id="proof-status-summary" class="banner muted"></div>
 
-        <div id="sccp-counterparty-list" class="insight-grid"></div>
+          <div id="sccp-counterparty-list" class="insight-grid"></div>
 
-        <div class="output-grid">
+          <div class="output-grid">
           <div class="output-pane">
             <div class="output-header">
               <h3>Capabilities</h3>
             </div>
-            <pre id="sccp-capabilities-preview">{}</pre>
+            <pre id="sccp-capabilities-preview" tabindex="0" role="group" aria-label="Capabilities">{}</pre>
           </div>
           <div class="output-pane">
             <div class="output-header">
               <h3>Typed Route Registry</h3>
             </div>
-            <pre id="sccp-registry-preview">{}</pre>
+            <pre id="sccp-registry-preview" tabindex="0" role="group" aria-label="Typed Route Registry">{}</pre>
           </div>
-        </div>
-
-        <div class="panel-subsection">
-          <div class="panel-heading compact">
-            <h3>Proof Lookup</h3>
-            <p>Look up an exact 64-character lowercase nonzero message id and inspect its native outbound proof and message status.</p>
           </div>
 
-          <div class="lookup-grid">
-            <label class="field">
-              <span>Message Id</span>
-              <input id="proof-lookup-message-id-input" type="text" placeholder="hex message id">
-            </label>
-            <label class="field">
-              <span>Recent Proof Lookups</span>
-              <select id="recent-proof-lookup-select"></select>
-            </label>
+          <div class="subpanel">
+            <div class="panel-heading">
+              <h3>Proof Lookup</h3>
+              <p>Look up an exact 64-character lowercase nonzero message id and inspect its native outbound proof and message status.</p>
+            </div>
+
+            <div class="field-grid lookup">
+              <label class="field">
+                <span>Message Id</span>
+                <input id="proof-lookup-message-id-input" type="text" placeholder="hex message id">
+              </label>
+              <label class="field">
+                <span>Recent Proof Lookups</span>
+                <select id="recent-proof-lookup-select"></select>
+              </label>
+            </div>
+
+            <div class="button-row">
+              <button id="lookup-sccp-all" class="action-button primary" type="button">Lookup Proof And Status</button>
+              <button id="lookup-sccp-bundle" class="action-button" type="button">Bundle</button>
+              <button id="lookup-sccp-message-status" class="action-button" type="button">Message Status</button>
+            </div>
+
+            <div id="proof-lookup-summary" class="banner muted"></div>
           </div>
 
-          <div class="button-row">
-            <button id="lookup-sccp-all" class="primary-button" type="button">Lookup Proof And Status</button>
-            <button id="lookup-sccp-bundle" class="secondary-button" type="button">Bundle</button>
-            <button id="lookup-sccp-message-status" class="secondary-button" type="button">Message Status</button>
-          </div>
-
-          <div id="proof-lookup-summary" class="banner muted"></div>
-        </div>
-
-        <div class="output-grid">
+          <div class="output-grid">
           <div class="output-pane">
             <div class="output-header">
               <h3>Raw Message Bundle</h3>
             </div>
-            <pre id="sccp-bundle-preview">{}</pre>
+            <pre id="sccp-bundle-preview" tabindex="0" role="group" aria-label="Raw Message Bundle">{}</pre>
           </div>
           <div class="output-pane">
             <div class="output-header">
               <h3>Message Status</h3>
             </div>
-            <pre id="sccp-message-status-preview">{}</pre>
+            <pre id="sccp-message-status-preview" tabindex="0" role="group" aria-label="Message Status">{}</pre>
           </div>
-        </div>
-      </section>
-
-      <section class="panel stack">
-        <div class="panel-heading">
-          <h2>Wire Data</h2>
-          <p>The exact proxied request and response body for the last action.</p>
-        </div>
-
-        <div id="request-status" class="banner muted">No request sent yet.</div>
-
-        <div class="output-grid">
-          <div class="output-pane">
-            <div class="output-header">
-              <h3>Request</h3>
-              <button id="copy-request" class="secondary-button" type="button">Copy</button>
-            </div>
-            <pre id="request-preview">{}</pre>
           </div>
-          <div class="output-pane">
-            <div class="output-header">
-              <h3>Response</h3>
-              <button id="copy-response" class="secondary-button" type="button">Copy</button>
-            </div>
-            <pre id="response-preview">{}</pre>
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
       <dialog id="signed-confirmation-dialog" class="confirmation-dialog">
         <form method="dialog" class="confirmation-panel">
@@ -405,13 +439,18 @@
             <pre id="confirmation-payload">{}</pre>
           </div>
           <div class="confirmation-actions">
-            <button class="secondary-button" type="submit" value="cancel">Cancel</button>
-            <button id="confirmation-confirm" class="primary-button" type="submit" value="confirm">Confirm signed call</button>
+            <button class="action-button" type="submit" value="cancel">Cancel</button>
+            <button id="confirmation-confirm" class="action-button primary" type="submit" value="confirm">Confirm signed call</button>
           </div>
         </form>
       </dialog>
     </div>
 
-    <script src="/app.js" defer></script>
+    <script src="/kit.js"></script>
+    <script src="/world.js"></script>
+    <script src="/studio.js"></script>
+    <script src="/scenes.js"></script>
+    <script src="/motion.js"></script>
+    <script src="/app.js"></script>
   </body>
 </html>

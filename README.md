@@ -475,6 +475,8 @@ By default it serves `http://127.0.0.1:4173`, reads the live `deployments/<env>/
 - `GET /v1/explorer/transactions`
 - `GET /v1/pipeline/transactions/status`
 
+The page draws its backdrop and objects with WebGL2 from the scripts in `ui/contract_console`, with nothing downloaded. `kit.js` and `world.js` are copies of the files in `ui/trader`, because each server serves only its own folder. A test keeps the copies identical. The bridges at the top show the governed routes in the live registry, and only active routes carry traffic. Every reading is also in text, and the console works the same when WebGL2 or a graphics card is missing. **Motion** in the top bar stops all movement until the page reloads. It starts off when the device asks for reduced motion.
+
 The backend resolves Torii targets from the checked-in deployment record for the selected environment. Signer configs can contribute authority and signing material, but they do not override the deployment Torii URL. The catalog response now also surfaces signer source metadata and any mismatch warnings that were detected during signer discovery, but only exposes the signer config basename plus boolean Basic Auth presence, with source labels and warning text path-redacted to the basename, instead of full config paths or auth values. Catalog repo labels are basename-only, and contract source plus deployment/manifest evidence paths are repo-relative. Read-only catalog entries are exposed only when they come from a current selected-environment deploy record with a stamped matching manifest, or from the current selected-environment `contracts.latest.json` snapshot with the same manifest proof; the manifest code and ABI hashes must match the exposed evidence, so stale same-key deploy files do not shadow a current snapshot.
 
 Both browser servers [check all configured signing keys and Basic credentials](formal/PRIVACY.md#server-profiles) on the public Torii request fields, replies, access logs, startup summaries and browser JSON. The trader applies these checks to event streams too. Even a read with no signer gets protection for idle profiles. Only the selected profile authenticates the request.
@@ -577,6 +579,8 @@ The cockpit prefers the deployed `dlmm.dlmm_router` contract in the selected env
 - trader activity rollups plus contract-event SSE for the unified action feed and live refresh path
 - batch contract views only for narrow fallback/config reads
 - the committed height (`/status/blocks`, proxied as `/api/status/blocks`) for actions that name a slot
+
+The backdrop, the depth behind the chart and the product objects are drawn with WebGL2 by the scripts in `ui/trader`, with nothing downloaded. Prices, marks and axes are a flat drawing on top, so no reading depends on the 3D. The page shows only the flat chart when WebGL2 or a graphics card is missing, or when the graphics context is lost. **Motion** in the top bar stops all movement until the page reloads. It starts off when the device asks for reduced motion.
 
 The default TWAMM start slot tracks 12 blocks ahead until you edit it. The trader checks the height again after confirmation. If the height is unavailable or the reviewed slot has passed or is current, the trader stops the order. Review a new start slot before trying again.
 

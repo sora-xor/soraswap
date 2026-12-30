@@ -1,3 +1,5 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 
 const LOCAL_BRIDGE_ADDRESS = "irohac1localbridge000000000000000000000000000000000000";
@@ -606,6 +608,80 @@ test("keeps the contract console viewport-safe on mobile", async ({ page }) => {
   await bootConsole(page, { catalog: createAdversarialCatalog() });
 
   await expectNoHorizontalOverflow(page);
+});
+
+test("shows the outcome of a call beside the run button", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await bootConsole(page);
+
+  await page.locator("#entrypoint-select").selectOption("activate_route");
+  await page.locator("#payload-input").fill('{"route":"taira_eth_xor","asset_key":"xor","remote_domain":"1"}');
+  await page.locator("#run-request").click();
+  await confirmSignedCall(page);
+  await expect(page.locator("#request-status")).toHaveClass(/success/);
+
+  await page.locator('.section-nav a[href="#workbench"]').click();
+  for (const id of ["run-request", "request-status", "request-preview", "response-preview"]) {
+    await expect(page.locator(`#${id}`)).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("section links and built bridge requests land below the top bar", async ({ page }) => {
+  for (const width of [1440, 1000, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await bootConsole(page);
+    const gap = (selector) => page.evaluate((target) => (
+      document.querySelector(target).getBoundingClientRect().top
+      - document.querySelector("#masthead").getBoundingClientRect().bottom
+    ), selector);
+    const landsBelowBar = async (selector) => {
+      await expect.poll(async () => Math.abs(await gap(selector) - 16), `${selector} at ${width}px`).toBeLessThan(3);
+    };
+
+    for (const section of ["#tracker", "#bridge", "#proofs", "#workbench"]) {
+      await page.locator(`.section-nav a[href="${section}"]`).click();
+      await landsBelowBar(section);
+    }
+
+    await page.locator('[data-bridge-template="pause_route"]').click();
+    await landsBelowBar("#invocation");
+    await expect(page.locator("#entrypoint-select")).toHaveValue("pause_route");
+  }
+});
+
+test("works without 3D and with motion off", async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...options) {
+      return type === "webgl2" ? null : getContext.call(this, type, ...options);
+    };
+  });
+  await bootConsole(page);
+
+  await expect(page.locator("html")).toHaveClass(/flat/);
+  await expect(page.locator("canvas:visible")).toHaveCount(0);
+
+  const motion = page.locator("#motion-toggle");
+  await expect(motion).toHaveAttribute("aria-pressed", "true");
+  await motion.click();
+  await expect(motion).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("html")).toHaveClass(/still/);
+
+  await page.locator("#entrypoint-select").selectOption("pause_route");
+  await page.locator("#payload-input").fill('{"route":"taira_eth_xor"}');
+  await page.locator("#run-request").click();
+  await confirmSignedCall(page);
+  await expect(page.locator("#request-status")).toHaveClass(/success/);
+});
+
+test("shares its 3D engine with the trader", async () => {
+  for (const name of ["kit.js", "world.js"]) {
+    const [own, trader] = ["contract_console", "trader"].map((folder) => (
+      fs.readFileSync(path.join(__dirname, "..", "ui", folder, name), "utf8")
+    ));
+    expect(own, `ui/contract_console/${name} must match ui/trader/${name}`).toBe(trader);
+  }
 });
 
 test("budgets the nested DLMM quote separately and honors explicit gas", async ({ page }) => {

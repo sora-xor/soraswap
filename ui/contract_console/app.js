@@ -195,7 +195,24 @@ function transactionPollTimeoutMs() {
 }
 
 function setBanner(element, text, kind = "muted") {
-  element.textContent = text;
+  // Facts joined by " | " each get a line of their own on screen. The text itself stays the same.
+  element.replaceChildren(...String(text).split(" | ").flatMap((fact, index, facts) => {
+    const entry = document.createElement("span");
+    entry.className = "fact";
+    const [label] = (facts.length > 1 && fact.match(/^[A-Za-z][\w ]{1,22}: /)) || [""];
+    if (label) {
+      const name = document.createElement("span");
+      name.className = "fact-name";
+      name.textContent = label;
+      entry.append(name);
+    }
+    entry.append(fact.slice(label.length));
+    if (!index) return [entry];
+    const divider = document.createElement("span");
+    divider.className = "fact-divider";
+    divider.textContent = " | ";
+    return [divider, entry];
+  }));
   element.className = `banner ${kind}`;
 }
 
@@ -1002,6 +1019,7 @@ function renderContractMeta() {
   contractSourceDisplay.textContent = contract?.contract_source || "-";
   contractManifestDisplay.textContent = contract?.manifest_path || "-";
   contractAddressInput.value = contract?.contract_address || "";
+  stage.setContract(contract?.contract_key);
 }
 
 function renderEntrypoints() {
@@ -1262,8 +1280,18 @@ function validateBridgeAction() {
   return { values, authority, errors, warnings, counterparty };
 }
 
+/** Draw the governed routes as they are in the registry. Only an active route carries traffic. */
+function renderLanes(chosen) {
+  stage.setLanes(counterpartyCapabilities().map(({ chain, domain, routes }) => ({
+    chain,
+    domain,
+    active: routes.some((route) => route.activation?.activation === "bidirectional"),
+  })), chosen?.domain ?? null);
+}
+
 function renderBridgeActionSummary() {
   const { values, warnings, counterparty } = validateBridgeAction();
+  renderLanes(counterparty);
   const summaries = {
     register_bridge_asset: "register_bridge_asset derives Decimals from the current Asset Definition; registrant is the current authority.",
     bind_asset_vault: "bind_asset_vault binds Asset Key to Vault Account in a separate mutation.",
@@ -1615,6 +1643,11 @@ function buildBridgeAction(templateName) {
   }
 }
 
+/** The request form is far from the bridge tools. Bring it into view once something is loaded into it. */
+function showInvocation() {
+  stage.moveTo(document.querySelector("#invocation"));
+}
+
 function applyBridgeTemplate(templateName) {
   const bridgeContract = bridgeContractForEnvironment(state.currentEnvironment);
   if (!bridgeContract) {
@@ -1639,6 +1672,7 @@ function applyBridgeTemplate(templateName) {
     `Bridge template loaded for ${template.entrypoint}. Complete any blank fields, then run the request.`,
     "success"
   );
+  showInvocation();
 }
 
 async function buildBridgeRequestFromForm() {
@@ -1683,6 +1717,7 @@ async function buildBridgeRequestFromForm() {
     `Built ${action.entrypoint} from the bridge action form and loaded it into the invocation panel.`,
     "success"
   );
+  showInvocation();
 }
 
 async function requestJson(url, options = {}) {
@@ -2015,7 +2050,7 @@ function renderTransactionTracker() {
       if (record.awaitingHash && !dispatching) {
         const dismiss = document.createElement("button");
         dismiss.type = "button";
-        dismiss.className = "secondary-button";
+        dismiss.className = "action-button small";
         dismiss.textContent = "Dismiss after checking history";
         dismiss.addEventListener("click", () => {
           removeUnconfirmedCall(record);
@@ -2026,7 +2061,7 @@ function renderTransactionTracker() {
       if (!paused && (tracker?.timedOut || tracker?.lastError)) {
         const check = document.createElement("button");
         check.type = "button";
-        check.className = "secondary-button";
+        check.className = "action-button small";
         check.textContent = "Check status";
         check.addEventListener("click", () => enqueueTransactionTracking(record));
         card.append(check);
@@ -2321,6 +2356,7 @@ function renderSccpDiscovery() {
   sccpCapabilitiesPreview.textContent = prettyJson(state.sccpCapabilities || {});
   sccpRegistryPreview.textContent = prettyJson(state.sccpRegistry || {});
   renderCounterpartyInsights();
+  renderLanes(validateBridgeAction().counterparty);
 
   const capabilitiesOk = Boolean(state.sccpCapabilities?.ok);
   const registryOk = Boolean(state.sccpRegistry?.ok);
@@ -2691,6 +2727,7 @@ copyResponseButton.addEventListener("click", () => copyText(responsePreview.text
 
 selectBridgeContractButton.addEventListener("click", () => {
   selectContractByKey(BRIDGE_CONTRACT_KEY);
+  showInvocation();
 });
 refreshBridgeSnapshotButton.addEventListener("click", () => {
   refreshBridgeSnapshot().catch((error) => {

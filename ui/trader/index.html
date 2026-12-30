@@ -4,17 +4,21 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SoraSwap Trader Cockpit</title>
+    <meta name="theme-color" content="#050102">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
+    <canvas id="world" class="world" aria-hidden="true"></canvas>
     <div class="shell">
-      <header class="masthead surface">
+      <header id="masthead" class="masthead">
         <div class="brand-lockup">
-          <p class="eyebrow">SoraSwap</p>
-          <h1>Trader Cockpit</h1>
-          <p class="lead">
-            Real executed fills, avg entry, realized and unrealized PnL, plus a direct DLMM router ticket.
-          </p>
+          <svg class="brand-mark" viewBox="0 0 68 68" aria-hidden="true">
+            <path d="M17.7 63.6c4.8 2.6 10.3 4.1 16.1 4.1s11.3-1.5 16.1-4.1l-16.1-24zM13.1 33.8v-5.5H31v-5.7H13.1V17h41.3v5.5H36.5v5.7h17.9v5.5H36.5l17.9 26.7c7.9-6.2 13.1-15.8 13.1-26.7C67.5 15 52.4 0 33.7 0S0 15.2 0 33.8c0 10.8 5.1 20.5 13.1 26.7L31 33.8z" />
+          </svg>
+          <div>
+            <p class="eyebrow">SoraSwap</p>
+            <h1>Trader Cockpit</h1>
+          </div>
         </div>
         <div class="masthead-controls">
           <label class="field compact">
@@ -27,27 +31,29 @@
           </label>
           <button id="refresh-workspace" class="action-button primary" type="button">Refresh</button>
           <button id="clear-trader-state" class="action-button" type="button">Clear State</button>
+          <button id="motion-toggle" class="action-button motion-toggle" type="button" aria-pressed="true">Motion</button>
         </div>
         <div id="clear-trader-warning" hidden>Clear State removes pending reminders for all accounts in this tab. Copy any hashes first. Trades already sent can still complete.</div>
       </header>
 
-      <div id="status-banner" class="banner muted">Loading trader cockpit…</div>
-
-      <section class="live-strip surface">
-        <div class="live-lockup">
-          <p class="eyebrow small">Live Follow</p>
-          <div class="live-summary">
-            <strong id="live-status">Connecting…</strong>
-            <span id="live-detail" class="subdued">Opening Torii event stream.</span>
-          </div>
-        </div>
-        <div class="live-actions">
-          <span id="last-refresh" class="live-stamp">No refresh yet.</span>
-          <button id="live-toggle" class="action-button" type="button">Pause Live</button>
-        </div>
-      </section>
-
       <main class="workspace">
+        <div class="status-row">
+          <section class="live-strip">
+            <div class="live-lockup">
+              <p class="eyebrow small">Live Follow</p>
+              <div class="live-summary">
+                <strong id="live-status">Connecting…</strong>
+                <span id="live-detail" class="subdued">Opening Torii event stream.</span>
+              </div>
+            </div>
+            <div class="live-actions">
+              <span id="last-refresh" class="live-stamp">No refresh yet.</span>
+              <button id="live-toggle" class="action-button" type="button">Pause Live</button>
+            </div>
+          </section>
+          <div id="status-banner" class="banner muted">Loading trader cockpit…</div>
+        </div>
+
         <aside class="rail left-rail">
           <section class="surface rail-section">
             <div class="section-heading">
@@ -100,7 +106,8 @@
         </aside>
 
         <section class="center-stage">
-          <section class="surface hero-stage">
+          <section id="pair-stage" class="surface hero-stage">
+            <canvas id="pair-scene" class="pair-scene" aria-hidden="true"></canvas>
             <div class="pair-lockup">
               <p class="eyebrow small">Tracked Pair</p>
               <h2 id="pair-symbol">XOR / ???</h2>
@@ -140,56 +147,16 @@
                 <h3>Personal fill curve</h3>
               </div>
               <div class="chart-legend">
-                <span class="legend-chip buy">Buy Quote</span>
-                <span class="legend-chip sell">Sell Quote</span>
-                <span class="legend-chip avg">Avg Entry</span>
+                <span class="legend-chip buy"><i></i>Buy Quote</span>
+                <span class="legend-chip sell"><i></i>Sell Quote</span>
+                <span class="legend-chip avg"><i></i>Avg Entry</span>
               </div>
             </div>
-            <div class="chart-frame">
-              <svg id="price-chart" viewBox="0 0 1000 420" preserveAspectRatio="none"></svg>
+            <div id="chart-frame" class="chart-frame" role="group" tabindex="0" aria-label="Price chart. Use the left and right arrow keys to read each point.">
+              <canvas id="chart-scene" class="chart-scene" aria-hidden="true"></canvas>
+              <svg id="price-chart" role="img" aria-label="No prices yet"></svg>
+              <div id="chart-tip" class="chart-tip" role="status" hidden></div>
               <div id="chart-empty" class="chart-empty">No successful router swaps found for this authority.</div>
-            </div>
-          </section>
-
-          <section class="surface module-stage">
-            <div class="section-heading inline">
-              <div>
-                <p class="eyebrow small">Product Surface</p>
-                <h3>Cross-product overview</h3>
-              </div>
-              <p class="subdued">Perps, n3x, farms, launchpad, options, and cover are summarized from deployed contract views and recent Torii activity.</p>
-            </div>
-            <div id="module-grid" class="module-grid">
-              <article class="module-card empty-panel">Loading module summaries…</article>
-            </div>
-          </section>
-
-          <section class="surface focus-stage">
-            <div class="section-heading inline">
-              <div>
-                <p class="eyebrow small">Focused Surface</p>
-                <h3 id="focus-title">Swaps</h3>
-              </div>
-              <p id="focus-copy" class="subdued">Select a product from the radar or overview to keep one surface in focus while the rest stay visible.</p>
-            </div>
-            <div class="focus-layout">
-              <div class="focus-summary">
-                <div id="focus-hero" class="focus-hero">-</div>
-                <div id="focus-contract" class="focus-contract"><code>-</code></div>
-                <div id="focus-metrics" class="module-metrics">
-                  <article class="module-metric">
-                    <span>Loading</span>
-                    <strong>-</strong>
-                  </article>
-                </div>
-              </div>
-              <div class="focus-feed">
-                <div class="focus-feed-heading">
-                  <span>Recent actions</span>
-                  <strong id="focus-feed-count">0</strong>
-                </div>
-                <div id="focus-feed" class="focus-event-list empty-copy">No focused product activity yet.</div>
-              </div>
             </div>
           </section>
 
@@ -218,6 +185,49 @@
                   <tr><td colspan="7" class="empty-row">Loading…</td></tr>
                 </tbody>
               </table>
+            </div>
+          </section>
+
+          <section class="surface focus-stage">
+            <div class="section-heading inline">
+              <div>
+                <p class="eyebrow small">Focused Surface</p>
+                <h3 id="focus-title">Swaps</h3>
+              </div>
+              <p id="focus-copy" class="subdued">Select a product from the radar or overview to keep one surface in focus while the rest stay visible.</p>
+            </div>
+            <div class="focus-layout">
+              <div class="focus-summary">
+                <div id="focus-art" class="focus-art"></div>
+                <div id="focus-hero" class="focus-hero">-</div>
+                <div id="focus-contract" class="focus-contract"><code>-</code></div>
+                <div id="focus-metrics" class="module-metrics">
+                  <article class="module-metric">
+                    <span>Loading</span>
+                    <strong>-</strong>
+                  </article>
+                </div>
+              </div>
+              <div class="focus-feed">
+                <div class="focus-feed-heading">
+                  <span>Recent actions</span>
+                  <strong id="focus-feed-count">0</strong>
+                </div>
+                <div id="focus-feed" class="focus-event-list empty-copy">No focused product activity yet.</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="surface module-stage">
+            <div class="section-heading inline">
+              <div>
+                <p class="eyebrow small">Product Surface</p>
+                <h3>Cross-product overview</h3>
+              </div>
+              <p class="subdued">Perps, n3x, farms, launchpad, options, and cover are summarized from deployed contract views and recent Torii activity.</p>
+            </div>
+            <div id="module-grid" class="module-grid">
+              <article class="module-card empty-panel">Loading module summaries…</article>
             </div>
           </section>
 
@@ -343,6 +353,10 @@
       </dialog>
     </div>
 
+    <script src="/kit.js"></script>
+    <script src="/world.js"></script>
+    <script src="/scenes.js"></script>
+    <script src="/motion.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

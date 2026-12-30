@@ -2258,3 +2258,107 @@ test("renders the trader cockpit and submits a routed swap through the real Pyth
   await submitAndCheckReceipt();
   expect(callRequests.at(-1).payload).toEqual({ order_id: "twamm-1" });
 });
+
+test("reads every chart point by keyboard, keeps the reading open and marks only later fills", async ({ page }) => {
+  // Earlier tests add swaps to the shared fixture. Show its first fills only.
+  let shown = 2;
+  await page.route("**/api/contracts/rollups/**", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const rollup = json.response_json;
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith("/swaps/fills")) {
+      rollup.items = rollup.items.sort((left, right) => left.recordId - right.recordId).slice(0, shown).reverse();
+    } else if (pathname.endsWith("/swaps/candles")) {
+      rollup.items = [];
+    } else if (pathname.endsWith("/trader/account")) {
+      rollup.fillCount = shown;
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.goto(fixtureServerUrl);
+  await expect(page.locator("#status-banner")).toContainText("Loaded 2 executed fills");
+  const tip = page.locator("#chart-tip");
+  await expect(tip).toBeHidden();
+  await page.locator("#chart-frame").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tip).toContainText("98 USDT");
+  await expect(tip).toContainText("1.0204 XOR");
+  await expect(page.locator(".fill-card.fresh")).toHaveCount(0);
+
+  shown = 3;
+  await page.evaluate(() => refreshWorkspace({ reloadCatalog: false }));
+  await expect(page.locator(".fill-card")).toHaveCount(3);
+  await expect(page.locator(".fill-card.fresh")).toHaveCount(1);
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("98 USDT");
+
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(tip).toContainText("Sold");
+  await expect(tip).toContainText("1.1333 XOR");
+  await page.keyboard.press("Escape");
+  await expect(tip).toBeHidden();
+
+  // Marks run left to right in the order the fills happened.
+  const marks = await page.locator(".chart-fill").evaluateAll((items) => items.map((item) => Number(item.getAttribute("cx"))));
+  expect(new Set(marks).size).toBe(3);
+  expect(marks).toEqual([...marks].sort((left, right) => left - right));
+});
+
+for (const [width, height] of [[1280, 720], [390, 844]]) {
+  test(`keeps Pause Live under the pointer when the press itself starts a refresh at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(fixtureServerUrl);
+    const banner = page.locator("#status-banner");
+    await expect(banner).toContainText("Loaded");
+    await page.locator("#authority-input").fill("i105a@universal");
+    const toggle = page.locator("#live-toggle");
+    await toggle.scrollIntoViewIfNeeded();
+    const before = await toggle.boundingBox();
+    await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+    // Leaving the authority field commits it, which replaces the status text mid-press.
+    await page.mouse.down();
+    await expect(banner).toContainText("Loaded 0 executed fills");
+    const after = await toggle.boundingBox();
+    await page.mouse.up();
+    await expect(page.locator("#live-status")).toHaveText("Paused");
+    expect(Math.abs(after.y - before.y)).toBeLessThan(4);
+  });
+}
+
+test("keeps trading usable without 3D and with motion switched off", async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...options) {
+      return type === "webgl2" ? null : getContext.call(this, type, ...options);
+    };
+  });
+  await page.goto(fixtureServerUrl);
+  await expect(page.locator("#status-banner")).toContainText(/Loaded \d+ executed fills/);
+  await expect(page.locator(".chart-fill").first()).toBeVisible();
+  await expect(page.locator("#chart-scene")).toBeHidden();
+  await expect(page.locator("#module-grid .module-card")).toHaveCount(15);
+
+  const motion = page.getByRole("button", { name: "Motion", exact: true });
+  await expect(motion).toHaveAttribute("aria-pressed", "true");
+  await motion.click();
+  await expect(motion).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+  await page.locator("#trade-submit").click();
+  await expect(page.locator("#signed-confirmation-dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#trade-result")).toContainText("Cancelled before submission");
+});
+
+test("reaches the last product in the left rail without scrolling the page", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(fixtureServerUrl);
+  await expect(page.locator("#status-banner")).toContainText(/Loaded \d+ executed fills/);
+  const last = page.locator("#module-radar .radar-row").last();
+  await last.scrollIntoViewIfNeeded();
+  await last.click();
+  await expect(page.locator("#focus-title")).toHaveText("DLMM Hooks");
+  await expect(page.locator("#trade-kicker")).toHaveText("DLMM Hooks");
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});

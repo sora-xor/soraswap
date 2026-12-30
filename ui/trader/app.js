@@ -983,11 +983,14 @@ const metricOpenPosition = document.querySelector("#metric-open-position");
 const metricRealizedPnl = document.querySelector("#metric-realized-pnl");
 const metricTotalPnl = document.querySelector("#metric-total-pnl");
 
+const chartFrame = document.querySelector("#chart-frame");
 const priceChart = document.querySelector("#price-chart");
+const chartTip = document.querySelector("#chart-tip");
 const chartEmpty = document.querySelector("#chart-empty");
 const moduleGrid = document.querySelector("#module-grid");
 const focusTitle = document.querySelector("#focus-title");
 const focusCopy = document.querySelector("#focus-copy");
+const focusArt = document.querySelector("#focus-art");
 const focusHero = document.querySelector("#focus-hero");
 const focusContract = document.querySelector("#focus-contract");
 const focusMetrics = document.querySelector("#focus-metrics");
@@ -2247,7 +2250,9 @@ function applyModuleSelection(moduleKey, options = {}) {
     state.activityFilterKey = state.selectedModuleKey;
   }
   if (!options.skipRender) {
+    const list = [moduleGrid, moduleRadar].find((element) => element.contains(document.activeElement));
     renderWorkspace();
+    list?.querySelector(".selected")?.focus({ preventScroll: true });
   }
 }
 
@@ -3714,213 +3719,267 @@ function createSvgElement(tagName, attributes = {}) {
   return element;
 }
 
-function renderChart(fills, candles, metrics, symbols) {
+/* What the chart shows now. It is drawn again whenever its frame changes size. */
+let chartSource = null;
+let chartStops = [];
+let chartStop = -1;
+let chartSeries = "";
+
+function clearChart(message) {
+  chartSource = null;
+  chartSeries = "";
+  chartStops = [];
+  focusChartStop(-1);
   priceChart.replaceChildren();
-  const hasSeries = candles.length || fills.length;
-  if (!hasSeries) {
-    chartEmpty.style.display = "grid";
-    chartEmpty.textContent = currentAuthority()
+  priceChart.setAttribute("aria-label", "No prices yet");
+  chartEmpty.style.display = "grid";
+  chartEmpty.textContent = message;
+  stage.setChart(null);
+}
+
+/** Round price steps, so the axis reads 1.02, 1.04 and not 1.0069, 1.0419. */
+function chartTicks(low, high) {
+  const rough = (high - low) / 6;
+  const scale = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].map((size) => size * scale).find((size) => size >= rough);
+  const ticks = [];
+  for (let index = Math.ceil(low / step); index * step <= high; index += 1) ticks.push(index * step);
+  return ticks;
+}
+
+function renderChart(fills, candles, metrics, symbols) {
+  if (!candles.length && !fills.length) {
+    clearChart(currentAuthority()
       ? `No successful router swaps were found for ${truncateMiddle(currentAuthority(), 14, 8)}.`
-      : "Enter an authority and refresh to load router history.";
+      : "Enter an authority and refresh to load router history.");
     return;
   }
-
   chartEmpty.style.display = "none";
-  const orderedCandles = candles.length
+  chartSource = { fills, candles, metrics, symbols };
+  drawChart();
+}
+
+function drawChart() {
+  const { fills, candles, metrics, symbols } = chartSource;
+  const reading = chartStops[chartStop]?.key;
+  const width = chartFrame.clientWidth || 1000;
+  const height = chartFrame.clientHeight || 420;
+  const padding = { top: 54, right: 74, bottom: 40, left: 22 };
+  const floor = height - padding.bottom;
+
+  // One candle has no shape to show, so a wallet's own fills draw the line until there are more.
+  const fromCandles = candles.length > 1 || fills.length < 2;
+  const trades = fills.slice().reverse();
+  const series = fromCandles
     ? candles.slice().reverse().map((candle) => ({
-      timestampMs: candle.bucketStartMs,
+      // A bucket's prices belong to its middle.
+      timestampMs: candle.bucketStartMs + DEFAULT_CANDLE_BUCKET_SECS * 500,
       price: candle.close,
       high: candle.high,
       low: candle.low,
+      candle,
     }))
-    : fills.slice().reverse().map((fill) => ({
-      timestampMs: fill.timestampMs,
-      price: fill.price,
-      high: fill.price,
-      low: fill.price,
-    }));
-  const values = orderedCandles
-    .flatMap((point) => [point.low, point.high, point.price])
-    .filter((value) => Number.isFinite(value));
-  if (Number.isFinite(metrics.avgEntry)) {
-    values.push(metrics.avgEntry);
-  }
-  if (Number.isFinite(metrics.lastPrice)) {
-    values.push(metrics.lastPrice);
-  }
-  let minValue = Math.min(...values);
-  let maxValue = Math.max(...values);
-  if (!Number.isFinite(minValue) || !Number.isFinite(maxValue)) {
-    minValue = 0;
-    maxValue = 1;
-  }
+    : trades.map((fill) => ({ timestampMs: fill.timestampMs, price: fill.price, high: fill.price, low: fill.price }));
+
+  const values = [
+    ...series.flatMap((spot) => [spot.low, spot.high, spot.price]),
+    ...trades.map((fill) => fill.price),
+    metrics.avgEntry,
+  ].filter(Number.isFinite);
+  let minValue = values.length ? Math.min(...values) : 0;
+  let maxValue = values.length ? Math.max(...values) : 1;
   if (minValue === maxValue) {
     minValue *= 0.92;
-    maxValue *= 1.08;
-    if (minValue === maxValue) {
-      minValue = 0;
-      maxValue = maxValue || 1;
-    }
+    maxValue = maxValue * 1.08 || 1;
   }
   const rangePadding = (maxValue - minValue) * 0.12;
   minValue -= rangePadding;
   maxValue += rangePadding;
 
-  const width = 1000;
-  const height = 420;
-  const padding = { top: 36, right: 84, bottom: 36, left: 36 };
+  // Candles and fills share one time axis, so a fill stands where it happened.
+  const times = [...series, ...trades].map((spot) => spot.timestampMs).filter(Number.isFinite);
+  const firstTime = Math.min(...times);
+  const lastTime = Math.max(...times);
   const plotWidth = width - padding.left - padding.right;
-  const plotHeight = height - padding.top - padding.bottom;
-  const step = orderedCandles.length > 1 ? plotWidth / (orderedCandles.length - 1) : 0;
+  const xForTime = (timestampMs, index, count) => {
+    const ratio = Number.isFinite(timestampMs) && lastTime > firstTime
+      ? (timestampMs - firstTime) / (lastTime - firstTime)
+      : (index + 0.5) / count;
+    return padding.left + 14 + ratio * (plotWidth - 28);
+  };
+  const yForValue = (value) => floor - ((value - minValue) / (maxValue - minValue)) * (floor - padding.top);
 
-  const xForIndex = (index) => padding.left + (orderedCandles.length === 1 ? plotWidth / 2 : step * index);
-  const yForValue = (value) => {
-    const ratio = (value - minValue) / Math.max(maxValue - minValue, 1e-9);
-    return height - padding.bottom - (ratio * plotHeight);
+  priceChart.replaceChildren();
+  priceChart.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const draw = (tagName, attributes, text) => {
+    const element = createSvgElement(tagName, attributes);
+    if (text) element.textContent = text;
+    priceChart.append(element);
+    return element;
   };
 
-  const defs = createSvgElement("defs");
-  const gradient = createSvgElement("linearGradient", {
-    id: "fill-area-gradient",
-    x1: "0%",
-    y1: "0%",
-    x2: "0%",
-    y2: "100%",
-  });
-  gradient.append(
-    createSvgElement("stop", {
-      offset: "0%",
-      "stop-color": "#63bbff",
-      "stop-opacity": "0.44",
-    }),
-    createSvgElement("stop", {
-      offset: "100%",
-      "stop-color": "#63bbff",
-      "stop-opacity": "0.02",
-    }),
-  );
-  defs.append(gradient);
-  priceChart.append(defs);
-
-  for (let index = 0; index < 5; index += 1) {
-    const value = minValue + ((maxValue - minValue) * index) / 4;
+  chartTicks(minValue, maxValue).forEach((value) => {
     const y = yForValue(value);
-    priceChart.append(
-      createSvgElement("line", {
-        x1: padding.left,
-        x2: width - padding.right,
-        y1: y,
-        y2: y,
-        stroke: "rgba(255,255,255,0.10)",
-        "stroke-width": 1,
-      }),
-    );
-    const label = createSvgElement("text", {
-      x: width - padding.right + 12,
-      y: y + 4,
-      fill: "rgba(255,255,255,0.68)",
-      "font-size": 14,
-      "font-family": "SFMono-Regular, SF Mono, JetBrains Mono, monospace",
-    });
-    label.textContent = formatAmount(value, 4);
-    priceChart.append(label);
-  }
+    draw("line", { class: "chart-grid", x1: padding.left, x2: width - padding.right, y1: y, y2: y });
+    draw("text", { class: "chart-label", x: width - padding.right + 12, y: y + 4 }, formatAmount(value, 4));
+  });
 
-  const points = orderedCandles.map((point, index) => ({
-    ...point,
-    x: xForIndex(index),
-    y: yForValue(point.price),
+  const line = series.map((spot, index) => ({
+    x: xForTime(spot.timestampMs, index, series.length),
+    y: yForValue(spot.price),
+    high: yForValue(spot.high),
+    low: yForValue(spot.low),
   }));
-  const linePath = points
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
-    .join(" ");
-  const areaPath = [
-    linePath,
-    `L ${points[points.length - 1].x.toFixed(2)} ${(height - padding.bottom).toFixed(2)}`,
-    `L ${points[0].x.toFixed(2)} ${(height - padding.bottom).toFixed(2)}`,
-    "Z",
-  ].join(" ");
-
-  priceChart.append(
-    createSvgElement("path", {
-      d: areaPath,
-      fill: "url(#fill-area-gradient)",
-      opacity: 1,
-    }),
-  );
+  const linePath = line.map(({ x, y }, index) => `${index ? "L" : "M"} ${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+  if (line.length > 1) {
+    draw("path", { class: "chart-area", d: `${linePath} L ${line.at(-1).x.toFixed(2)} ${floor} L ${line[0].x.toFixed(2)} ${floor} Z` });
+    line.filter(({ high, low }) => low - high > 5).forEach(({ x, high, low }) => {
+      draw("line", { class: "chart-range", x1: x, x2: x, y1: high, y2: low });
+    });
+    draw("path", { class: "chart-line", d: linePath, pathLength: 1 });
+  }
 
   if (Number.isFinite(metrics.avgEntry)) {
-    const avgY = yForValue(metrics.avgEntry);
-    priceChart.append(
-      createSvgElement("line", {
-        x1: padding.left,
-        x2: width - padding.right,
-        y1: avgY,
-        y2: avgY,
-        stroke: "#f4c95d",
-        "stroke-width": 2,
-        "stroke-dasharray": "8 8",
-      }),
-    );
-    const avgLabel = createSvgElement("text", {
-      x: width - padding.right + 12,
-      y: avgY - 8,
-      fill: "#f4c95d",
-      "font-size": 12,
-      "font-family": "SFMono-Regular, SF Mono, JetBrains Mono, monospace",
-    });
-    avgLabel.textContent = `avg ${formatAmount(metrics.avgEntry, 4)}`;
-    priceChart.append(avgLabel);
+    const y = yForValue(metrics.avgEntry);
+    draw("line", { class: "chart-avg", x1: padding.left, x2: width - padding.right, y1: y, y2: y });
+    draw("text", { class: "chart-label avg", x: padding.left + 4, y: y - 8 }, `avg ${formatAmount(metrics.avgEntry, 4)}`);
   }
 
-  priceChart.append(
-    createSvgElement("path", {
-      d: linePath,
-      fill: "none",
-      stroke: "#8bc4ff",
-      "stroke-width": 3,
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round",
-    }),
+  const dots = trades.map((fill, index) => ({
+    x: xForTime(fill.timestampMs, index, trades.length),
+    y: yForValue(fill.price),
+    side: fill.side,
+  }));
+  dots.forEach(({ x, y, side }) => {
+    // Buys point up from below and sells point down from above, so color is never the only sign.
+    const [tip, base] = side === "buy" ? [y + 13, y + 20] : [y - 13, y - 20];
+    draw("circle", { class: `chart-fill ${side}`, cx: x, cy: y, r: 6 });
+    draw("path", { class: `chart-arrow ${side}`, d: `M ${x} ${tip} L ${x - 5} ${base} L ${x + 5} ${base} Z` });
+  });
+
+  const heading = `${fromCandles ? "Swap candles" : "Executed price"} in ${symbols.baseSymbol} per ${symbols.quoteSymbol}`;
+  draw("text", { class: "chart-title", x: padding.left, y: 28 }, heading);
+  if (times.length) {
+    const [from, to] = [formatTimestamp(firstTime), formatTimestamp(lastTime)];
+    draw("text", { class: "chart-label", x: padding.left, y: height - 14 }, from);
+    if (to !== from) draw("text", { class: "chart-label end", x: width - padding.right, y: height - 14 }, to);
+  }
+  priceChart.setAttribute("aria-label", `${heading}. ${formatCount(trades.length)} fills. Every fill is listed in Swap history.`);
+
+  chartStops = [
+    ...(fromCandles
+      ? series.map(({ timestampMs, candle }, index) => ({
+        ...line[index],
+        key: `candle:${candle.bucketStartMs}`,
+        title: formatTimestamp(timestampMs),
+        rows: [["Close", candle.close], ["High", candle.high], ["Low", candle.low]]
+          .map(([label, value]) => [label, `${formatAmount(value, 4)} ${symbols.baseSymbol}`]),
+      }))
+      : []),
+    ...trades.map((fill, index) => ({
+      x: dots[index].x,
+      y: dots[index].y,
+      key: `fill:${tradeScope()}:${fill.recordId}`,
+      side: fill.side,
+      title: formatTimestamp(fill.timestampMs, `Record #${fill.recordId}`),
+      rows: [
+        fill.side === "buy"
+          ? ["Bought", formatAssetAmount(fill.amountOut, symbols.quoteSymbol)]
+          : ["Sold", formatAssetAmount(fill.amountIn, symbols.quoteSymbol)],
+        ["Price", `${formatAmount(fill.price, 4)} ${symbols.baseSymbol}`],
+      ],
+    })),
+  ].sort((left, right) => left.x - right.x);
+
+  // Draw the line in once for each new series, not on every live refresh.
+  const seriesName = `${heading}:${tradeScope()}`;
+  priceChart.classList.toggle("arriving", chartSeries !== seriesName);
+  chartSeries = seriesName;
+  stage.setChart({ width, height, floor, line, fills: dots });
+  // A live refresh or a resize keeps the point someone is reading.
+  focusChartStop(chartStops.findIndex((stop) => stop.key === reading));
+}
+
+/** Show the crosshair and the reading for one point, or neither for -1. */
+function focusChartStop(index) {
+  chartStop = index;
+  priceChart.querySelector(".chart-cross")?.remove();
+  const stop = chartStops[index];
+  chartTip.hidden = !stop;
+  stage.focusChart(stop ? stop.x : null);
+  if (!stop) return;
+
+  const cross = createSvgElement("g", { class: "chart-cross" });
+  cross.append(
+    createSvgElement("line", { x1: stop.x, x2: stop.x, y1: 40, y2: chartFrame.clientHeight - 40 }),
+    createSvgElement("circle", { cx: stop.x, cy: stop.y, r: 11 }),
   );
+  priceChart.append(cross);
 
-  const minTimestamp = orderedCandles[0]?.timestampMs ?? 0;
-  const maxTimestamp = orderedCandles[orderedCandles.length - 1]?.timestampMs ?? minTimestamp;
-  const xForTimestamp = (timestampMs, fallbackIndex = 0) => {
-    if (!Number.isFinite(timestampMs) || minTimestamp === maxTimestamp) {
-      return xForIndex(fallbackIndex);
-    }
-    const ratio = (timestampMs - minTimestamp) / Math.max(maxTimestamp - minTimestamp, 1);
-    return padding.left + (ratio * plotWidth);
-  };
+  const title = document.createElement("span");
+  title.textContent = stop.title;
+  const rows = stop.rows.map(([label, value], row) => {
+    const entry = document.createElement("div");
+    const reading = document.createElement("strong");
+    reading.textContent = value;
+    const name = document.createElement("span");
+    name.textContent = label;
+    if (!row && stop.side) name.className = `side ${stop.side}`;
+    entry.append(name, reading);
+    return entry;
+  });
+  chartTip.replaceChildren(title, ...rows);
+  const room = chartFrame.clientWidth - chartTip.offsetWidth - 12;
+  const beside = stop.x + 20 > room ? stop.x - chartTip.offsetWidth - 20 : stop.x + 20;
+  const above = clamp(stop.y - chartTip.offsetHeight - 14, 12, chartFrame.clientHeight - chartTip.offsetHeight - 12);
+  chartTip.style.transform = `translate(${clamp(beside, 12, Math.max(12, room))}px, ${above}px)`;
+}
 
-  fills.slice().reverse().forEach((fill, index) => {
-    const marker = createSvgElement("circle", {
-      cx: xForTimestamp(fill.timestampMs, index),
-      cy: yForValue(fill.price),
-      r: index === fills.length - 1 ? 6 : 4,
-      fill: fill.side === "buy" ? "#1f9b69" : "#cf4856",
-      stroke: "#0f1722",
-      "stroke-width": 2,
+function attachChartListeners() {
+  chartFrame.addEventListener("pointermove", (event) => {
+    if (!chartStops.length) return;
+    const box = chartFrame.getBoundingClientRect();
+    const [x, y] = [event.clientX - box.left, event.clientY - box.top];
+    // Time decides first. Height only settles points that share a moment.
+    const away = (stop) => Math.abs(stop.x - x) + Math.abs(stop.y - y) * 0.05;
+    let nearest = 0;
+    chartStops.forEach((stop, index) => {
+      if (away(stop) < away(chartStops[nearest])) nearest = index;
     });
-    priceChart.append(marker);
+    if (nearest !== chartStop) focusChartStop(nearest);
   });
+  chartFrame.addEventListener("pointerleave", () => focusChartStop(-1));
+  chartFrame.addEventListener("blur", () => focusChartStop(-1));
+  chartFrame.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") focusChartStop(-1);
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step || !chartStops.length) return;
+    event.preventDefault();
+    const from = chartStop < 0 && step < 0 ? chartStops.length : chartStop;
+    focusChartStop(clamp(from + step, 0, chartStops.length - 1));
+  });
+  new ResizeObserver(() => {
+    if (chartSource) drawChart();
+  }).observe(chartFrame);
+}
 
-  const title = createSvgElement("text", {
-    x: padding.left,
-    y: 22,
-    fill: "rgba(255,255,255,0.82)",
-    "font-size": 15,
-    "font-family": "Avenir Next, Segoe UI, sans-serif",
-  });
-  title.textContent = candles.length
-    ? `Swap candles in ${symbols.baseSymbol} per ${symbols.quoteSymbol}`
-    : `Executed price in ${symbols.baseSymbol} per ${symbols.quoteSymbol}`;
-  priceChart.append(title);
+/* The newest fill shown for this account. Later ones are news. */
+const shownFill = { scope: "", recordId: 0 };
+
+/** Fills that arrived since the last look. A first load brings none. */
+function takeNewFills(fills) {
+  const scope = tradeScope();
+  const known = shownFill.scope === scope ? shownFill.recordId : Infinity;
+  const fresh = new Set(fills.filter((fill) => fill.recordId > known).map((fill) => fill.recordId));
+  shownFill.scope = scope;
+  shownFill.recordId = Math.max(0, ...fills.map((fill) => fill.recordId));
+  return fresh;
 }
 
 function renderRecentFills(fills, symbols) {
   recentFills.replaceChildren();
+  const fresh = takeNewFills(fills);
+  if (fresh.size) stage.pulse();
   if (!fills.length) {
     recentFills.textContent = "No fills loaded yet.";
     recentFills.className = "fill-stack empty-copy";
@@ -3930,7 +3989,8 @@ function renderRecentFills(fills, symbols) {
   recentFills.className = "fill-stack";
   fills.slice(0, 6).forEach((fill) => {
     const card = document.createElement("article");
-    card.className = "fill-card";
+    card.className = `fill-card ${fill.side}`;
+    card.classList.toggle("fresh", fresh.has(fill.recordId));
 
     const headline = document.createElement("strong");
     headline.textContent = fill.side === "buy"
@@ -4082,10 +4142,15 @@ function renderModuleGrid(modules) {
     const card = document.createElement("button");
     card.type = "button";
     card.className = `module-card ${module.statusTone}`;
-    card.classList.toggle("selected", module.key === availableModuleKey(state.selectedModuleKey));
+    const selected = module.key === availableModuleKey(state.selectedModuleKey);
+    card.classList.toggle("selected", selected);
+    card.setAttribute("aria-pressed", String(selected));
     card.addEventListener("click", () => {
       applyModuleSelection(module.key);
     });
+
+    const art = stage.emblem(module.key, "card");
+    if (art) card.append(art);
 
     const header = document.createElement("div");
     header.className = "module-card-header";
@@ -4191,6 +4256,8 @@ function renderFocusedModule(module, items) {
     return;
   }
 
+  const art = stage.emblem(module.key, "focus");
+  if (focusArt.firstChild !== art) focusArt.replaceChildren(...(art ? [art] : []));
   focusTitle.textContent = module.label;
   focusCopy.textContent = module.blurb;
   focusHero.textContent = module.hero;
@@ -4350,9 +4417,8 @@ function renderWorkspace() {
     activityFilterBar.innerHTML = '<button type="button" class="filter-chip active">All products</button>';
     journalBody.innerHTML = '<tr><td colspan="7" class="empty-row">Loading…</td></tr>';
     activityBody.innerHTML = '<tr><td colspan="6" class="empty-row">Loading…</td></tr>';
-    priceChart.replaceChildren();
-    chartEmpty.style.display = "grid";
-    chartEmpty.textContent = "No successful router swaps found for this authority.";
+    clearChart("No successful router swaps found for this authority.");
+    stage.setPair("XOR", "");
     syncTradeControls();
     return;
   }
@@ -4380,6 +4446,7 @@ function renderWorkspace() {
   );
 
   pairSymbol.textContent = pairLabel(symbols.baseSymbol, symbols.quoteSymbol);
+  stage.setPair(symbols.baseSymbol, symbols.quoteSymbol);
   pairCopy.textContent = authority
     ? `Executed fills, swap candles, and wallet-level trader math for ${truncateMiddle(authority, 16, 10)} using the deployed DLMM router.`
     : "Swap candles and fills loaded without an authority filter.";
@@ -5075,6 +5142,7 @@ function attachEventListeners() {
   });
 
   tradeSubmit.addEventListener("click", submitTrade);
+  attachChartListeners();
 }
 
 async function init() {
